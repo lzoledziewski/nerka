@@ -12,8 +12,14 @@ this file holds the rules they share. The lead follows
 | `review-performance` | PERF |
 | `review-security` | SEC, SUP |
 | `review-human` | HUX |
-| `review-agent-ux` | AIX |
+| `review-agent-ux` | AIX, with the source |
+| `review-blackbox` | AIX-4 … AIX-6, HUX-1 as an agent using nerka: the binary and its help, no source, no docs |
 | `review-docs` | DOC |
+
+`review-blackbox` differs from the others: it never reads the repository,
+gets the binary's path and tasks instead of a worktree to review, and
+reports its answers and where it got stuck (its own format, in its file).
+The lead grades its answers against what the trace holds.
 
 GATE and every 🤖 item are the lead's: `tools/review-gate.sh` runs them
 before the reviewers start. A reviewer reads its items' results in the
@@ -33,7 +39,7 @@ The lead's prompt names:
 
 1. **Read only.** Never edit, create or delete a file in the worktree,
    commit, switch branches or push. Inputs, scripts and screenshots go in the
-   scratch folder. Seven reviewers share one worktree, and the lead is the
+   scratch folder. The reviewers share one worktree, and the lead is the
    only writer there.
 2. **Synthetic inputs only**: the generators in `core/examples/gen_*`, the
    demo drive (`gen_demo`), small scripts of your own. Never real logs or

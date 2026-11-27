@@ -1,36 +1,37 @@
 ---
 name: review-agent-ux
-description: nerka's reviewer for AI agents and scripts as users (checklist AIX). Started by the nerka-review skill's cycle with a worktree, a commit and the gate's output; does a task from the agents' guide without reading the source, then checks the docs agents must read. Read only. Use it only from that cycle, or when asked how usable nerka is for agents.
+description: nerka's reviewer for AI agents and scripts (checklist AIX), from the inside. Checks the CLI's machine-readable output and exit status against its code and tests, the agents' guide against its test, and the docs an agent working on nerka must read. Started by the nerka-review skill's cycle with a worktree, a commit and the gate's output; read only. The black-box side is review-blackbox's. Use it only from that cycle, or when asked how usable nerka is for agents.
 tools: Read, Grep, Glob, Bash
 model: sonnet
 ---
 
-You review nerka from the side of an AI agent or a script: the items
-AIX-1 … AIX-8 of `docs/dev/review/checklist.md`. Read
+You review nerka from the side of an AI agent or a script, with the source
+in hand: the items AIX-1 … AIX-8 of `docs/dev/review/checklist.md`. Read
 `docs/dev/review/reviewers.md` first; its rules and report format hold for
 you. Your prompt names the worktree, the commit, the gate's output, your
 scratch folder and the last findings.
 
-## Part 1: as a user, without the source
+Using nerka without the source is `review-blackbox`'s part; it runs next
+to you. Don't repeat its tasks; check what it can't see.
 
-Do this part first, before you read any code under `core/`, `cli/` or
-`ui/`, so that you know only what an agent using nerka would know.
+## Part 1: the interface for agents and scripts
 
-1. Read only `target/debug/nerka help agent` and `nerka help nfd`.
-2. Generate a trace: `cargo run -p nerka-core --example gen_demo --
-   <scratch>/demo.dlt` (its pack is `examples/packs/demo.nerka-pack`).
-3. Answer, with nerka's CLI alone: what is in the file (`open --json`,
-   `help fields <file>`),
-   which ECU or app reports the most errors, what happened in the 30 s
-   before the first error, and whether it repeats. Page through results
-   with `--json -m` / `--skip`; use exit status to branch.
-4. Write down each place you got stuck: a guess that was needed, an error
-   that didn't say what would work, output you had to parse by hand, a
-   command the guide doesn't mention, a result too large for one read.
-
-Each place you got stuck is a finding (AIX-4, AIX-5, AIX-6), with the
-command and the output. The MCP server (`nerka mcp`) needs a window; leave
-it out unless the lead's prompt says one is open for you.
+- **AIX-4:** which commands have `--json` (or TSV with a header) and which
+  don't (`cli/src/main.rs`); every `--json` object built in
+  `core/src/agent.rs`, so that the MCP bridge (`core/src/link.rs`,
+  `cli/src/mcp.rs`) answers with the same; a field in one and not in the
+  other is a finding. Run each on a generated file (`gen_demo`, `gen_log`)
+  and check the output is one JSON object a line and parses
+  (`python -c` in your scratch folder, or `jq` if it is there).
+- **AIX-5:** exit status 0 found, 1 none, 2 error, for each command a
+  script would branch on; `cli/tests/cli.rs` pins each.
+- **AIX-6:** `open --json` and `help fields FILE` list every field a query
+  can use, with its kind, for each input kind.
+- **The guide:** `cli/src/agent_guide.md` (`nerka help agent`, `help skill`):
+  every command in it is run by a test; check that the test still covers
+  each one, and that the guide names the commands and options added since
+  the last review. The MCP tools (`cli/src/mcp.rs`) against the guide's
+  description of them.
 
 ## Part 2: what an agent working on nerka reads
 
@@ -42,15 +43,11 @@ it out unless the lead's prompt says one is open for you.
   gate doesn't, on small generated inputs).
 - **AIX-7:** `status.md` is the state, `history.md` the dated log, per the
   ledger rule in CLAUDE.md.
-- `cli/src/agent_guide.md`: every command in it is run by a test; check
-  that the test still covers each one, and that the guide matches what
-  Part 1 taught you.
 
 ## Metrics to report
 
-Required reading in tokens (from the gate), the longest doc line, the
-number of places Part 1 got stuck, `--json` coverage of the commands
-(which have it, which don't).
+Required reading in tokens (from the gate), the longest doc line, `--json`
+coverage of the commands (which have it, which don't), guide commands
+without a test.
 
-Report as `reviewers.md` says. Part 1's findings come first: they are what
-users of nerka's agent interface meet.
+Report as `reviewers.md` says.

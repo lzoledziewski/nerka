@@ -47,11 +47,15 @@ are the lead and the only one who writes in the worktree.
 
 1. Run step 3 first and wait for it: the reviewers use its build, its logs
    and its benchmark, and must not run next to the benchmark.
-2. Start the reviewers the owner asked for (all seven by default) in one
+2. Start the reviewers the owner asked for (all eight by default) in one
    message, in parallel. Each prompt names: the worktree's absolute path,
    the commit, the last reviewed commit, `target/review` in the worktree,
    a scratch folder of its own (`<scratchpad>/review/<agent>/`), the last
    findings file, the baseline compared against, and the owner's focus.
+   `review-blackbox` gets less: the absolute path of `target/debug/nerka`,
+   the worktree (only to run the generator), its scratch folder, and the
+   tasks (its default ones unless the owner gave others). Don't tell it
+   what the trace holds.
 3. While they work, don't build or run heavy jobs in the worktree.
 4. When all have reported:
    - Add each test from "Tests for the lead", run it, and keep the
@@ -62,6 +66,12 @@ are the lead and the only one who writes in the worktree.
      one finding citing both items), ranked by severity, numbered `R<n>`.
      Check the severities against README.md; a reviewer's S1 that isn't
      shown is S2 at most until it is.
+   - Grade `review-blackbox`'s answers against what the trace holds (for
+     the demo drive: `core/examples/gen_demo.rs`'s header and code, and
+     `examples/packs/demo.nerka-pack`). A wrong answer is a finding (AIX,
+     S2 when it was given as sure): find the step of its session that
+     misled it. Its "Where I got stuck" rows are findings when nerka's
+     help or output was at fault, not the agent.
    - Move "For other perspectives" lines to the reviewer they name only if
      nobody covered them; otherwise drop them.
 5. Then go on with step 6 of the cycle. Say in the findings' "Method"
