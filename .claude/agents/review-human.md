@@ -37,7 +37,8 @@ the commit, the gate's output, your scratch folder and the last findings.
   user would find unclear: truncated text, an error only in the status
   line, words that differ from the docs. A GUI started by an agent may not
   see the user's settings (sandboxed app data on Windows), so it shows the
-  defaults.
+  defaults. Clicking through the window is the lead's GUI walk-through
+  (`docs/dev/review/gui-walkthrough.md`), not yours: you can't drive it.
 - **Words (HUX-5):** filter / search / query / pack / signal / lifecycle /
   check / pattern mean the same in messages, help and `docs/user/`.
 

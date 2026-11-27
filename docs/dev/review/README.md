@@ -13,6 +13,7 @@ agent and its results compared over time.
 | `../../tools/bench.sh` | The 1 GiB `--stats` benchmark; `compare` against a baseline |
 | `../../core/examples/mutate_open.rs` | Mutation fuzzing of every reader |
 | `../../.claude/skills/nerka-review/SKILL.md` | The procedure for an agent |
+| `gui-walkthrough.md` | A first hour with the GUI, played by an agent driving the real window (computer use): tasks, what to look for, the report |
 | `reviewers.md` | The rules and report format of the reviewer agents (`../../.claude/agents/review-*.md`), one per perspective, that a lead agent can start for a cycle |
 
 ## Two modes

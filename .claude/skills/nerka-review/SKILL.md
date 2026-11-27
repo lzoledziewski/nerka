@@ -33,11 +33,20 @@ The procedure is in `docs/dev/review/README.md`; the items are in
    compares the fast path with the naive one (`run_on`) before it is called
    a finding. Try the CLI's error paths yourself.
 5. Re-check every open finding of the last review.
+   Then the GUI walk-through (`docs/dev/review/gui-walkthrough.md`): you
+   drive the real window with computer use, which subagents can't. Leave
+   it out only if the owner says so, and say so under "Not covered".
 6. Generate missing inputs (synthetic only; see "Inputs" in the last findings).
 7. Write `docs/dev/review/YYYY-MM-DD-findings.md` in the same format as the last one, with the metrics side by side.
 8. Fix S1 findings with a regression test. Leave everything else as findings.
    Don't change the owner's GUI decisions (`docs/dev/gui-decisions.md`) or open issues unasked.
 9. Commit on the review branch. Ask before pushing (the owner's rule).
+
+## GUI walk-through on its own (asked for a GUI or usability walk-through)
+
+Follow `docs/dev/review/gui-walkthrough.md` in the owner's checkout (it
+only reads; the window runs with a configuration in your scratchpad), and
+report its table in the conversation unless the owner asks for a file.
 
 ## With reviewer agents (step 4 and 5 of the cycle)
 
