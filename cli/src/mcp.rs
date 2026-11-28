@@ -202,7 +202,7 @@ fn tools() -> Value {
         ),
         (
             "checks",
-            "The user's checks (✔ Checks: known issues and measured facts, overall and per lifecycle) and their results on the tab, read, not run: which are on, a row per check and scope with its verdict (ok, an issue's count, a fact's value) and evidence lines, errors, and state (current, running, out of date or not run: the user runs them). Start from its issues: open their lines, bookmark the cause.",
+            "The user's checks (✔ Checks: known issues and measured facts, overall and per lifecycle) and their results on the tab, read, not run: which are on, a row per check and scope with its verdict (ok, an issue's count, a fact's value) and evidence lines, errors, and state (current, running, out of date or not run: the user runs them here). Not current, or a check that is off: run the same saved checks yourself on the tab's file with the CLI (`nerka check --json -e 3 FILE`, `-n NAME` for one). Start from its issues: open their lines, bookmark the cause.",
             schema(
                 vec![
                     ("tab", tab()),

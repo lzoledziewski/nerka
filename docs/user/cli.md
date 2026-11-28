@@ -28,8 +28,8 @@ files.
 | `marks FILE` | list the bookmarks saved for a file; `--add LINE --note TEXT` adds one (an [agent's](agents.md) finding), `--remove LINE` removes one |
 | `expand` | turn [Library](library.md) picks into plain NFD |
 | `packs` | list the loaded packs and their queries |
-| `check FILE…` | run the [checks](checks.md) (`--check`): issues and facts |
-| `lifecycles FILE…` | print the [lifecycles](lifecycles.md) (`--lifecycle`) and their findings |
+| `check FILE…` | run the [checks](checks.md) (your saved ones that are on, and `--check`): issues and facts |
+| `lifecycles FILE…` | print the [lifecycles](lifecycles.md) (your saved ones, and `--lifecycle`) and their findings |
 | `patterns FILE…` | group lines into message patterns (experimental), each with its count and a query |
 | `compare A B` | what differs between two files, or two filters' lines (experimental): patterns and values new, gone, more or less often |
 | `anonymize -o OUT FILE…` | the lines with every word made up, to share a trace: same structure, same patterns |
@@ -63,7 +63,7 @@ commands that print lines, and one object for the others:
 |---|---|
 | `filter`, `search`, `lines` | a line each: `{"file", "line", "time", "level", "raw"}`; `filter --before / --after` adds `"match"` (false: a line around a match), pack picks add `"queries"` |
 | `filter -c`, `search -c` | `{"count": N}` (pack picks: and `"queries": {"pack.q": N}`) |
-| `open` | the files, format, size, lines, index, columns, fields (`name`, `kind`, `costly`), protocols, first and last time, lines per level, how each file was read, notes |
+| `open` | the files, format, size, lines, index, columns, fields (`name`, `kind`, `costly`), protocols, first and last time, lines per level, how each file was read, notes, and `defined`: the signals, lifecycles and checks a command here uses (`name`, `spec`, `on`, `from`: `saved` or `given`) |
 | `marks` | a bookmark each: `{"file", "line", "name", "note", "author", "unsure", "raw"}` (`author`: `ai`, or null for yours) |
 | `patterns` | `{"total", "patterns": […], "more"}`, each pattern with what `--values`, `--queries`, `--lines` add |
 | `compare` | `{"a", "b", "min_score", "show", "rows", "differences": […], "more"}`; a difference's `change` is `new`, `gone`, `changed` or `same` |
@@ -155,7 +155,7 @@ nerka marks trace.dlt
 
 | Option | |
 |---|---|
-| `-n, --name NAME` | only this check / lifecycle |
+| `-n, --name NAME` | only this check (on or off) / lifecycle |
 | `--json` | JSON output |
 | `--strict` | exit status 1 when an issue (or a finding) shows up |
 | `check -e, --evidence N` | print up to N places per result, with their lines |
@@ -414,9 +414,21 @@ These apply to every command:
 | `--local-time` | show and read times in this computer's zone (default: UTC) |
 | `--mf4-utc` | read an MF4 start time marked as local time as UTC |
 | `--pack DIR\|FILE` | load query packs besides your own |
-| `--signal SPEC` | define a [signal](signals.md) |
-| `--lifecycle SPEC` | define a [lifecycle](lifecycles.md) |
-| `--check SPEC` | define a [check](checks.md) |
+| `--signal SPEC` | define a [signal](signals.md) (one named like a saved signal replaces it) |
+| `--lifecycle SPEC` | define a [lifecycle](lifecycles.md) (likewise) |
+| `--check SPEC` | define a [check](checks.md) (likewise) |
+| `--no-saved` | leave out what is [saved](#what-you-saved): only the command line counts |
+
+## What you saved
+
+Every command uses what you saved in nerka-gui, as a window does, so the
+command line (and an [agent](agents.md) using it) finds what you find:
+your packs, your signals and lifecycles and your checks (those switched
+on), [profiles](formats.md#profiles) and the
+[pattern configuration](#the-pattern-configuration). `nerka open` lists
+the signals, lifecycles and checks; a saved one that can't be read is
+named on stderr and left out. `--no-saved` leaves all of it out, for a run
+that depends on its command line only (a script, a bug report).
 
 ## Exit status
 

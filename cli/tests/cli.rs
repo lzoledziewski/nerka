@@ -301,13 +301,23 @@ fn words(line: &str) -> Vec<String> {
 #[test]
 fn every_command_of_the_agent_guide_runs() {
     // `nerka help agent` is what an agent learns nerka from: each of its
-    // `nerka` commands must run (exit 0 or 1, not an error).
+    // `nerka` commands must run (exit 0 or 1, not an error), with a user
+    // who saved a check and a signal in nerka-gui.
+    let d = dir("guide");
+    let home = d.join("home");
+    std::fs::create_dir_all(home.join("nerka")).unwrap();
+    std::fs::write(home.join("nerka/checks"), "errs: lines level >= ERROR; exists\n").unwrap();
+    std::fs::write(home.join("nerka/signals"), "gps:enum=payload ~ /gps (?<gps>[a-z]+)/\n").unwrap();
+    let nerka = |args: &[&str]| nerka_at(&home, args);
     let o = nerka(&["help", "agent"]);
     let guide = out(&o);
     assert!(guide.starts_with("# Analysing logs with nerka"), "{guide}");
+    assert!(
+        guide.contains("## The user's signals, lifecycles and checks") && guide.contains("- check errs\n"),
+        "{guide}"
+    );
     let skill = out(&nerka(&["help", "skill"]));
     assert!(skill.starts_with("---\nname: nerka\ndescription: ") && skill.ends_with(&guide));
-    let d = dir("guide");
     let dlt = dlt_file(&d);
     let log = log_file(&d);
     let mut ran = 0;
@@ -581,6 +591,64 @@ fn nerka_at(home: &Path, args: &[&str]) -> Output {
         .env("XDG_CACHE_HOME", home)
         .output()
         .expect("run nerka")
+}
+
+#[test]
+fn what_the_user_saved_is_used() {
+    // nerka-gui's saved checks, signals and lifecycles count here as in the
+    // user's window (unless --no-saved), so an agent sees what they see.
+    let d = dir("saved");
+    let f = dlt_file(&d);
+    let home = d.join("home");
+    std::fs::create_dir_all(home.join("nerka")).unwrap();
+    let checks = "errs: lines level >= ERROR; exists\noff warns: lines level == WARN; exists\nnot a check\n";
+    std::fs::write(home.join("nerka/checks"), checks).unwrap();
+    let signals =
+        "gps:enum=payload ~ /gps (?<gps>[a-z]+)/\nlifecycle nav: lines apid == NAV; start payload ~ /route ok/\n";
+    std::fs::write(home.join("nerka/signals"), signals).unwrap();
+    let run = |args: &[&str]| nerka_at(&home, args);
+    // The checks that are on run; a line that isn't a check is said, not fatal.
+    let o = run(&["check", s(&f)]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(out(&o).contains("errs\t") && out(&o).contains("2x") && !out(&o).contains("warns"), "{}", out(&o));
+    assert!(err(&o).contains("line 3: ") && err(&o).contains("(left out)"), "{}", err(&o));
+    // One that is off runs when named.
+    let o = run(&["check", "-n", "warns", s(&f)]);
+    assert!(o.status.success() && out(&o).contains("warns\t") && out(&o).contains("2x"), "{}{}", out(&o), err(&o));
+    // A --check of the same name replaces the saved one.
+    let o = run(&["--check", "errs: lines apid == XYZ; exists", "check", "--strict", s(&f)]);
+    assert_eq!(o.status.code(), Some(0), "{}{}", out(&o), err(&o));
+    // Saved signals and lifecycles in queries and commands.
+    let o = run(&["filter", "-c", "@gps.event == lost", s(&f)]);
+    assert_eq!((o.status.code(), out(&o).as_str()), (Some(0), "1\n"), "{}", err(&o));
+    let o = run(&["lifecycles", "--json", s(&f)]);
+    assert!(o.status.success() && out(&o).contains("nav"), "{}{}", out(&o), err(&o));
+    // nerka open lists them, and says which are the command line's.
+    let o = run(&["--check", "mine: lines level >= WARN; exists", "open", "--json", s(&f)]);
+    let v = out(&o);
+    assert!(v.contains("\"defined\"") && v.contains("\"gps\"") && v.contains("\"nav\""), "{v}");
+    assert!(v.contains("\"mine\"") && v.contains("\"given\"") && v.contains("\"saved\""), "{v}");
+    let o = run(&["open", s(&f)]);
+    assert!(out(&o).contains("checks:      errs (saved), warns (saved, off)"), "{}", out(&o));
+    // --no-saved: only the command line.
+    let o = run(&["--no-saved", "check", s(&f)]);
+    assert_eq!(o.status.code(), Some(2), "{}", out(&o));
+    let o = run(&["--no-saved", "filter", "-c", "@gps.event == lost", s(&f)]);
+    assert_eq!(o.status.code(), Some(2), "{}", out(&o));
+}
+
+/// A saved lifecycle whose library query isn't loaded is left out, said;
+/// the command goes on.
+#[test]
+fn a_saved_lifecycle_without_its_pack_is_left_out() {
+    let d = dir("saved-life");
+    let f = dlt_file(&d);
+    let home = d.join("home");
+    std::fs::create_dir_all(home.join("nerka")).unwrap();
+    std::fs::write(home.join("nerka/signals"), "lifecycle nav: lines apid == NAV; start {nope.boot}\n").unwrap();
+    let o = nerka_at(&home, &["filter", "-c", "apid == NAV", s(&f)]);
+    assert_eq!((o.status.code(), out(&o).as_str()), (Some(0), "3\n"), "{}", err(&o));
+    assert!(err(&o).contains("saved lifecycle 'nav'") && err(&o).contains("(left out)"), "{}", err(&o));
 }
 
 #[test]

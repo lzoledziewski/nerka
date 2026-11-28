@@ -3960,7 +3960,7 @@ fn checks_path() -> Option<PathBuf> {
     if cfg!(test) {
         return None;
     }
-    nerka_core::config_dir().map(|d| d.join("checks"))
+    nerka_core::saved::checks_path()
 }
 
 fn signals_path() -> Option<PathBuf> {
@@ -3968,7 +3968,7 @@ fn signals_path() -> Option<PathBuf> {
     if cfg!(test) {
         return None;
     }
-    nerka_core::config_dir().map(|d| d.join("signals"))
+    nerka_core::saved::signals_path()
 }
 
 fn prefs_path() -> Option<PathBuf> {

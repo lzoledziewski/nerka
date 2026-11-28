@@ -15,7 +15,8 @@ filters them with NFD queries. Several files given together are one view
 ## 1. What the file is
 
     nerka open --json FILE         format, lines, fields (name, kind, costly),
-                                   first and last time, lines per level, notes
+                                   first and last time, lines per level, notes,
+                                   the user's signals, lifecycles and checks
     nerka help fields FILE         the fields a query can use on it
     nerka help nfd                 the query language, with examples
 
@@ -103,10 +104,18 @@ an argument into a Windows path.
     nerka --signal 'speed=/speed=(?<speed>\d+)/' filter -c '@speed > 100' FILE
     nerka --check 'storm: lines level >= ERROR; rate 25 per 1s' check --json -e 3 FILE
     nerka --check 'lost: lines /timeout/; missing /connected/ within 200ms' check --json -e 3 FILE
+    nerka check --json -e 3 FILE        the user's saved checks, those on (-n NAME: one)
 
 A lifecycle is one entity's run (an ECU's boot to its reset); a signal is a
 value lines carry (`@speed`); a check tests a condition (a rate, a gap, a
 missing answer) overall and per lifecycle, with evidence lines.
+
+The user's own signals, lifecycles and checks, saved in nerka-gui, are part
+of every command, as in their window: `nerka open` lists them (`defined`),
+and the end of this guide shows each one's definition. Run their checks
+before writing your own. A `--signal`, `--lifecycle` or `--check` of the same
+name replaces theirs for your command; `--no-saved` leaves out everything
+saved (their packs too).
 
 A signal's regex reads the whole line as `raw` does (in DLT, the time and
 IDs come first: anchor on the payload's words, not `^`), and its value

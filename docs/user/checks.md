@@ -79,11 +79,15 @@ off in new tabs).
 ## From the command line
 
 ```
+nerka check trace.dlt
 nerka --check 'storm: lines level >= ERROR; rate 25 per 1s' check -e 2 trace.dlt
 nerka --check 'lost: lines /timeout/; missing /connected/ within 200ms' \
       --check 'bursts: lines @lost.event; rate 2 per 60s' check trace.dlt
 ```
 
-`-e N` prints up to N pieces of evidence per result with their lines,
-`--json` prints JSON, `--strict` exits 1 when an issue shows up, `-n NAME`
-runs one check.
+`nerka check` runs your saved checks that are on, as a new tab does, with
+your saved signals and lifecycles, and every `--check` (one named like a
+saved check replaces it for that run). `-e N` prints up to N pieces of
+evidence per result with their lines, `--json` prints JSON, `--strict`
+exits 1 when an issue shows up, `-n NAME` runs one check, on or off.
+`--no-saved` leaves your saved checks out: only the command line's run.

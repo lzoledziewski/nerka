@@ -34,7 +34,9 @@ defaults to the signal's name. Parts:
 **Where signals come from:**
 
 - signals you define: the 📈 **Signals** panel's form (saved for every tab
-  in `%APPDATA%\nerka\signals`), `--signal SPEC` (CLI; GUI: for the session);
+  in `%APPDATA%\nerka\signals`, and used by the
+  [command line](cli.md#what-you-saved) too), `--signal SPEC` (CLI; GUI:
+  for the session);
 - the **named groups of the queries in the selection** (Include or Signal
   role, [the Library](library.md)): their kind is guessed from the first
   values; the pack can give them options (`signals: t:time,

@@ -51,6 +51,12 @@ struct Cli {
     /// (repeatable), besides the per-user pack directory.
     #[arg(long, global = true, value_name = "DIR|FILE")]
     pack: Vec<PathBuf>,
+    /// Leave out what is saved in the config folder (what nerka-gui saved:
+    /// checks, signals, lifecycles, the user's packs, profiles, pattern
+    /// settings, how captures and files are read): only this command line
+    /// counts.
+    #[arg(long = "no-saved", global = true)]
+    no_saved: bool,
     /// UDP destination port that carries DLT in captures (pcap, pcapng,
     /// MF4; repeatable). Default: 3490.
     #[arg(long = "dlt-port", global = true, value_name = "PORT")]
@@ -380,13 +386,14 @@ enum Cmd {
         #[command(flatten)]
         json: JsonArgs,
     },
-    /// Run the checks (`--check`) on a file: issues and facts, overall and
-    /// per lifecycle (`per`).
+    /// Run the checks on a file: the saved ones that are on (nerka-gui's
+    /// ✔ Checks) and every --check; issues and facts, overall and per
+    /// lifecycle (`per`).
     Check {
         /// The files (several: one view).
         #[arg(required = true, value_name = "FILE")]
         files: Vec<PathBuf>,
-        /// Only this check (default: all defined).
+        /// Only this check, on or off (default: every check that is on).
         #[arg(short = 'n', long)]
         name: Option<String>,
         /// Print JSON.
@@ -399,7 +406,8 @@ enum Cmd {
         #[arg(short = 'e', long, value_name = "N", default_value_t = 0)]
         evidence: usize,
     },
-    /// Print the lifecycles (`--lifecycle`) of a file: when each starts and
+    /// Print the lifecycles (the saved ones that are on, and --lifecycle)
+    /// of a file: when each starts and
     /// how it ends, and where the definition and the uptime disagree
     /// (findings, on stderr).
     Lifecycles {
@@ -504,6 +512,7 @@ impl PatternArgs {
                 let text = std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?;
                 PatternConfig::parse(&text).map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?
             }
+            None if !use_saved() => PatternConfig::default(),
             None => PatternConfig::load_saved().map_err(anyhow::Error::msg)?,
         };
         for s in &self.set {
@@ -632,7 +641,7 @@ impl PickArgs {
 /// The per-user pack directory (if it exists) plus every `--pack`.
 fn library(extra: &[PathBuf]) -> Result<Library> {
     let mut lib = Library::new();
-    for p in pack::default_dir().filter(|d| d.is_dir()).iter().chain(extra) {
+    for p in pack::default_dir().filter(|d| use_saved() && d.is_dir()).iter().chain(extra) {
         lib.load(p)?;
     }
     Ok(lib)
@@ -1159,8 +1168,9 @@ fn lifecycles(
     Ok(findings)
 }
 
-/// Run the `--check` checks on `file` (all, or the one named); returns how
-/// many results are issues.
+/// Run the checks on `files`: the saved ones that are on (nerka-gui's
+/// ✔ Checks) and every `--check` (which replaces a saved one of its name),
+/// or only the one named (on or off); returns how many results are issues.
 fn checks(
     files: &[PathBuf],
     name: Option<&str>,
@@ -1169,28 +1179,29 @@ fn checks(
     packs: &[PathBuf],
     out: &mut impl Write,
 ) -> Result<usize> {
-    use nerka_core::check::{CheckDef, Checks, Verdict};
-    let mut all = Checks::default();
-    for spec in CHECKS.get_or_init(Default::default) {
-        let d = CheckDef::parse_spec(spec).map_err(|e| {
-            anyhow::anyhow!(
-                "--check: {}
-  {spec}
-  {}^",
-                e.msg,
-                " ".repeat(e.column(spec) - 1)
-            )
-        })?;
-        all.set(d);
+    use nerka_core::check::{Checks, Verdict};
+    let mut all = run_checks(true)?;
+    if all.is_empty() {
+        let saved = (nerka_core::saved::checks_path().filter(|_| use_saved()))
+            .map(|p| format!(", or save them in nerka-gui's ✔ Checks ({})", p.display()))
+            .unwrap_or_default();
+        anyhow::bail!("no check defined: use --check 'NAME: lines QUERY; TEST'{saved}");
     }
-    if all.iter().next().is_none() {
-        anyhow::bail!("no check defined: use --check 'NAME: lines QUERY; TEST'");
-    }
-    if let Some(n) = name
-        && all.get(n).is_none()
-    {
-        let names: Vec<&str> = all.iter().map(|d| d.name()).collect();
-        anyhow::bail!("no check '{n}' (defined: {})", names.join(", "));
+    let names = |all: &Checks| all.iter().map(|d| d.name().to_owned()).collect::<Vec<_>>().join(", ");
+    match name {
+        // The one named runs, on or off.
+        Some(n) => match all.get(n) {
+            None => anyhow::bail!("no check '{n}' (defined: {})", names(&all)),
+            Some(d) if !d.is_on() => {
+                let d = d.clone().with_on(true);
+                all.set(d);
+            }
+            Some(_) => {}
+        },
+        None if all.iter().all(|d| !d.is_on()) => {
+            anyhow::bail!("every check is off ({}): name one with -n, or switch them on in nerka-gui", names(&all))
+        }
+        None => {}
     }
     let lib = if all.iter().any(|d| !d.unresolved().is_empty()) { library(packs)? } else { Default::default() };
     let f = open(files)?.source;
@@ -1257,8 +1268,80 @@ fn checks(
     Ok(issues)
 }
 
+/// The checks of this run: the saved ones (unless `--no-saved`; `warn`:
+/// say what couldn't be read) with every `--check` on top, replacing a
+/// saved one of its name.
+fn run_checks(warn: bool) -> Result<nerka_core::check::Checks> {
+    use nerka_core::check::{CheckDef, Checks};
+    let mut all = if use_saved() {
+        let loaded = nerka_core::saved::checks();
+        if warn {
+            warn_saved(&loaded.errors);
+        }
+        loaded.items
+    } else {
+        Checks::default()
+    };
+    for spec in CHECKS.get_or_init(Default::default) {
+        let d = CheckDef::parse_spec(spec).map_err(|e| {
+            anyhow::anyhow!(
+                "--check: {}
+  {spec}
+  {}^",
+                e.msg,
+                " ".repeat(e.column(spec) - 1)
+            )
+        })?;
+        all.set(d);
+    }
+    Ok(all)
+}
+
+/// The names `--signal`, `--lifecycle` and `--check` give, set once in
+/// `main`: `nerka open` tells them from saved ones.
+static GIVEN: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
 /// The `--check` specs, set once in `main`.
 static CHECKS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// `--no-saved`, set once in `main`.
+static NO_SAVED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Whether what is saved in the config folder counts (not `--no-saved`).
+fn use_saved() -> bool {
+    !NO_SAVED.get().copied().unwrap_or(false)
+}
+
+/// The saved signals and lifecycles that are on (nerka-gui's 📈 Signals).
+/// A lifecycle whose library queries aren't loaded is left out, said: a
+/// saved item never stops a command.
+fn saved_signals(packs: &[PathBuf]) -> Signals {
+    let loaded = nerka_core::saved::signals();
+    warn_saved(&loaded.errors);
+    let mut s = loaded.items.on();
+    if s.lifecycles().any(|l| !l.unresolved().is_empty()) {
+        let lib = library(packs).unwrap_or_else(|e| {
+            eprintln!("nerka: warning: packs: {e:#}");
+            Library::new()
+        });
+        s.resolve_lifecycles(&lib);
+        let bad: Vec<String> =
+            s.lifecycles().filter(|l| !l.unresolved().is_empty()).map(|l| l.name().to_owned()).collect();
+        for n in bad {
+            eprintln!("nerka: warning: saved lifecycle '{n}': a library query it uses isn't loaded (left out)");
+            s.remove(&n);
+        }
+    }
+    s
+}
+
+/// Say what of a saved file couldn't be read: it is left out, the command
+/// goes on.
+fn warn_saved(errors: &[String]) {
+    for e in errors {
+        eprintln!("nerka: warning: {e} (left out)");
+    }
+}
 
 /// The `--signal` definitions, set once in `main`.
 static SIGNALS: std::sync::OnceLock<Signals> = std::sync::OnceLock::new();
@@ -1538,7 +1621,7 @@ fn offsets_mut() -> std::sync::MutexGuard<'static, Vec<(String, i64)>> {
 /// NAME` goes into `forced` (it must be one of them, or `default`).
 fn profiles(given: &[String], forced: &mut Option<String>) -> Result<nerka_core::input::profile::Profiles> {
     use nerka_core::input::profile::{DEFAULT, Profile, Profiles};
-    let (mut ps, errors) = Profiles::load_saved();
+    let (mut ps, errors) = if use_saved() { Profiles::load_saved() } else { Default::default() };
     for e in errors {
         eprintln!("nerka: profiles: {e}");
     }
@@ -1659,8 +1742,9 @@ fn run() -> Result<()> {
         );
     }
     let cli = Cli::parse();
+    NO_SAVED.set(cli.no_saved).expect("set once");
     // A config folder written by an earlier nerka: to this one's formats.
-    if let Some(m) = nerka_core::bundle::Store::user().and_then(|s| s.upgrade().message()) {
+    if let Some(m) = nerka_core::bundle::Store::user().filter(|_| use_saved()).and_then(|s| s.upgrade().message()) {
         eprintln!("nerka: {m}");
     }
     let mut options = nerka_core::OpenOptions::default();
@@ -1695,15 +1779,24 @@ fn run() -> Result<()> {
     }
     OPEN_OPTIONS.set(options).expect("set once");
     MERGE.set(cli.merge).expect("set once");
-    let mut signals = Signals::default();
+    // The saved signals and lifecycles (those on), then this command
+    // line's, which replace saved ones of the same name.
+    let mut signals = if use_saved() { saved_signals(&cli.pack) } else { Signals::default() };
+    let mut given = Vec::new();
     for spec in &cli.signal {
-        signals.set(SignalDef::parse_spec(spec).with_context(|| format!("--signal {spec}"))?);
+        let def = SignalDef::parse_spec(spec).with_context(|| format!("--signal {spec}"))?;
+        given.push(def.name().to_owned());
+        signals.set(def);
     }
     for spec in &cli.lifecycle {
         let def = nerka_core::lifecycle::LifecycleDef::parse_spec(spec)
             .map_err(|e| anyhow::anyhow!("--lifecycle: {}\n  {spec}\n  {}^", e.msg, " ".repeat(e.column(spec) - 1)))?;
+        given.push(def.name().to_owned());
         signals.set(SignalDef::lifecycle(def));
     }
+    let checks_given = cli.check.iter().filter_map(|c| nerka_core::check::CheckDef::parse_spec(c).ok());
+    given.extend(checks_given.map(|d| d.name().to_owned()));
+    GIVEN.set(given).expect("set once");
     // Library queries in lifecycles, from the packs.
     if signals.lifecycles().any(|l| !l.unresolved().is_empty())
         && let Some(e) = signals.resolve_lifecycles(&library(&cli.pack)?).into_iter().next()
@@ -1751,7 +1844,9 @@ fn run() -> Result<()> {
         Cmd::Open { files, json: true } => {
             let view = open_silent(&files)?;
             let names: Vec<String> = view.paths.iter().map(|p| p.display().to_string()).collect();
-            let v = agent::summary(&*view.source, &names, view.took.as_secs_f64(), &Progress::new())?;
+            let mut v = agent::summary(&*view.source, &names, view.took.as_secs_f64(), &Progress::new())?;
+            let given = GIVEN.get_or_init(Default::default);
+            v.push("defined", agent::defined(&signals_for(&*view.source), &run_checks(false)?, given));
             writeln!(out, "{v}")?;
         }
         Cmd::Open { files, json: false } => {
@@ -1793,6 +1888,23 @@ fn run() -> Result<()> {
             }
             for h in agent::hints(f) {
                 writeln!(out, "hint:        {h}")?;
+            }
+            // The signals, lifecycles and checks a command here would use.
+            let given = GIVEN.get_or_init(Default::default);
+            let d = agent::defined(&signals_for(f), &run_checks(false)?, given);
+            for (key, label, at) in
+                [("signals", "signals:", "@"), ("lifecycles", "lifecycles:", ""), ("checks", "checks:", "")]
+            {
+                let items: Vec<String> = (d.get(key).and_then(|v| v.as_array()).unwrap_or_default().iter())
+                    .map(|i| {
+                        let text = |k: &str| i.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+                        let off = if i.get("on").and_then(|v| v.as_bool()) == Some(false) { ", off" } else { "" };
+                        format!("{at}{} ({}{off})", text("name"), text("from"))
+                    })
+                    .collect();
+                if !items.is_empty() {
+                    writeln!(out, "{label:<12} {}", items.join(", "))?;
+                }
             }
         }
         Cmd::Search { args, within, picks, ignore_case, fixed, invert, out: o } => {
@@ -2190,15 +2302,46 @@ fn library_for_agents(packs: &[PathBuf]) -> String {
     )
 }
 
+/// The user's saved signals, lifecycles and checks, for `help agent`: what
+/// every command here uses (unless `--no-saved`), and how to run them.
+fn saved_for_agents() -> String {
+    if !use_saved() {
+        return String::new();
+    }
+    let (signals, checks) = (nerka_core::saved::signals().items, nerka_core::saved::checks().items);
+    let mut out = String::new();
+    for d in signals.iter() {
+        let what = if d.as_lifecycle().is_some() { "lifecycle" } else { "signal @" };
+        let off = if d.is_on() { "" } else { " (off: not used)" };
+        out += &format!("- {what}{}{off}\n  `{}`\n", d.name(), d.spec());
+    }
+    for c in checks.iter() {
+        let off = if c.is_on() { "" } else { " (off: runs only when named, `-n`)" };
+        out += &format!("- check {}{off}\n  `{}`\n", c.name(), c.spec());
+    }
+    if out.is_empty() {
+        return out;
+    }
+    format!(
+        "\n## The user's signals, lifecycles and checks\n\nSaved in nerka-gui; every command here uses them as \
+         the user's window does (`--no-saved`: only your command line). Use `@name` in queries, \
+         `nerka lifecycles --json FILE` for the lifecycles, and run the checks first: `nerka check --json -e 3 \
+         FILE` runs those that are on, `-n NAME` one of them. They are what the user already knows to look for; \
+         a `--check` or `--signal` of the same name replaces one for your command only.\n\n{out}"
+    )
+}
+
 fn help(topic: &[String], packs: &[PathBuf], out: &mut impl Write) -> Result<()> {
     let mut cmd = Cli::command();
     // Subcommands' usage says `nerka filter`, not `filter`.
     cmd.build();
     match topic {
         [] => write!(out, "{}", cmd.render_long_help())?,
-        [t] if t.eq_ignore_ascii_case("agent") => write!(out, "{AGENT_GUIDE}{}", library_for_agents(packs))?,
+        [t] if t.eq_ignore_ascii_case("agent") => {
+            write!(out, "{AGENT_GUIDE}{}{}", library_for_agents(packs), saved_for_agents())?
+        }
         [t] if t.eq_ignore_ascii_case("skill") => {
-            write!(out, "{SKILL_HEAD}{AGENT_GUIDE}{}", library_for_agents(packs))?
+            write!(out, "{SKILL_HEAD}{AGENT_GUIDE}{}{}", library_for_agents(packs), saved_for_agents())?
         }
         [t] if t.eq_ignore_ascii_case("nfd") => {
             writeln!(out, "NFD, the query language of nerka:\n")?;

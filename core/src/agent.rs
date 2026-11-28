@@ -191,6 +191,30 @@ pub fn summary(source: &dyn LogSource, files: &[String], index_seconds: f64, pro
     Ok(v)
 }
 
+/// What a run has defined besides the file's fields, for `nerka open`
+/// (`defined`): the signals (`@name`), lifecycles and checks, each with its
+/// spec, whether it is on, and where it is from: `given` (this command
+/// line; `given` holds those names) or `saved` (the user's, from
+/// nerka-gui). Built-ins (`@time`, `@line`) aren't listed.
+pub fn defined(signals: &crate::signal::Signals, checks: &crate::check::Checks, given: &[String]) -> Value {
+    let from = |name: &str| if given.iter().any(|g| g.eq_ignore_ascii_case(name)) { "given" } else { "saved" };
+    let item = |name: &str, spec: String, on: bool| {
+        Value::object([
+            ("name", Value::from(name)),
+            ("spec", spec.into()),
+            ("on", on.into()),
+            ("from", from(name).into()),
+        ])
+    };
+    let mine = || signals.iter().filter(|d| !d.is_from_source() && !d.is_check());
+    let (lifes, sigs): (Vec<_>, Vec<_>) = mine().partition(|d| d.as_lifecycle().is_some());
+    Value::object([
+        ("signals", Value::Array(sigs.iter().map(|d| item(d.name(), d.spec(), d.is_on())).collect())),
+        ("lifecycles", Value::Array(lifes.iter().map(|d| item(d.name(), d.spec(), d.is_on())).collect())),
+        ("checks", Value::Array(checks.iter().map(|c| item(c.name(), c.spec(), c.is_on())).collect())),
+    ])
+}
+
 /// Where each row of a view is: its file (an index into the view's
 /// files) and its line there (0-based), merged by time or not. A record's
 /// line is the line it starts at in its file (owner, 2026-11-25: one

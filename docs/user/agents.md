@@ -21,7 +21,7 @@ GitHub Copilot CLI, Codex, Gemini CLI, or any other). It works with nerka in two
 nerka help agent
 ```
 
-prints a guide written for an agent, followed by your library's queries with their notes (what you know about your logs): what to run first (`open --json`),
+prints a guide written for an agent, followed by your library's queries with their notes (what you know about your logs) and your saved signals, lifecycles and checks, which its commands use as your window does (`--no-saved`: not): what to run first (`open --json`),
 how to count before reading (`-c`) and read in pages (`-m`, `--skip`), how
 to find what stands out (`patterns`, `compare`), how to read around a
 finding (`filter --before / --after`), and how to leave its findings for
@@ -103,7 +103,7 @@ The agent's tools:
 | `patterns`, `compare` | message patterns (the rarest first), and what differs between two sets of lines (`show: same`: also what stayed the same) |
 | `queries` | your queries: those picked in the tab's Library (each with its NFD and how many lines it matches) and the library's saved queries with their notes; read-only |
 | `bookmarks`, `signals`, `signal`, `lifecycles` | your bookmarks; the tab's signals and a signal's values; its lifecycles (runs 50 at a time, `max` / `skip`; their issues always whole) |
-| `checks` | your [checks](checks.md) and their results on the tab, as ✔ Checks shows them: which are on, each result overall and per lifecycle with its evidence lines, and whether they're current; it runs nothing |
+| `checks` | your [checks](checks.md) and their results on the tab, as ✔ Checks shows them: which are on, each result overall and per lifecycle with its evidence lines, and whether they're current; it runs nothing in your window, but the agent can run the same saved checks on the tab's file with `nerka check` |
 | `show` | goes to a line in your window |
 | `set_filter`, `set_search` | puts a query in the Filter or Search box |
 | `set_records` | reads the tab as records (a stack of a dump, an entry over several lines each), as **Records…** does; `summary` hints when that helps |

@@ -29,6 +29,8 @@
 //!   presets and plots.
 //! * [`pack`] — query packs (the search manager's library) and their
 //!   expansion into plain NFD.
+//! * [`saved`] — what the user saved in the GUI (checks, signals,
+//!   lifecycles, how captures and files are read), read by every front end.
 //! * [`atomic`] — [`write_atomic`] for every file nerka saves.
 //! * [`bundle`] — settings bundles: export, import and upgrades of the
 //!   analysis setup (packs, presets, plots, checks, signals).
@@ -52,6 +54,7 @@ pub mod pack;
 pub mod pattern;
 pub mod plot;
 pub mod preset;
+pub mod saved;
 pub mod session;
 pub mod signal;
 pub mod time;

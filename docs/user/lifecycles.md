@@ -40,7 +40,8 @@ regex or a string doesn't end the clause.
 
 Define one in the 📈 Signals panel (**New signal or lifecycle** → a form
 with **Preview**), with `--lifecycle SPEC` (CLI; the GUI takes it for the
-session), or in the saved signals file as `lifecycle …`.
+session), or in the saved signals file as `lifecycle …`. Saved lifecycles
+are the [command line's](cli.md#what-you-saved) too.
 
 ## What you get
 
