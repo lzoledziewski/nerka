@@ -122,9 +122,13 @@ struct Cli {
     #[arg(long, global = true, value_name = "SPEC")]
     check: Vec<String>,
     /// Show times (DLT's time column, signals) in this computer's local
-    /// time and read times without a zone as local; default: UTC.
-    #[arg(long = "local-time", global = true)]
+    /// time and read times without a zone as local. Default: as saved in
+    /// nerka-gui's Settings (Times → Show), else UTC. JSON is UTC always.
+    #[arg(long = "local-time", global = true, conflicts_with = "utc")]
     local_time: bool,
+    /// Show and read times in UTC, whatever nerka-gui's Settings say.
+    #[arg(long, global = true)]
+    utc: bool,
     /// Read an MF4 start time marked as local time as UTC instead of in
     /// this computer's zone.
     #[arg(long = "mf4-utc", global = true)]
@@ -136,11 +140,16 @@ struct Cli {
     #[arg(long, global = true, value_name = "SPEC")]
     records: Option<String>,
     /// Several files: their lines sorted by time (when every file knows
-    /// its lines' times: DLT, captures; ties in the order given); else one
-    /// after another, in the order they start (when every file knows its
-    /// times, as nerka-gui opens them), or else in the order given.
-    #[arg(long, global = true)]
+    /// its lines' times: DLT, captures, text with a time; ties in the order
+    /// given); else one after another, in the order they start (when every
+    /// file knows its times, as nerka-gui opens them), or else in the order
+    /// given. Default: as nerka-gui's tabs last did (Sort by time).
+    #[arg(long, global = true, conflicts_with = "keep_order")]
     merge: bool,
+    /// Several files one after another, not merged, whatever nerka-gui's
+    /// tabs last did.
+    #[arg(long = "keep-order", global = true)]
+    keep_order: bool,
     /// How text files are read (repeatable): `NAME` forces that profile
     /// on every text file (a saved one, or `default`); `NAME: CLAUSES`
     /// defines one for this run, chosen by its rules before the saved ones
@@ -1802,7 +1811,9 @@ fn run() -> Result<()> {
     if let Some(spec) = &cli.records {
         options.records = nerka_core::input::records::RecordSplit::parse_choice(spec)?;
     }
-    nerka_core::time::set_local(cli.local_time);
+    // Local time or UTC: the command line's, else as nerka-gui shows times
+    // (Settings → Times), else UTC.
+    nerka_core::time::set_local(!cli.utc && (cli.local_time || reading.local_time.unwrap_or(false)));
     options.profiles = std::sync::Arc::new(profiles(&cli.profile, &mut options.profile)?);
     for o in &cli.offset {
         let parsed = (o.rsplit_once('='))
@@ -1829,7 +1840,8 @@ fn run() -> Result<()> {
         }
     }
     OPEN_OPTIONS.set(options).expect("set once");
-    MERGE.set(cli.merge).expect("set once");
+    // Merged by time: the command line's, else as nerka-gui's tabs last did.
+    MERGE.set(cli.merge || (!cli.keep_order && reading.merge_by_time == Some(true))).expect("set once");
     // The saved signals and lifecycles (those on), then this command
     // line's, which replace saved ones of the same name.
     let mut signals = if use_saved() { saved_signals(&cli.pack) } else { Signals::default() };

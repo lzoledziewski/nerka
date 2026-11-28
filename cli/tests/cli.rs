@@ -868,6 +868,43 @@ fn a_bookmark_in_a_view_of_several_files_is_its_files() {
 }
 
 #[test]
+fn times_and_merging_follow_what_the_user_saved() {
+    // nerka-gui's Times → Show and its tabs' Sort by time count here too
+    // --utc / --local-time, --merge / --keep-order and
+    // --no-saved win. Compared with the command line's own choices, so it
+    // holds in any time zone.
+    let (d, d2) = (dir("saved-times"), dir("saved-times-2"));
+    let (a, b) = (dlt_file(&d), dlt_file(&d2));
+    let home = d.join("home");
+    std::fs::create_dir_all(home.join("nerka")).unwrap();
+    let run = |args: &[&str]| out(&nerka_at(&home, args));
+    let q = ["filter", "level >= ERROR", s(&a)];
+    let utc = run(&[&["--no-saved"][..], &q].concat());
+    let local = run(&[&["--no-saved", "--local-time"][..], &q].concat());
+    std::fs::write(home.join("nerka/prefs"), "local_time=true\n").unwrap();
+    assert_eq!(run(&q), local, "as the window shows times");
+    assert_eq!(run(&[&["--utc"][..], &q].concat()), utc);
+    assert_eq!(run(&[&["--no-saved"][..], &q].concat()), utc);
+    // JSON's `time` is UTC whatever is shown (a DLT line's `raw` is its
+    // text as shown, its time column included).
+    let json = ["filter", "--json", "level >= ERROR", s(&a)];
+    for v in [run(&json), run(&[&["--no-saved"][..], &json].concat())] {
+        assert!(v.contains("\"time\":\"2025-10-18T00:00:01.000000Z\""), "{v}");
+    }
+    // Merged by time when the window's tabs last were.
+    let two = ["filter", "level >= INFO", s(&a), s(&b)];
+    let merged = run(&[&["--no-saved", "--merge"][..], &two].concat());
+    let apart = run(&[&["--no-saved"][..], &two].concat());
+    assert_ne!(merged, apart);
+    std::fs::write(home.join("nerka/prefs"), "merge_by_time=true\n").unwrap();
+    assert_eq!(run(&two), merged);
+    assert_eq!(run(&[&["--keep-order"][..], &two].concat()), apart);
+    // summary says which zone it shows.
+    assert!(run(&["--utc", "summary", s(&a)]).contains(", UTC)"));
+    assert!(run(&["--local-time", "summary", s(&a)]).contains(", local time)"));
+}
+
+#[test]
 fn export_and_import_a_settings_bundle() {
     let d = dir("bundle");
     let (mine, theirs) = (d.join("mine"), d.join("theirs"));

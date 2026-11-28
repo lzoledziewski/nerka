@@ -323,6 +323,10 @@ mod tests {
         assert_eq!(r.disabled, p.disabled_protocols);
         assert_eq!((r.mf4_local_time, r.unpack_limit), (Some(false), Some(3 << 30)));
         assert_eq!(r.fibex, [std::path::PathBuf::from("ecu1.xml")]);
+        assert_eq!((r.local_time, r.merge_by_time), (Some(p.local_time), Some(p.merge_by_time)));
+        let other = SearchPrefs { local_time: false, merge_by_time: true, ..SearchPrefs::default() };
+        let r = nerka_core::saved::Reading::parse(&other.serialize());
+        assert_eq!((r.local_time, r.merge_by_time), (Some(false), Some(true)));
     }
 
     #[test]

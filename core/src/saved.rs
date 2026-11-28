@@ -7,8 +7,9 @@
 //! - `checks`: the checks (✔ Checks), one spec a line, `off` ones too.
 //! - `signals`: the signals and lifecycles (📈 Signals), one spec a line.
 //! - `prefs`: nerka-gui's preferences; of them, how captures are read
-//!   (ports, rules, protocols off, MF4 times, the unpack limit) and the
-//!   FIBEX files loaded at start ([`Reading`]).
+//!   (ports, rules, protocols off, MF4 times, the unpack limit), the FIBEX
+//!   files loaded at start, local time or UTC and merging by time
+//!   ([`Reading`]).
 //! - `protocols/`: protocol definitions (`.ksy`) loaded in Settings.
 //! - `records`: per file, how it is split into rows, a profile forced on
 //!   it, its times' offset (the Records… and Files windows).
@@ -117,6 +118,12 @@ pub struct Reading {
     pub unpack_limit: Option<u64>,
     /// The FIBEX files loaded at every start (only with **Load at start**).
     pub fibex: Vec<PathBuf>,
+    /// Times shown, and read without a zone, in local time (Settings →
+    /// Times → Show), else UTC (the CLI follows it).
+    pub local_time: Option<bool>,
+    /// Several files that know their times interleaved by time (a tab's
+    /// **Sort by time**, the last choice).
+    pub merge_by_time: Option<bool>,
 }
 
 impl Reading {
@@ -134,6 +141,8 @@ impl Reading {
                 "route" => r.routes.extend(value.parse::<Route>().ok()),
                 "disabled_protocols" => r.disabled = value.split_whitespace().map(str::to_owned).collect(),
                 "mf4_local_time" => r.mf4_local_time = parse_flag(value).or(r.mf4_local_time),
+                "local_time" => r.local_time = parse_flag(value).or(r.local_time),
+                "merge_by_time" => r.merge_by_time = parse_flag(value).or(r.merge_by_time),
                 "unpack_limit_gib" => r.unpack_limit = parse_gib(value).map(|g| g << 30).or(r.unpack_limit),
                 "fibex_autoload" => autoload = parse_flag(value).unwrap_or(autoload),
                 "fibex_file" if !value.is_empty() => fibex.push(PathBuf::from(value)),
@@ -385,6 +394,9 @@ mod tests {
         assert_eq!(r.routes.len(), 1);
         assert_eq!(r.disabled, ["syslog", "SOMEIP"]);
         assert_eq!((r.mf4_local_time, r.unpack_limit), (Some(false), Some(2 << 30)));
+        assert_eq!((r.local_time, r.merge_by_time), (None, None), "not saved: the defaults");
+        let r2 = Reading::parse("local_time=true\nmerge_by_time=true\n");
+        assert_eq!((r2.local_time, r2.merge_by_time), (Some(true), Some(true)));
         assert!(r.fibex.is_empty(), "files only with Load at start");
         let r = Reading::parse(&text.replace("fibex_autoload=false", "fibex_autoload=true"));
         assert_eq!(r.fibex, [PathBuf::from("C:\\fx\\ecu1.xml")]);

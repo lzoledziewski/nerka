@@ -7,7 +7,8 @@ filters them with NFD queries. Several files given together are one view
 - **Exit status:** 0 lines found (or done), 1 nothing found, 2 an error (the
   reason on stderr, a query error with a caret under its place).
 - **Lines** count from 1, in their own file. **Times** in JSON are UTC
-  (RFC 3339).
+  (RFC 3339); in text output (and a DLT line's `raw`) they are shown as
+  the user's window shows them (`--utc`: UTC).
 - **Quote queries** in single quotes: `'level >= ERROR AND raw ~ /x/'`.
 - **Results can be huge** (millions of lines): count first (`-c`), then read
   in pages (`-m N`, `--skip N`).

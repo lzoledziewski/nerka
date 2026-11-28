@@ -7,8 +7,10 @@ The dated log of the project, newest first; append-only: add an entry at the top
 Review 2026-11-28 (`review/2026-11-28-findings.md`): the gate with the
 benchmark, Linux, nine reviewer agents; three S1s fixed on its branch (a
 window's token file readable by others on Unix, `bookmark` in a view of
-several files, `nerka check`'s line numbers); 40 findings open, R12
-(local time and merge by time on the command line) to decide.
+several files, `nerka check`'s line numbers); 40 findings open. R12
+decided and built: the CLI shows and reads times as
+nerka-gui does and merges several files when its tabs last did
+(`--utc`, `--keep-order`; `--no-saved`: UTC, in order); JSON stays UTC.
 
 `nerka summary` built (core, CLI; `features.md` → "Summary of a file"):
 the file, its lifecycles run by run with the checks' issues in each, the

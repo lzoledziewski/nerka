@@ -423,7 +423,8 @@ These apply to every command:
 
 | Option | |
 |---|---|
-| `--merge` | several files: their lines sorted by time (files that know their times: DLT, captures, text with a time; ties in the order given); else one after another, in the order they start when every file knows its times, else in the order given |
+| `--merge` | several files: their lines sorted by time (files that know their times: DLT, captures, text with a time; ties in the order given); else one after another, in the order they start when every file knows its times, else in the order given. Without it: as your viewer's tabs last did (**Sort by time**) |
+| `--keep-order` | several files one after another, not merged, whatever your viewer's tabs last did |
 | `--records SPEC` | read text as records: `start=/REGEX/`, `blank`, `sep=/REGEX/`, `json`, `lines` or `auto` ([Files and formats](formats.md)) |
 | `--profile NAME` | read every text file with this [profile](formats.md#profiles) (a saved one, or `default`) |
 | `--profile 'NAME: CLAUSES'` | define a profile for the run, chosen by its rules before the saved ones (repeatable); one with neither `name` nor `first` is forced on every text file, as `--profile NAME` would |
@@ -435,7 +436,8 @@ These apply to every command:
 | `--disable-protocol NAME` | don't read this protocol in captures |
 | `--fibex FILE` | FIBEX file for DLT non-verbose messages |
 | `--unpack-dir DIR` | where compressed MF4 data is unpacked (default: the per-user cache) |
-| `--local-time` | show and read times in this computer's zone (default: UTC) |
+| `--local-time` | show and read times in this computer's zone (default: as your viewer shows them, Settings → Times; else UTC) |
+| `--utc` | show and read times in UTC, whatever your viewer shows |
 | `--mf4-utc` | read an MF4 start time marked as local time as UTC |
 | `--pack DIR\|FILE` | load query packs besides your own |
 | `--signal SPEC` | define a [signal](signals.md) (one named like a saved signal replaces it) |
@@ -455,6 +457,9 @@ command line (and an [agent](agents.md) using it) finds what you find:
   rules, protocols turned off, the protocol definitions loaded there), the
   MF4 time setting, the unpack cache's limit, and the FIBEX files of
   **Load at start**;
+- local time or UTC (Settings → Times → Show), and whether several files
+  are merged by time (a tab's **Sort by time**, the last choice); JSON's
+  `time` is UTC either way, while a DLT line's `raw` is its text as shown;
 - what a file's **Records…** and **Files** windows chose for it: how it is
   split into records, a profile forced on it, its offset;
 - the signals an [agent](agents.md) defined on a file in your window.
@@ -463,7 +468,8 @@ An option given on the command line wins over what is saved for the same
 thing: `--dlt-port` over the saved DLT ports, a `--route` over that
 protocol's saved rules (and it reads a protocol saved as off), `--records`,
 `--profile` and `--offset` over what a file's windows chose, `--fibex`
-over **Load at start**, and a `--signal`, `--lifecycle` or `--check` over
+over **Load at start**, `--utc` / `--local-time` and `--merge` /
+`--keep-order` over the viewer's choices, and a `--signal`, `--lifecycle` or `--check` over
 the saved one of its name. `nerka open` lists the signals, lifecycles and
 checks a command uses (`from`: `saved`, `agent` or `given`); a saved item
 that can't be read is named on stderr and left out. `--no-saved` leaves all

@@ -104,7 +104,8 @@ pub(crate) fn summary(
     let total = f.line_count();
     writeln!(out, "file:        {} ({}), {total} lines", names.join(", "), f.format())?;
     if let Some((a, b)) = agent::time_span(f) {
-        writeln!(out, "time:        {} - {} ({:.1} s)", time(Some(a)), time(Some(b)), b - a)?;
+        let zone = if nerka_core::time::is_local() { "local time" } else { "UTC" };
+        writeln!(out, "time:        {} - {} ({:.1} s, {zone})", time(Some(a)), time(Some(b)), b - a)?;
     }
     if let Some(levels) = r.get("levels") {
         let shown: Vec<String> = ["FATAL", "ERROR", "WARN", "NOTICE", "INFO", "DEBUG", "TRACE", "none"]
