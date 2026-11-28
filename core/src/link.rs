@@ -1,7 +1,8 @@
 //! An agent's link to a nerka window (`nerka mcp`; `docs/dev/ai.md`,
 //! workflow B): the client side of the loopback protocol the window serves
 //! (`ui/src/instance.rs`). Each window registers its port and a random
-//! token in [`instances_dir`]`/<pid>` (readable by its user only); the link
+//! token in [`instances_dir`]`/<pid>` (its user's only: the folder 0700,
+//! the file 0600 on Unix, [`crate::write_private`]); the link
 //! says the token, then `agent`, and sends one JSON call a line.
 
 use crate::json::{self, Value};

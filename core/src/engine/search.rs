@@ -232,13 +232,21 @@ pub fn search(source: &dyn LogSource, filter: &Filter, progress: &Progress) -> R
     Ok(SearchResult { lines: scan(source, filter, progress)? })
 }
 
+/// The parts of a source made of several that `filter` can run on one by
+/// one: not when it uses bookmarks, which are the view's rows (a part's
+/// own line numbers would find another file's bookmarks; review
+/// 2026-11-28). Signals map a part's lines to the view themselves.
+fn parts_of<'a>(source: &'a dyn LogSource, filter: &Filter) -> Option<Vec<crate::input::Part<'a>>> {
+    source.parts().filter(|_| !filter.uses_bookmarks())
+}
+
 /// Can `filter` (bound) take the buffer-scan fast path on `source` (on
 /// every part, for a source made of several)?
 pub(crate) fn has_fast_path(source: &dyn LogSource, filter: &Filter) -> bool {
     if let Some(r) = source.reordered().filter(|_| !filter.uses_rows()) {
         return has_fast_path(r.inner, filter);
     }
-    if let Some(parts) = source.parts() {
+    if let Some(parts) = parts_of(source, filter) {
         return parts.iter().all(|p| has_fast_path(p.source.as_ref(), filter));
     }
     source.contiguous().is_some() && filter.prefilter().is_some()
@@ -249,7 +257,7 @@ pub(crate) fn work(source: &dyn LogSource, filter: &Filter) -> u64 {
     if let Some(r) = source.reordered().filter(|_| !filter.uses_rows()) {
         return work(r.inner, filter);
     }
-    if let Some(parts) = source.parts() {
+    if let Some(parts) = parts_of(source, filter) {
         return parts.iter().map(|p| work(p.source.as_ref(), filter)).sum();
     }
     match source.contiguous() {
@@ -269,7 +277,7 @@ pub(crate) fn scan(source: &dyn LogSource, filter: &Filter, progress: &Progress)
         return Ok(rows);
     }
     // Several sources in one: each part on its own path, lines shifted.
-    if let Some(parts) = source.parts() {
+    if let Some(parts) = parts_of(source, filter) {
         let mut out = Vec::new();
         for p in parts {
             out.extend(scan(p.source.as_ref(), filter, progress)?.into_iter().map(|l| l + p.first));

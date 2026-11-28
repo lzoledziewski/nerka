@@ -26,6 +26,24 @@ fn texts() -> Concat {
     .unwrap()
 }
 
+/// Bookmarks are the view's rows: a part's lines are looked up at their
+/// rows, not at their own line numbers (review 2026-11-28: a file's
+/// bookmarks showed again at the same lines of every later file).
+#[test]
+fn bookmarks_in_a_view_of_several_files_are_its_rows() {
+    let c = texts();
+    let mut marks = crate::Bookmarks::default();
+    marks.toggle(1); // "[ERROR] a two timeout"
+    marks.toggle(6); // "[ERROR] c timeout"
+    let marks = std::sync::Arc::new(marks);
+    assert_eq!(run_on(&c, &q("bookmark").with_bookmarks(&marks)), [1, 6]);
+    assert_eq!(run_on(&c, &q("NOT bookmark AND /timeout/").with_bookmarks(&marks)), [3]);
+    // Through search within a filter as well (the GUI's Search box).
+    let set = SearchSet { include: vec![q("bookmark").with_bookmarks(&marks)], exclude: vec![] };
+    let hits = crate::search_within(&c, None, &set, &crate::Progress::new()).unwrap();
+    assert_eq!(hits.lines, [1, 6]);
+}
+
 #[test]
 fn lines_follow_each_other() {
     let c = texts();

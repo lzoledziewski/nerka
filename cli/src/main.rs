@@ -1234,11 +1234,21 @@ fn checks(
         None => {}
     }
     let lib = if all.iter().any(|d| !d.unresolved().is_empty()) { library(packs)? } else { Default::default() };
-    let f = open(files)?.source;
-    let signals = signals_for(&*f);
+    let view = open(files)?;
+    let f = &*view.source;
+    // Lines as every other output numbers them: each file's own (records
+    // by their first line), the file named when there are several (review
+    // 2026-11-28: `check` said view rows).
+    let names: Vec<String> = view.paths.iter().map(|p| p.display().to_string()).collect();
+    let v = agent::View { source: f, files: &names, compact: names.len() == 1, width: 0, matches: None };
+    let at = |row: LineNo| {
+        let (file, line) = agent::locator(f)(row);
+        if names.len() > 1 { format!("{}:{}", names[file], line + 1) } else { format!("line {}", line + 1) }
+    };
+    let signals = signals_for(f);
     // Every check runs (one may use another's signal); the named one shows.
     let t = Instant::now();
-    let run = all.run_all(&*f, &signals, &lib, &Progress::new())?;
+    let run = all.run_all(f, &signals, &lib, &Progress::new())?;
     let took = t.elapsed();
     let (mut issues, mut rows) = (0, Vec::new());
     // Time goes backward for a check on times: one warning (owner, 2026-11-10).
@@ -1268,16 +1278,16 @@ fn checks(
             if !json {
                 writeln!(out, "{}\t{}\t{}\t{shown}", r.name, r.kind.as_str(), s.scope.label)?;
                 for e in s.evidence.iter().take(evidence) {
-                    let lines: Vec<String> = e.rows.iter().map(|r| (r + 1).to_string()).collect();
+                    let lines: Vec<String> = e.rows.iter().map(|&r| at(r)).collect();
                     let text = f.line_text(e.rows[0]).unwrap_or_default();
                     let note = if e.note.is_empty() { String::new() } else { format!(" ({})", e.note) };
-                    writeln!(out, "\t\t\tline {}{note}: {text}", lines.join(" -> "))?;
+                    writeln!(out, "\t\t\t{}{note}: {text}", lines.join(" -> "))?;
                 }
             }
         }
         if json {
             // Built in core, as the MCP `checks` tool answers.
-            let place = |row: LineNo| nerka_core::json::Value::from(row + 1);
+            let place = |row: LineNo| v.place(row);
             rows.extend(nerka_core::agent::check_rows(&r, evidence.max(1), &place).iter().map(|v| format!("  {v}")));
         }
     }

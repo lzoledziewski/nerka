@@ -836,6 +836,38 @@ fn a_summary_of_lifecycles_checks_and_a_preset() {
 }
 
 #[test]
+fn check_numbers_lines_by_the_file() {
+    // As every other output: a record by its file's first line, not its
+    // row in the view (review 2026-11-28: `check` said line 2, `summary` 4).
+    let d = dir("check-lines");
+    let f = d.join("rec.log");
+    std::fs::write(
+        &f,
+        "2025-10-18 10:00:00 INFO a\n  x\n  y\n2025-10-18 10:00:01 ERROR b\n  z\n2025-10-18 10:00:02 INFO c\n",
+    )
+    .unwrap();
+    let args = ["--no-saved", "--records", r"start=/^\d{4}-/", "--check", "err: lines level >= ERROR; exists"];
+    let o = nerka(&[&args[..], &["check", "-e", "1", s(&f)]].concat());
+    assert!(out(&o).contains("\tline 4: "), "{}{}", out(&o), err(&o));
+    let o = nerka(&[&args[..], &["check", "--json", "-e", "1", s(&f)]].concat());
+    assert!(out(&o).contains("\"lines\":[{\"line\":4}]"), "{}{}", out(&o), err(&o));
+}
+
+#[test]
+fn a_bookmark_in_a_view_of_several_files_is_its_files() {
+    // The second file's bookmark is found there, and the first file's
+    // isn't found again in the second (review 2026-11-28).
+    let (d1, d2) = (dir("bm-one"), dir("bm-two"));
+    let (a, b) = (dlt_file(&d1), dlt_file(&d2));
+    let o = nerka(&["marks", "--add", "2", "--note", "x", s(&b)]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = nerka(&["--no-saved", "filter", "-c", "bookmark", s(&a), s(&b)]);
+    assert_eq!(out(&o), "1\n", "{}", err(&o));
+    let o = nerka(&["--no-saved", "filter", "--json", "bookmark", s(&a), s(&b)]);
+    assert!(out(&o).contains("\"line\":2") && out(&o).contains("bm-two"), "{}", out(&o));
+}
+
+#[test]
 fn export_and_import_a_settings_bundle() {
     let d = dir("bundle");
     let (mine, theirs) = (d.join("mine"), d.join("theirs"));

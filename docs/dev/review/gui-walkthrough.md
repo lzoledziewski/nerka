@@ -74,8 +74,8 @@ a finding rests on in `<scratch>/gui/shots/`.
    point to go to its line, place time cursors, zoom in far and scroll.
 8. **Patterns.** Open 🧩 Patterns, find a rare message, go to its lines.
 9. **Several files.** Restart with two generated files (`gen_dlt`, small)
-   as one view, then `--merge`d: can you tell which line is from which
-   file?
+   as one view, then merged (the tab's menu → **Sort by time**): can you
+   tell which line is from which file?
 10. **Small and dark.** Make the window small (1024 × 600); switch the
     theme to Dark (⚙ Settings; this configuration is the scratch one).
 

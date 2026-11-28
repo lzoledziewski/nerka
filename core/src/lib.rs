@@ -59,7 +59,7 @@ pub mod session;
 pub mod signal;
 pub mod time;
 
-pub use atomic::write_atomic;
+pub use atomic::{private_dir, write_atomic, write_private};
 pub use bookmarks::Bookmarks;
 pub use dsl::{DslError, Query};
 pub use engine::index::LineIndex;

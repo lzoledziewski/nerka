@@ -11,15 +11,46 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Replace `path`'s contents with `contents`, atomically. A symbolic link
 /// is followed: its target is replaced, the link stays.
 pub fn write_atomic(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
-    let path = path.as_ref();
+    write_with(path.as_ref(), contents.as_ref(), false)
+}
+
+/// [`write_atomic`] for a file only its user may read, such as a window's
+/// token (review 2026-11-28): on Unix it is created with mode 0600 (on
+/// Windows the per-user folder's own access rules hold).
+pub fn write_private(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
+    write_with(path.as_ref(), contents.as_ref(), true)
+}
+
+/// Make `dir` (created if missing) a folder only its user may list or
+/// enter: mode 0700 on Unix; nothing to do on Windows (as above).
+pub fn private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn write_with(path: &Path, contents: &[u8], private: bool) -> std::io::Result<()> {
     let target = match std::fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path)?,
         _ => path.to_path_buf(),
     };
     let tmp = temp_name(&target);
     let written = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(contents.as_ref())?;
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        if private {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o600);
+        }
+        #[cfg(not(unix))]
+        let _ = private;
+        let mut f = o.open(&tmp)?;
+        f.write_all(contents)?;
         f.sync_all()
     })();
     let result = written.and_then(|()| std::fs::rename(&tmp, &target));
@@ -42,6 +73,26 @@ fn temp_name(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A window's token is its user's only: nobody else may read the file
+    /// or list its folder (review 2026-11-28, S1: 0664 in a 0775 folder).
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_and_folder_are_the_users_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("nerka-private-{}", std::process::id()));
+        let dir = d.join("instances");
+        private_dir(&dir).unwrap();
+        let file = dir.join("1");
+        write_private(&file, "1234 token\n").unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&file), 0o600);
+        // Written again: still the user's only.
+        write_private(&file, "1234 other\n").unwrap();
+        assert_eq!(mode(&file), 0o600);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("nerka-atomic-{name}-{}", std::process::id()));
