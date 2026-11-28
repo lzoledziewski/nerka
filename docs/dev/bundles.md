@@ -25,6 +25,9 @@ only then through the normal parser.
   import it`); the rest of the bundle still imports.
 - Steps work on text, so they never need the old parser; each comes with a
   test on a sample of the old format kept in the tests.
+- A line an older file never has (a preset's `param … +=`, `checks`,
+  `lifecycles`) needs no step: older files read as before; an older nerka
+  refuses a preset with it (it names the line).
 - **The config folder uses the same steps.** `<config>/nerka/format` lists
   each kind's format the folder's files are in (`pack 1` …; a folder
   without it is all format 1). When a newer nerka starts (the GUI, and the

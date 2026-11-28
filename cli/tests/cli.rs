@@ -905,6 +905,42 @@ fn times_and_merging_follow_what_the_user_saved() {
 }
 
 #[test]
+fn a_presets_checks_and_lifecycles_are_the_summarys() {
+    // A preset names the checks and lifecycles its tab had on
+    // (references): `summary --preset` runs those, a saved one switched off
+    // too, and leaves the others out; a --check stays; a name not saved is said.
+    let d = dir("summary-refs");
+    let f = dlt_file(&d);
+    let home = d.join("home");
+    let cfg = home.join("nerka");
+    std::fs::create_dir_all(cfg.join("presets")).unwrap();
+    std::fs::write(
+        cfg.join("signals"),
+        "lifecycle nav: lines apid == NAV; start payload ~ /route ok/\noff lifecycle com: lines apid == COM; start payload ~ /retry/\n",
+    )
+    .unwrap();
+    std::fs::write(cfg.join("checks"), "errs: lines level >= ERROR; exists\noff warns: lines level == WARN; exists\n")
+        .unwrap();
+    std::fs::write(cfg.join("presets/p.nerka-preset"), "preset p\nchecks warns gone\nlifecycles com\n").unwrap();
+    let run = |args: &[&str]| nerka_at(&home, args);
+    // Without the preset: the saved flags (nav, errs).
+    let o = run(&["summary", s(&f)]);
+    assert!(
+        out(&o).contains("lifecycles:  nav: ") && out(&o).contains("errs ") && !out(&o).contains("warns "),
+        "{}",
+        out(&o)
+    );
+    let o = run(&["summary", "--preset", "p", s(&f)]);
+    let text = out(&o);
+    assert!(text.contains("lifecycles:  com: ") && !text.contains("lifecycles:  nav"), "{text}");
+    assert!(text.contains("warns ") && !text.contains("errs "), "{text}");
+    assert!(err(&o).contains("preset 'p': no saved check 'gone' (left out)"), "{}", err(&o));
+    // A --check of the command line stays.
+    let o = run(&["--check", "mine: lines level >= INFO; exists", "summary", "--preset", "p", s(&f)]);
+    assert!(out(&o).contains("mine ") && out(&o).contains("warns "), "{}", out(&o));
+}
+
+#[test]
 fn export_and_import_a_settings_bundle() {
     let d = dir("bundle");
     let (mine, theirs) = (d.join("mine"), d.join("theirs"));

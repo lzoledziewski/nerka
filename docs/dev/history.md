@@ -4,6 +4,10 @@ The dated log of the project, newest first; append-only: add an entry at the top
 
 ## 2026-11-28
 
+A preset names the checks and lifecycles on in its tab (references, not
+definitions); lifecycles are switched per tab, as checks are.
+Using a preset sets both in its tab; `summary --preset` runs them.
+
 Review 2026-11-28 (`review/2026-11-28-findings.md`): the gate with the
 benchmark, Linux, nine reviewer agents; three S1s fixed on its branch (a
 window's token file readable by others on Unix, `bookmark` in a view of

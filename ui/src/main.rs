@@ -398,7 +398,7 @@ fn main() -> eframe::Result {
                     }
                 }
                 if let (Some(p), Some(tab)) = (&moved, app.tabs.last_mut()) {
-                    tab.use_preset(&cc.egui_ctx, &app.library, p);
+                    tab.use_preset(&cc.egui_ctx, &app.library, p, &app.saved_checks, &app.saved_signals);
                     tab.preset = None;
                 }
                 if let (Some((tag, pattern)), Some(tab)) = (&preset, app.tabs.last_mut())
@@ -744,6 +744,10 @@ struct Tab {
     /// flags when first needed (owner, 2026-11-09, U2: on / off per tab;
     /// the saved flag is what new tabs start with).
     checks_on: Option<std::collections::HashSet<String>>,
+    /// The saved lifecycles on in this tab (lower-case names), as checks
+    /// are (per tab, so a preset can say which); `None`:
+    /// the saved flags.
+    lifecycles_on: Option<std::collections::HashSet<String>>,
     /// Checks run by themselves when something changes, or only on ▶ Run
     /// (per tab; new tabs take the last choice, `SearchPrefs::checks_auto`).
     checks_auto: bool,
@@ -1437,6 +1441,7 @@ impl Tab {
             checks_key: None,
             own_fp: None,
             checks_on: None,
+            lifecycles_on: None,
             checks_auto: prefs.checks_auto,
             checks_run: false,
             checks_stale: false,
@@ -1817,8 +1822,9 @@ impl Tab {
         // What a signal of a name taken already would have been: said on
         // the one that has it.
         let mut hide = |name: &str, what: String| hidden.entry(name.to_ascii_lowercase()).or_default().push(what);
-        // The saved ones switched on (owner, 2026-11-07: off keeps them).
-        for d in saved.iter().filter(|d| d.is_on()) {
+        // The saved ones switched on (owner, 2026-11-07: off keeps them);
+        // a lifecycle as this tab has it.
+        for d in saved.iter().filter(|d| if d.as_lifecycle().is_some() { self.lifecycle_on(d) } else { d.is_on() }) {
             if d.name() == "time" && s.get("time").is_some_and(|t| t.is_from_source()) {
                 hide("time", "the file's own time (built in)".into());
             }
@@ -1927,6 +1933,25 @@ impl Tab {
         self.own_gen += 1;
         self.signals = s;
         self.signals_changed(ctx);
+    }
+
+    /// Whether a saved lifecycle is on in this tab: the tab's choice, else
+    /// its saved flag.
+    fn lifecycle_on(&self, d: &nerka_core::SignalDef) -> bool {
+        self.lifecycles_on.as_ref().map_or(d.is_on(), |on| on.contains(&d.name().to_lowercase()))
+    }
+
+    /// Switch a saved lifecycle on or off in this tab only.
+    fn switch_lifecycle(&mut self, saved: &Signals, name: &str, on: bool) {
+        let set = self.lifecycles_on.get_or_insert_with(|| {
+            saved.iter().filter(|d| d.as_lifecycle().is_some() && d.is_on()).map(|d| d.name().to_lowercase()).collect()
+        });
+        if on {
+            set.insert(name.to_lowercase());
+        } else {
+            set.remove(&name.to_lowercase());
+        }
+        self.choices_gen += 1;
     }
 
     /// The checks on in this tab, from the saved ones' flags at first.
@@ -2432,11 +2457,23 @@ impl Tab {
         self.kick(ctx);
     }
 
-    /// This tab as a preset: the selection, parameters, and the boxes'
-    /// typed text (the Filter box as "the selection" when it holds the
-    /// selection's expansion; the Search box only when typed).
-    fn to_preset(&self, name: &str) -> Preset {
+    /// This tab as a preset: the selection, parameters, the boxes' typed
+    /// text (the Filter box as "the selection" when it holds the
+    /// selection's expansion; the Search box only when typed), and the
+    /// saved checks and lifecycles on here, by name.
+    fn to_preset(&self, name: &str, checks: &nerka_core::check::Checks, saved: &Signals) -> Preset {
         let mut p = self.picks.to_preset(name);
+        let check_on = |c: &nerka_core::check::CheckDef| {
+            self.checks_on.as_ref().map_or(c.is_on(), |on| on.contains(&c.name().to_lowercase()))
+        };
+        p.checks = Some(checks.iter().filter(|c| check_on(c)).map(|c| c.name().to_owned()).collect());
+        p.lifecycles = Some(
+            saved
+                .iter()
+                .filter(|d| d.as_lifecycle().is_some() && self.lifecycle_on(d))
+                .map(|d| d.name().to_owned())
+                .collect(),
+        );
         p.filter = if self.filter_exp.as_ref().is_some_and(|a| a.exp.nfd == self.pattern) {
             Some(BoxText::Selection)
         } else if !self.pattern.trim().is_empty() {
@@ -2450,8 +2487,42 @@ impl Tab {
     }
 
     /// Use a preset: its selection replaces this tab's, then the Filter and
-    /// Search boxes get its text and run.
-    fn use_preset(&mut self, ctx: &egui::Context, lib: &Library, p: &Preset) {
+    /// Search boxes get its text and run; the checks and lifecycles it
+    /// names are the ones on here (a name no longer saved is said).
+    fn use_preset(
+        &mut self,
+        ctx: &egui::Context,
+        lib: &Library,
+        p: &Preset,
+        checks: &nerka_core::check::Checks,
+        saved: &Signals,
+    ) {
+        let mut missing = Vec::new();
+        if let Some(names) = &p.checks {
+            let mut on = std::collections::HashSet::new();
+            for n in names {
+                match checks.get(n) {
+                    Some(c) => {
+                        on.insert(c.name().to_lowercase());
+                    }
+                    None => missing.push(format!("check {n}")),
+                }
+            }
+            self.checks_on = Some(on);
+        }
+        if let Some(names) = &p.lifecycles {
+            let mut on = std::collections::HashSet::new();
+            for n in names {
+                match saved.get(n).filter(|d| d.as_lifecycle().is_some()) {
+                    Some(d) => {
+                        on.insert(d.name().to_lowercase());
+                    }
+                    None => missing.push(format!("lifecycle {n}")),
+                }
+            }
+            self.lifecycles_on = Some(on);
+            self.choices_gen += 1;
+        }
         self.picks.use_preset(lib, p);
         self.colors_exp = self.picks.expand(lib).ok().map(Arc::new);
         self.filter_exp = None;
@@ -2479,6 +2550,9 @@ impl Tab {
             _ => self.clear_search(),
         }
         self.preset = Some(p.name.clone());
+        if !missing.is_empty() {
+            self.status = format!("Preset '{}': not saved any more, left out: {}", p.name, missing.join(", "));
+        }
     }
 
     /// The selection changed (a colour switched, a node added or edited):
@@ -4035,15 +4109,15 @@ impl App {
             A::None => Ok(()),
             A::Use(i) => {
                 let p = self.presets.entries[i].preset.clone();
-                tab.use_preset(ctx, &self.library, &p);
+                tab.use_preset(ctx, &self.library, &p, &self.saved_checks, &self.saved_signals);
                 Ok(())
             }
             A::New { name, store } => {
-                let p = tab.to_preset(&name);
+                let p = tab.to_preset(&name, &self.saved_checks, &self.saved_signals);
                 self.presets.put(p, store).map(|_| tab.preset = Some(name))
             }
             A::Update(i) => {
-                let p = tab.to_preset(&self.presets.entries[i].preset.name);
+                let p = tab.to_preset(&self.presets.entries[i].preset.name, &self.saved_checks, &self.saved_signals);
                 self.presets.put(p, false).map(|_| ())
             }
             A::Store(i) => {
@@ -5162,7 +5236,7 @@ impl App {
             .and_then(|t| nerka_core::preset::parse_preset("moved tab", &t).map_err(|e| e.to_string()))
         {
             Ok(p) => {
-                t.use_preset(ctx, &self.library, &p);
+                t.use_preset(ctx, &self.library, &p, &self.saved_checks, &self.saved_signals);
                 t.preset = None;
                 t.status = "Moved here from another window".into();
             }
@@ -5177,7 +5251,10 @@ impl App {
         let paths = t.paths.clone();
         let file = std::env::temp_dir().join(format!("nerka-move-{}-{}.nerka-preset", std::process::id(), self.moves));
         self.moves += 1;
-        if let Err(e) = nerka_core::write_atomic(&file, t.to_preset("moved tab").serialize()) {
+        if let Err(e) = nerka_core::write_atomic(
+            &file,
+            t.to_preset("moved tab", &self.saved_checks, &self.saved_signals).serialize(),
+        ) {
             if let Some(t) = self.tabs.get_mut(i) {
                 t.status = format!("Could not move the tab: {e}");
             }
@@ -6330,6 +6407,7 @@ impl App {
             let line = tab.current_line();
             let saved = &mut self.saved_signals;
             let fibex = self.fibex.clone();
+            let lifecycles_on = tab.lifecycles_on.clone();
             let out = egui::Panel::right("signals")
                 .resizable(true)
                 // Wide enough for a row's kind, scope, value and source (names
@@ -6355,6 +6433,9 @@ impl App {
                         conflicts: &tab.option_conflicts,
                         hidden: &tab.signal_hidden,
                         agent: &tab.agent_signals,
+                        lifecycle_on: &|d: &nerka_core::SignalDef| {
+                            lifecycles_on.as_ref().map_or(d.is_on(), |on| on.contains(&d.name().to_lowercase()))
+                        },
                     };
                     signals::signals_panel(ui, &mut tab.signals_ui, input)
                 })
@@ -6413,6 +6494,9 @@ impl App {
             }
             if out.saved_changed {
                 save_signals = true;
+            }
+            if let Some((name, on)) = out.lifecycle_switch {
+                tab.switch_lifecycle(&self.saved_signals, &name, on);
             }
             fibex_action = out.fibex;
             if out.args_changed {
@@ -7114,6 +7198,7 @@ query timeouts  labels: vision
                         conflicts: &tab.option_conflicts,
                         hidden: &tab.signal_hidden,
                         agent: &[],
+                        lifecycle_on: &|d: &nerka_core::SignalDef| d.is_on(),
                     };
                     changed = signals::signals_panel(ui, &mut tab.signals_ui, input).args_changed;
                 });
@@ -9316,6 +9401,58 @@ v=60
         assert!(t.ends_with('…'));
     }
 
+    /// A preset names the checks and lifecycles on in its tab
+    /// (references, per tab); using it in another tab switches
+    /// those on and the others off there, and says a name no longer saved.
+    #[test]
+    fn a_preset_carries_its_tabs_checks_and_lifecycles() {
+        let dir = std::env::temp_dir().join(format!("nerka-gui-preset-refs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("one.log");
+        std::fs::write(&log, LOG).unwrap();
+        let lib = Library::new();
+        let ctx = egui::Context::default();
+        let (checks, _) = nerka_core::check::Checks::parse_text(
+            "errs: lines level >= ERROR; exists\noff warns: lines level == WARN; exists\n",
+        );
+        let (saved, errors) = Signals::parse_text(
+            "lifecycle run: lines raw ~ /./; start /ERROR/\noff lifecycle late: lines raw ~ /./; start /WARN/\n",
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+
+        let mut one = Tab::open(&ctx, log.clone(), &SearchPrefs::default());
+        settle(&mut one, &ctx);
+        // In this tab: `warns` on, `errs` off; `late` on, `run` off.
+        let on = one.checks_on(&checks);
+        on.insert("warns".into());
+        on.remove("errs");
+        one.switch_lifecycle(&saved, "late", true);
+        one.switch_lifecycle(&saved, "run", false);
+        one.refresh_signals(&ctx, &lib, &saved, 1);
+        assert!(one.signals.get("late").is_some() && one.signals.get("run").is_none());
+        let p = one.to_preset("mine", &checks, &saved);
+        assert_eq!(p.checks, Some(vec!["warns".to_owned()]));
+        assert_eq!(p.lifecycles, Some(vec!["late".to_owned()]));
+        let p = nerka_core::preset::parse_preset("t", &p.serialize()).unwrap();
+
+        // Another tab starts from the saved flags, and takes the preset's.
+        let mut two = Tab::open(&ctx, log, &SearchPrefs::default());
+        settle(&mut two, &ctx);
+        two.refresh_signals(&ctx, &lib, &saved, 1);
+        assert!(two.signals.get("run").is_some() && two.signals.get("late").is_none());
+        two.use_preset(&ctx, &lib, &p, &checks, &saved);
+        two.refresh_signals(&ctx, &lib, &saved, 1);
+        assert!(two.signals.get("late").is_some() && two.signals.get("run").is_none());
+        assert_eq!(two.checks_on.as_ref().map(|s| s.len()), Some(1));
+        assert!(two.checks_on.as_ref().unwrap().contains("warns"));
+        // A name no longer saved: left out, said.
+        let mut gone = p.clone();
+        gone.checks = Some(vec!["warns".into(), "removed".into()]);
+        two.use_preset(&ctx, &lib, &gone, &checks, &saved);
+        assert!(two.status.contains("check removed"), "{}", two.status);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_preset_made_in_one_tab_sets_up_another() {
         let dir = std::env::temp_dir().join(format!("nerka-gui-preset-{}", std::process::id()));
@@ -9338,7 +9475,7 @@ v=60
         one.search.pattern = "frame drop".into();
         one.run_search_box(&ctx);
         settle(&mut one, &ctx);
-        let p = one.to_preset("cam triage");
+        let p = one.to_preset("cam triage", &Default::default(), &Default::default());
         assert_eq!(p.filter, Some(BoxText::Selection));
         assert_eq!(p.search, Some(BoxText::Typed { tag: "auto".into(), text: "frame drop".into() }));
         // Through the file format, as it would be saved.
@@ -9346,7 +9483,7 @@ v=60
 
         let mut two = Tab::open(&ctx, log2, &SearchPrefs::default());
         settle(&mut two, &ctx);
-        two.use_preset(&ctx, &lib, &p);
+        two.use_preset(&ctx, &lib, &p, &Default::default(), &Default::default());
         settle(&mut two, &ctx);
         assert_eq!(two.preset.as_deref(), Some("cam triage"));
         assert_eq!(two.pattern, one.pattern);
@@ -9359,9 +9496,9 @@ v=60
         one.pattern = "disk full".into();
         one.start_search(&ctx);
         settle(&mut one, &ctx);
-        let p = one.to_preset("typed");
+        let p = one.to_preset("typed", &Default::default(), &Default::default());
         assert_eq!(p.filter, Some(BoxText::Typed { tag: "auto".into(), text: "disk full".into() }));
-        two.use_preset(&ctx, &lib, &p);
+        two.use_preset(&ctx, &lib, &p, &Default::default(), &Default::default());
         settle(&mut two, &ctx);
         assert_eq!((two.mode, two.result().unwrap().lines.as_slice()), (Mode::Auto, &[4][..]));
         std::fs::remove_dir_all(&dir).ok();
@@ -9510,9 +9647,9 @@ v=60
         assert_eq!(tab.line_colors().expect("line colours").1.lines, [3, 5]);
 
         // A tab that opens with the selection (a preset) colours once loaded.
-        let p = tab.to_preset("p");
+        let p = tab.to_preset("p", &Default::default(), &Default::default());
         let mut two = Tab::open(&ctx, log, &SearchPrefs::default());
-        two.use_preset(&ctx, &lib, &p);
+        two.use_preset(&ctx, &lib, &p, &Default::default(), &Default::default());
         settle(&mut two, &ctx);
         assert_eq!(two.line_colors().expect("after loading").1.lines, [3, 5]);
         std::fs::remove_dir_all(&dir).ok();

@@ -22,12 +22,18 @@ pub(crate) fn summary(
     let mut signals = signals_for(f);
     let progress = Progress::new();
     let mut lib: Option<Library> = None;
-    // The preset: its filter, and its queries' signals (as a tab has them).
+    // The preset: its filter, its queries' signals (as a tab has them), and
+    // the checks and lifecycles it names.
     let mut kept: Option<(String, String, Vec<LineNo>)> = None;
+    let mut check_refs: Option<(String, Vec<String>)> = None;
     if let Some(name) = preset {
         let dir = nerka_core::preset::default_dir().filter(|_| use_saved());
         let p = nerka_core::preset::find(name, dir.as_deref()).map_err(anyhow::Error::msg)?;
         let base = library(packs)?;
+        if let Some(want) = &p.lifecycles {
+            pick_lifecycles(&mut signals, &p.name, want, &base);
+        }
+        check_refs = p.checks.clone().map(|c| (p.name.clone(), c));
         let sel = p.selected(&base).map_err(anyhow::Error::msg)?;
         if !sel.missing.is_empty() {
             eprintln!("nerka: warning: preset '{}': not loaded: {} (left out)", p.name, sel.missing.join(", "));
@@ -73,7 +79,15 @@ pub(crate) fn summary(
             Err(e) => eprintln!("nerka: warning: lifecycle '{}': {e} (left out)", def.name()),
         }
     }
-    let checks = run_checks(true)?;
+    let mut checks = run_checks(true)?;
+    // The preset's: those it names on, the others off (a --check stays).
+    if let Some((preset, want)) = &check_refs {
+        let given = GIVEN.get_or_init(Default::default);
+        for n in want.iter().filter(|n| checks.get(n).is_none()) {
+            eprintln!("nerka: warning: preset '{preset}': no saved check '{n}' (left out)");
+        }
+        checks = checks.switched(|c| named(c.name(), want) || named(c.name(), given));
+    }
     let results = if checks.iter().any(|c| c.is_on()) {
         let lib = match lib {
             Some(l) => l,
@@ -203,4 +217,41 @@ pub(crate) fn summary(
     }
     writeln!(out, "issues:      {issues}")?;
     Ok(issues)
+}
+
+/// Whether `name` is one of `names` (case aside, as names are matched).
+fn named(name: &str, names: &[String]) -> bool {
+    names.iter().any(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// The lifecycles a preset names are the ones in (a saved one switched off
+/// too, as a tab using the preset has them); the others are left out, a
+/// `--lifecycle` stays. A name no longer saved is said.
+fn pick_lifecycles(signals: &mut Signals, preset: &str, want: &[String], lib: &Library) {
+    let given = GIVEN.get_or_init(Default::default);
+    let saved = if use_saved() { nerka_core::saved::signals().items } else { Signals::default() };
+    for n in want.iter().filter(|n| !saved.lifecycles().any(|l| l.name().eq_ignore_ascii_case(n)) && !named(n, given)) {
+        eprintln!("nerka: warning: preset '{preset}': no saved lifecycle '{n}' (left out)");
+    }
+    let out: Vec<String> =
+        signals.lifecycles().map(|l| l.name().to_owned()).filter(|n| !named(n, want) && !named(n, given)).collect();
+    for n in out {
+        signals.remove(&n);
+    }
+    let add: Vec<_> = (saved.iter())
+        .filter(|d| d.as_lifecycle().is_some() && named(d.name(), want) && signals.get(d.name()).is_none())
+        .map(|d| (**d).clone().with_on(true))
+        .collect();
+    for d in add {
+        signals.set(d);
+    }
+    if signals.lifecycles().any(|l| !l.unresolved().is_empty()) {
+        signals.resolve_lifecycles(lib);
+        let bad: Vec<String> =
+            signals.lifecycles().filter(|l| !l.unresolved().is_empty()).map(|l| l.name().to_owned()).collect();
+        for n in bad {
+            eprintln!("nerka: warning: lifecycle '{n}': a library query it uses isn't loaded (left out)");
+            signals.remove(&n);
+        }
+    }
 }

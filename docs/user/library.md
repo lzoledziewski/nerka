@@ -90,8 +90,13 @@ presets keep the values as `param cam = CAM1` and `param cam += CAM2`.
 
 A **preset** saves a tab's analysis to use again on other files: the
 selection in order (roles, line colours, instances), copies of queries you
-edited or made, the parameter values, and the text typed in the Filter and Search
-boxes. Choosing one replaces the tab's selection and runs both boxes.
+edited or made, the parameter values, the text typed in the Filter and Search
+boxes, and which of your [checks](checks.md) and [lifecycles](lifecycles.md)
+were on in the tab, by name (their definitions stay in your saved checks and
+signals). Choosing one replaces the tab's selection, runs both boxes, and
+switches those checks and lifecycles on in the tab and the others off; one
+no longer saved is named in the status line. A preset saved before nerka
+kept these leaves them as they are.
 
 The bar above the Selection pane: **New from this tab…** → **Keep** (this
 session, marked `•`) or **Save**; **Update 'name' from this tab**; **Save to

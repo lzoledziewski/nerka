@@ -81,8 +81,10 @@ zones (`Z`, `UTC`, `+02:00`) and plain numbers (seconds since 1970, or ms,
 📈 **Signals** lists the tab's signals with their kind and their state on
 the current line: `• event` when the line itself carries it, else `↑ N`
 (the line of the event that set it; click to go there). ✎ edits, − removes,
-the checkbox switches a saved signal on or off, **New signal or lifecycle**
-adds one. The line window (`Enter`) lists the line's own signals, a
+the checkbox switches a saved signal on or off (a lifecycle in this tab
+only, as checks are: other tabs keep theirs, new tabs start as it is
+saved, and a [preset](library.md#presets) can say which), **New signal or
+lifecycle** adds one. The line window (`Enter`) lists the line's own signals, a
 value that changed what was held before coloured (`was 10`), and below,
 folded, the others' states held from earlier lines.
 
