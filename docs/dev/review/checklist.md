@@ -69,7 +69,7 @@ regression over 15 %; **S3** debt that makes the next change harder;
 | HUX-1 | CLI errors say what is wrong and where (caret under the column) and what would work | try a wrong field, a bad regex, a missing file |
 | HUX-2 | CLI help: each option has an example; the `about` line still describes the tool | `nerka --help`, `nerka <cmd> --help` |
 | HUX-3 | Owner's GUI decisions in `docs/dev/gui-decisions.md` are kept (Filter at the top, Search at the bottom, runs on Enter only, …) | read the diff against it |
-| HUX-4 | GUI change checked on screen | `tools/screenshot.ps1` |
+| HUX-4 | GUI change checked on screen; in a cycle, the GUI used as a new user would | `tools/screenshot.ps1`; the walk-through (`gui-walkthrough.md`) |
 | HUX-5 | Messages use the same words as the docs (filter / search / query / pack / signal / lifecycle / check) | read new strings |
 | HUX-6 | README's quick start works from a fresh clone | follow it |
 | HUX-7 | A setting the user made never loses silently to a default (rules, ports, protocols turned off) | try a user rule on a port a default rule has |
