@@ -105,6 +105,7 @@ an argument into a Windows path.
     nerka --check 'storm: lines level >= ERROR; rate 25 per 1s' check --json -e 3 FILE
     nerka --check 'lost: lines /timeout/; missing /connected/ within 200ms' check --json -e 3 FILE
     nerka check --json -e 3 FILE        the user's saved checks, those on (-n NAME: one)
+    nerka summary --json FILE           the file, each lifecycle run by run, the checks' results
 
 A lifecycle is one entity's run (an ECU's boot to its reset); a signal is a
 value lines carry (`@speed`); a check tests a condition (a rate, a gap, a

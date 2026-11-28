@@ -829,6 +829,146 @@ pub fn check_rows(r: &crate::check::CheckResult, evidence: usize, place: &dyn Fn
     rows.collect()
 }
 
+/// What `nerka summary` reports about a view, built here as the other
+/// `--json` objects are.
+pub struct Report<'a> {
+    pub view: &'a View<'a>,
+    /// A preset: its name, its filter as written, the rows it keeps.
+    pub preset: Option<(&'a str, &'a str, &'a [LineNo])>,
+    /// Each lifecycle definition's runs.
+    pub lifecycles: &'a [(String, std::sync::Arc<crate::lifecycle::Lifecycles>)],
+    /// Each check's result, or why it couldn't run.
+    pub checks: &'a [(String, std::result::Result<crate::check::CheckResult, String>)],
+    /// Pieces of evidence per result row.
+    pub evidence: usize,
+}
+
+/// How many results of `checks` are issues (a scope's verdict).
+pub fn issue_count(checks: &[(String, std::result::Result<crate::check::CheckResult, String>)]) -> usize {
+    use crate::check::Verdict;
+    let issues =
+        |r: &crate::check::CheckResult| r.scopes.iter().filter(|s| matches!(s.verdict, Verdict::Issue(_))).count();
+    checks.iter().filter_map(|(_, r)| r.as_ref().ok()).map(issues).sum()
+}
+
+/// `nerka summary --json`: the view (`files`, `format`, `lines`, `time`,
+/// `levels`), the `preset` (its filter and how many lines it keeps), the
+/// `lifecycles` (each definition's runs, with the preset's lines and the
+/// checks' issues in each run, and its findings), the `checks` (each result
+/// overall, and each lifecycle where it found something), `errors` and
+/// `issues` (how many results are issues).
+pub fn report(r: &Report<'_>, progress: &Progress) -> Result<Value> {
+    use crate::check::Verdict;
+    let (view, source) = (r.view, r.view.source);
+    let mut v = Value::new_object();
+    v.push("files", view.files.to_vec()).push("format", source.format()).push("lines", source.line_count());
+    v.push(
+        "time",
+        time_span(source).map_or(Value::Null, |(a, b)| {
+            Value::object([("first", time_text(a).into()), ("last", time_text(b).into()), ("seconds", (b - a).into())])
+        }),
+    );
+    let (counts, none) = level_counts(source, progress)?;
+    let mut levels = Value::new_object();
+    for (l, n) in [Level::Fatal, Level::Error, Level::Warn, Level::Notice, Level::Info, Level::Debug, Level::Trace]
+        .into_iter()
+        .zip(counts.into_iter().rev())
+    {
+        levels.push(l.as_str(), n);
+    }
+    levels.push("none", none);
+    v.push("levels", levels);
+    v.push(
+        "preset",
+        r.preset.map_or(Value::Null, |(name, filter, rows)| {
+            Value::object([("name", name.into()), ("filter", filter.into()), ("lines", (rows.len() as u64).into())])
+        }),
+    );
+    // The issues each check found in each run of a lifecycle.
+    let issues_in = |life: &str, number: u32| -> Vec<Value> {
+        let mut out = Vec::new();
+        for c in r.checks.iter().filter_map(|(_, c)| c.as_ref().ok()) {
+            if c.per.as_deref().is_none_or(|p| !p.eq_ignore_ascii_case(life)) {
+                continue;
+            }
+            for s in c.scopes.iter().filter(|s| s.scope.life == Some(number)) {
+                if let Verdict::Issue(n) = s.verdict {
+                    out.push(Value::object([("check", Value::from(c.name.as_str())), ("count", n.into())]));
+                }
+            }
+        }
+        out
+    };
+    let lifecycles = r.lifecycles.iter().map(|(name, l)| {
+        // The preset's rows per run.
+        let kept: Option<Vec<u64>> = r.preset.map(|(_, _, rows)| {
+            let mut c = vec![0u64; l.lives.len()];
+            for &row in rows {
+                if let Some((i, _)) = l.at(row) {
+                    c[i] += 1;
+                }
+            }
+            c
+        });
+        let runs = l.lives.iter().enumerate().map(|(i, x)| {
+            let mut run = Value::new_object();
+            run.push("number", x.number)
+                .push("first", view.place(x.first))
+                .push("last", view.place(x.last))
+                .push("lines", x.lines)
+                .push("started_by", x.started_by.as_str())
+                .push("outcome", x.outcome.as_str())
+                .push("start", x.first_time.map(time_text))
+                .push("end", x.last_time.map(time_text))
+                .push("duration", x.duration());
+            if let Some(k) = &kept {
+                run.push("preset_lines", k[i]);
+            }
+            run.push("issues", Value::Array(issues_in(name, x.number)));
+            run
+        });
+        let findings = l.findings.iter().map(|f| {
+            Value::object([
+                ("kind", Value::from(f.kind.as_str())),
+                ("at", view.place(f.row)),
+                ("run", l.lives.get(f.life).map_or(0, |x| x.number).into()),
+                ("detail", f.detail.as_str().into()),
+            ])
+        });
+        Value::object([
+            ("name", Value::from(name.as_str())),
+            ("summary", l.summary().into()),
+            ("runs", Value::Array(runs.collect())),
+            ("findings", Value::Array(findings.collect())),
+        ])
+    });
+    v.push("lifecycles", Value::Array(lifecycles.collect()));
+    let (mut checks, mut errors) = (Vec::new(), Vec::new());
+    for (name, c) in r.checks {
+        match c {
+            Ok(c) => {
+                let place = |row: LineNo| view.place(row);
+                let rows = check_rows(c, r.evidence, &place);
+                // Overall, and each lifecycle where it found something.
+                checks.extend(
+                    rows.into_iter()
+                        .zip(&c.scopes)
+                        .enumerate()
+                        .filter(|(i, (_, s))| *i == 0 || s.verdict != Verdict::Ok)
+                        .map(|(_, (row, _))| row),
+                );
+            }
+            Err(e) => errors.push(Value::object([("check", Value::from(name.as_str())), ("error", e.as_str().into())])),
+        }
+    }
+    v.push("checks", Value::Array(checks));
+    if !errors.is_empty() {
+        v.push("errors", Value::Array(errors));
+    }
+    v.push("issues", issue_count(r.checks) as u64);
+    Ok(v)
+}
+
 /// `bytes` in base64 (RFC 4648, padded): a screenshot's PNG in an answer.
 pub fn base64(bytes: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

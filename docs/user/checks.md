@@ -91,3 +91,5 @@ saved check replaces it for that run). `-e N` prints up to N pieces of
 evidence per result with their lines, `--json` prints JSON, `--strict`
 exits 1 when an issue shows up, `-n NAME` runs one check, on or off.
 `--no-saved` leaves your saved checks out: only the command line's run.
+`nerka summary FILE` puts the checks' results next to the lifecycles, run
+by run ([The command line](cli.md#summary)).

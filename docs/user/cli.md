@@ -30,6 +30,7 @@ files.
 | `packs` | list the loaded packs and their queries |
 | `check FILE…` | run the [checks](checks.md) (your saved ones that are on, and `--check`): issues and facts |
 | `lifecycles FILE…` | print the [lifecycles](lifecycles.md) (your saved ones, and `--lifecycle`) and their findings |
+| `summary FILE…` | [one report](#summary): what the file is, its lifecycles run by run and its checks' results, with a [preset's](library.md#presets) lines (`--preset`) |
 | `patterns FILE…` | group lines into message patterns (experimental), each with its count and a query |
 | `compare A B` | what differs between two files, or two filters' lines (experimental): patterns and values new, gone, more or less often |
 | `anonymize -o OUT FILE…` | the lines with every word made up, to share a trace: same structure, same patterns |
@@ -68,6 +69,7 @@ commands that print lines, and one object for the others:
 | `patterns` | `{"total", "patterns": […], "more"}`, each pattern with what `--values`, `--queries`, `--lines` add |
 | `compare` | `{"a", "b", "min_score", "show", "rows", "differences": […], "more"}`; a difference's `change` is `new`, `gone`, `changed` or `same` |
 | `check`, `lifecycles` | [their results](checks.md) |
+| `summary` | `{"files", "format", "lines", "time", "levels", "preset", "lifecycles", "checks", "issues"}`: each lifecycle's `runs` (with `preset_lines` and the checks' `issues` in each) and `findings`; the checks' rows as `check --json` gives them, overall and where a run found something |
 
 - `line` counts from 1, in the line's own file (a record: its first line;
   `"lines"`: how many it holds; with a query, `"match_line"`: its first
@@ -160,6 +162,28 @@ nerka marks trace.dlt
 | `--strict` | exit status 1 when an issue (or a finding) shows up |
 | `check -e, --evidence N` | print up to N places per result, with their lines |
 | `lifecycles --count QUERY` | count a query's lines per lifecycle |
+
+## `summary`
+
+```
+nerka summary trace.dlt
+nerka summary --preset 'cam triage' -e 2 trace.dlt
+nerka summary --json --strict trace.dlt
+```
+
+One report of a file (or several as one view): what it is (format, lines,
+time span, lines per level), each lifecycle's runs (start, end, duration,
+how it ended, its lines, the issues checks found in it) and its findings,
+and each check's result overall and in the runs where it found something,
+with evidence. The lifecycles and checks are your saved ones and the
+command line's (`--lifecycle`, `--check`), as for `lifecycles` and `check`.
+
+| Option | |
+|---|---|
+| `--preset NAME\|FILE` | a [preset](library.md#presets) (saved, by name, or a `.nerka-preset` file): how many lines its filter keeps, overall and per run (the lines from a run's start to the next one's), and the signals its queries give, for the checks |
+| `-e, --evidence N` | places per check result, with their lines (default 1) |
+| `--json` | JSON output |
+| `--strict` | exit status 1 when a check finds an issue |
 
 ## `patterns` (experimental)
 

@@ -774,6 +774,68 @@ fn several_files_open_in_the_order_they_start() {
 }
 
 #[test]
+fn a_summary_of_lifecycles_checks_and_a_preset() {
+    // One report: the file, each lifecycle's runs with the checks' issues
+    // in them, the checks' results; a preset adds its filter's lines.
+    let d = dir("summary");
+    let f = dlt_file(&d);
+    let home = d.join("home");
+    let cfg = home.join("nerka");
+    std::fs::create_dir_all(cfg.join("packs")).unwrap();
+    std::fs::create_dir_all(cfg.join("presets")).unwrap();
+    std::fs::write(cfg.join("signals"), "lifecycle nav: lines apid == NAV; start payload ~ /route ok/\n").unwrap();
+    std::fs::write(cfg.join("checks"), "errs: lines level >= ERROR; exists; per nav\nn: lines apid == COM; count\n")
+        .unwrap();
+    std::fs::write(cfg.join("packs/t.nerka-pack"), "pack t\n\nquery warn\n    level >= WARN\n").unwrap();
+    std::fs::write(
+        cfg.join("presets/warnings.nerka-preset"),
+        "preset warnings\nnode include query t.warn\nfilter selection\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| nerka_at(&home, args);
+    let o = run(&["summary", s(&f)]);
+    assert!(o.status.success(), "{}", err(&o));
+    let text = out(&o);
+    for want in
+        ["6 lines", "levels:      error 2, warn 2, info 2", "lifecycles:  nav: ", "issues: errs 2x", "errs ", "n "]
+    {
+        assert!(text.contains(want), "{want} in {text}");
+    }
+    assert!(text.contains("line 2: ") && text.ends_with("issues:      2\n"), "{text}");
+    // A preset by name: its filter's lines, overall and per run.
+    let o = run(&["summary", "--preset", "warnings", s(&f)]);
+    assert!(
+        out(&o).contains("preset:      warnings: 4 lines") && out(&o).contains(", preset 4"),
+        "{}{}",
+        out(&o),
+        err(&o)
+    );
+    // A preset file with a typed filter.
+    let file = d.join("typed.nerka-preset");
+    std::fs::write(&file, "preset typed\nfilter query apid == COM\n").unwrap();
+    let o = run(&["summary", "--preset", s(&file), "--json", s(&f)]);
+    let v = out(&o);
+    assert!(v.contains("\"preset\":{\"name\":\"typed\"") && v.contains("\"lines\":3}"), "{v}{}", err(&o));
+    assert!(
+        v.contains("\"preset_lines\":3")
+            && v.ends_with(
+                "\"issues\":2}
+"
+            ),
+        "{v}"
+    );
+    // --strict fails on an issue; --no-saved: no lifecycles, checks or presets.
+    assert_eq!(run(&["summary", "--strict", s(&f)]).status.code(), Some(1));
+    let o = run(&["--no-saved", "summary", s(&f)]);
+    assert!(
+        out(&o).contains("lifecycles:  none defined") && out(&o).contains("checks:      none defined"),
+        "{}",
+        out(&o)
+    );
+    assert_eq!(run(&["--no-saved", "summary", "--preset", "warnings", s(&f)]).status.code(), Some(2));
+}
+
+#[test]
 fn export_and_import_a_settings_bundle() {
     let d = dir("bundle");
     let (mine, theirs) = (d.join("mine"), d.join("theirs"));

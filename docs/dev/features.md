@@ -107,6 +107,13 @@ Design agreed with the owner on 2026-10-18 after mockups: **`search-manager.md`*
 - Parked: scenarios / skill export, pack collaboration (dirty / clean, push / pull), the details view with replace / extract.
 - Still not a copy of klogg's saved filters / highlighters lists.
 
+## Summary of a file (built 2026-11-28: core, CLI)
+
+- **Owner (2026-11-28):** a summary from the command line, of lifecycles and checks, with a preset to choose. The choices below are open, to confirm:
+- **`nerka summary [--preset NAME|FILE] [-e N] [--json] [--strict] FILE…`:** the file (format, lines, time span, lines per level), each lifecycle definition's runs (start, end, duration, outcome, lines, the issues checks found in the run) and findings, each check's result overall and in the scopes where it found something (an ok run isn't listed), `issues` the count of issue results (`--strict`: exit 1). Lifecycles and checks are those every command uses: saved ones that are on, and `--lifecycle` / `--check`.
+- **A preset** (saved, by name; or a file; `--no-saved`: a file only) gives its filter's lines (`Selection` expanded, or the Filter box as typed: `query`, `regex`, `text`, `auto` read as the Auto mode does), overall and per run, counted from a run's start to the next run's (as `lifecycles --count`), and the signals its queries' named groups give (for checks that use them). It doesn't change which lines the checks see: in the GUI the filter doesn't either. Its Search box isn't used. A library query the preset names that isn't loaded is left out, said.
+- **Built in core:** `preset::find`, `Preset::selected` (a preset's selection, its local queries as pack `_preset`, its parameter values: what the GUI's Library did in `ui/`), `preset::box_filter`, `agent::report` (the JSON; the text is the CLI's from the same results).
+
 ## Windows around a condition (built 2026-11-24: core, CLI)
 
 - **Owner (2026-11-24):** a common case, above all for AI workflows (the CLI now, an MCP server later), is the lines n seconds or minutes before (or after) a condition; `@time` with a require filter needs times typed by hand.
