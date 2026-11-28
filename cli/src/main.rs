@@ -123,7 +123,7 @@ struct Cli {
     check: Vec<String>,
     /// Show times (DLT's time column, signals) in this computer's local
     /// time and read times without a zone as local. Default: as saved in
-    /// nerka-gui's Settings (Times → Show), else UTC. JSON is UTC always.
+    /// nerka-gui's Settings (Times → Show), else local. JSON is UTC always.
     #[arg(long = "local-time", global = true, conflicts_with = "utc")]
     local_time: bool,
     /// Show and read times in UTC, whatever nerka-gui's Settings say.
@@ -1812,8 +1812,8 @@ fn run() -> Result<()> {
         options.records = nerka_core::input::records::RecordSplit::parse_choice(spec)?;
     }
     // Local time or UTC: the command line's, else as nerka-gui shows times
-    // (Settings → Times), else UTC.
-    nerka_core::time::set_local(!cli.utc && (cli.local_time || reading.local_time.unwrap_or(false)));
+    // (Settings → Times); with nothing saved, local, nerka-gui's default.
+    nerka_core::time::set_local(!cli.utc && (cli.local_time || reading.local_time.unwrap_or(true)));
     options.profiles = std::sync::Arc::new(profiles(&cli.profile, &mut options.profile)?);
     for o in &cli.offset {
         let parsed = (o.rsplit_once('='))

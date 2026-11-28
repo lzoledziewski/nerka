@@ -436,7 +436,7 @@ These apply to every command:
 | `--disable-protocol NAME` | don't read this protocol in captures |
 | `--fibex FILE` | FIBEX file for DLT non-verbose messages |
 | `--unpack-dir DIR` | where compressed MF4 data is unpacked (default: the per-user cache) |
-| `--local-time` | show and read times in this computer's zone (default: as your viewer shows them, Settings → Times; else UTC) |
+| `--local-time` | show and read times in this computer's zone (default: as your viewer shows them, Settings → Times; nothing saved: local, as the viewer) |
 | `--utc` | show and read times in UTC, whatever your viewer shows |
 | `--mf4-utc` | read an MF4 start time marked as local time as UTC |
 | `--pack DIR\|FILE` | load query packs besides your own |

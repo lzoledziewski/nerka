@@ -143,6 +143,8 @@ fn json_lines(o: &Output) -> Vec<nerka_core::json::Value> {
 fn json_for_scripts_and_agents() {
     // Workflow A of docs/dev/ai.md: structured output, bounded.
     use nerka_core::json::Value;
+    // In UTC: a text log's times have no zone, and are read as local otherwise.
+    let nerka = |a: &[&str]| nerka(&[&["--utc"][..], a].concat());
     let d = dir("json");
     let f = log_file(&d);
     let get = |v: &Value, k: &str| v.get(k).cloned().unwrap_or(Value::Null);
@@ -870,21 +872,23 @@ fn a_bookmark_in_a_view_of_several_files_is_its_files() {
 #[test]
 fn times_and_merging_follow_what_the_user_saved() {
     // nerka-gui's Times → Show and its tabs' Sort by time count here too
-    // --utc / --local-time, --merge / --keep-order and
-    // --no-saved win. Compared with the command line's own choices, so it
-    // holds in any time zone.
+    // (nothing saved: local, as the window); --utc /
+    // --local-time, --merge / --keep-order and --no-saved win. Compared with
+    // the command line's own choices, so it holds in any time zone.
     let (d, d2) = (dir("saved-times"), dir("saved-times-2"));
     let (a, b) = (dlt_file(&d), dlt_file(&d2));
     let home = d.join("home");
     std::fs::create_dir_all(home.join("nerka")).unwrap();
     let run = |args: &[&str]| out(&nerka_at(&home, args));
     let q = ["filter", "level >= ERROR", s(&a)];
-    let utc = run(&[&["--no-saved"][..], &q].concat());
+    let utc = run(&[&["--no-saved", "--utc"][..], &q].concat());
     let local = run(&[&["--no-saved", "--local-time"][..], &q].concat());
-    std::fs::write(home.join("nerka/prefs"), "local_time=true\n").unwrap();
-    assert_eq!(run(&q), local, "as the window shows times");
-    assert_eq!(run(&[&["--utc"][..], &q].concat()), utc);
-    assert_eq!(run(&[&["--no-saved"][..], &q].concat()), utc);
+    assert_eq!(run(&q), local, "nothing saved: local, the window's default");
+    assert_eq!(run(&[&["--no-saved"][..], &q].concat()), local);
+    std::fs::write(home.join("nerka/prefs"), "local_time=false\n").unwrap();
+    assert_eq!(run(&q), utc, "as the window shows times");
+    assert_eq!(run(&[&["--local-time"][..], &q].concat()), local);
+    assert_eq!(run(&[&["--no-saved"][..], &q].concat()), local);
     // JSON's `time` is UTC whatever is shown (a DLT line's `raw` is its
     // text as shown, its time column included).
     let json = ["filter", "--json", "level >= ERROR", s(&a)];
@@ -1097,6 +1101,8 @@ fn several_files_are_one_view() {
 /// moves a file, `--profile` defines or forces how text is read.
 #[test]
 fn text_with_times_merges_with_dlt() {
+    // In UTC, as the DLT's times: the text log's have no zone.
+    let nerka = |a: &[&str]| nerka(&[&["--utc"][..], a].concat());
     let d = dir("profiles");
     let dlt = dlt_file(&d); // 2025-10-18 00:00:00 + 0..5 s
     let log = d.join("app.log");
