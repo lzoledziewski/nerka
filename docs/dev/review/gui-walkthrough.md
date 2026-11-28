@@ -31,11 +31,19 @@ apply on a desktop the agent can see (a VM), with `XDG_CONFIG_HOME` and
    default settings, an empty library. A later task adds the pack.
 2. **The trace:** `cargo run -p nerka-core --example gen_demo --
    <scratch>/demo.dlt` (synthetic; the pack is `examples/packs/demo.nerka-pack`).
-3. **Access:** computer use's `request_access` for the nerka window only.
-   Never type into another window; don't close or move the owner's nerka
-   windows (CLAUDE.md, `gui-decisions.md`). If the exe is locked by one of
-   them, build with `--target-dir target/review-gui`.
-4. **What a user knows:** `docs/user/getting-started.md` and
+3. **Access:** computer use's `request_access` for the nerka window only,
+   named by the exe's full path (`D:\…\target\debug\nerka-gui.exe`; a dev
+   build has no Start menu name), again after each restart. Never type
+   into another window; don't close or move the owner's nerka windows
+   (CLAUDE.md, `gui-decisions.md`). If the exe is locked by one of them,
+   build with `--target-dir target/review-gui`.
+4. **The screen:** ask the owner to put the Claude window on another
+   screen first. Where it overlaps nerka's, clicks there never reach
+   nerka, and a widget that "doesn't respond" is a false finding. Before
+   calling anything unresponsive, try it again elsewhere on the screen.
+   `type` may go through the clipboard, so the owner's clipboard is
+   overwritten.
+5. **What a user knows:** `docs/user/getting-started.md` and
    `docs/user/gui.md`, read once before you start, as a new user would.
    Judge the window against them and against `gui-decisions.md`, which
    holds the owner's choices (keeping them is HUX-3; a choice you'd make
