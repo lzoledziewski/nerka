@@ -30,16 +30,24 @@ points at the end are not. In the code it is a **workspace**
   |---|---|---|
   | the window | tab order, the front tab, panels open | in the file |
   | a tab | its files, Sort by time | paths |
-  | | picks, parameters, Filter and Search text, checks and lifecycles on | an embedded preset (`core/src/preset.rs`, its format and code) |
+  | | picks, parameters, Filter and Search text, checks and lifecycles on | inline, as a preset (`core/src/preset.rs`, its format and code); the preset's name too when one was used |
   | | current line, columns, filter mode | in the file |
-  | | the kept plot | by name, or its lanes inline |
+  | | the plot | inline, its lanes; the kept plot's name too when it has one |
   | a file | split, profile, offset, an agent's signals | already remembered per file (`core/src/saved.rs`) |
   | | bookmarks | already in `<log>.nerka-marks` |
   | the ticket | an id or link, a note | new: text |
 
-- **References, not copies,** as presets: checks, lifecycles, signals and
-  pack queries by name; one no longer saved is said in the status line.
-  Copying what a session uses (a "freeze", or a bundle export with it)
+- **What the tab shows is in the session; saved things by name**
+  (a tab's preset or plot may have no name). A tab's selection
+  and plot are stored inline whether or not they came from a named preset
+  or kept plot; the name is kept beside them, so the tab still shows it
+  and **Update 'name'** still works, and the tab comes back as it was
+  even if the named one changed since. What is defined elsewhere and
+  saved (checks, lifecycles, signals, pack queries) stays a name, as in
+  presets; one no longer saved is said in the status line. What a tab
+  uses that was never saved (a `--check`, `--signal` or `--lifecycle`
+  for the session, a plot kept for the session) is stored inline.
+  Copying the saved ones too (a "freeze", or a bundle export with it)
   comes later.
 - **Where:** recent ones in `<local>/nerka/recent` (this machine's paths,
   never in a bundle); named ones in `<config>/nerka/sessions/` or next to
@@ -63,4 +71,3 @@ points at the end are not. In the code it is a **workspace**
   others when clicked; ask first above some count?
 - **A named one's changes:** kept on close as a recent one is, or only on
   Save (safer for a handed-over ticket).
-- **Kept plots:** by name only, or inline when the plot isn't saved.
