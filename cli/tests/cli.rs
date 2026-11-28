@@ -756,6 +756,24 @@ fn a_saved_fibex_that_is_gone_is_said() {
 }
 
 #[test]
+fn several_files_open_in_the_order_they_start() {
+    // As nerka-gui opens them: files that know their times by their first
+    // time; with a file that has none, in the order given.
+    let d = dir("order");
+    let (late, early, plain) = (d.join("late.log"), d.join("early.log"), d.join("plain.log"));
+    std::fs::write(&late, "2025-10-18 10:00:00.000 INFO late one\n").unwrap();
+    std::fs::write(&early, "2025-10-18 09:00:00.000 INFO early one\n").unwrap();
+    std::fs::write(&plain, "INFO no time here\n").unwrap();
+    let o = nerka(&["filter", "level >= INFO", s(&late), s(&early)]);
+    let text = out(&o);
+    assert!(text.find("early one").unwrap() < text.find("late one").unwrap(), "{text}{}", err(&o));
+    let o = nerka(&["filter", "level >= INFO", s(&late), s(&plain), s(&early)]);
+    let text = out(&o);
+    let at = |w: &str| text.find(w).unwrap_or_else(|| panic!("{w} in {text}"));
+    assert!(at("late one") < at("no time") && at("no time") < at("early one"), "{text}");
+}
+
+#[test]
 fn export_and_import_a_settings_bundle() {
     let d = dir("bundle");
     let (mine, theirs) = (d.join("mine"), d.join("theirs"));

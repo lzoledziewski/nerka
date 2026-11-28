@@ -399,7 +399,7 @@ These apply to every command:
 
 | Option | |
 |---|---|
-| `--merge` | several files: their lines sorted by time (files that know their times: DLT, captures, text with a time; ties in the order given); else one after another |
+| `--merge` | several files: their lines sorted by time (files that know their times: DLT, captures, text with a time; ties in the order given); else one after another, in the order they start when every file knows its times, else in the order given |
 | `--records SPEC` | read text as records: `start=/REGEX/`, `blank`, `sep=/REGEX/`, `json`, `lines` or `auto` ([Files and formats](formats.md)) |
 | `--profile NAME` | read every text file with this [profile](formats.md#profiles) (a saved one, or `default`) |
 | `--profile 'NAME: CLAUSES'` | define a profile for the run, chosen by its rules before the saved ones (repeatable); one with neither `name` nor `first` is forced on every text file, as `--profile NAME` would |

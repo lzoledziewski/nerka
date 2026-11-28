@@ -133,7 +133,8 @@ struct Cli {
     records: Option<String>,
     /// Several files: their lines sorted by time (when every file knows
     /// its lines' times: DLT, captures; ties in the order given); else one
-    /// after another, in the order given.
+    /// after another, in the order they start (when every file knows its
+    /// times, as nerka-gui opens them), or else in the order given.
     #[arg(long, global = true)]
     merge: bool,
     /// How text files are read (repeatable): `NAME` forces that profile
@@ -1594,8 +1595,9 @@ impl Opened {
 }
 
 /// One file, or several as one view (review 2026-11-09, R6: the console
-/// opened one file): one after another in the order given, or merged by
-/// time with `--merge`; files of kinds that don't go together are refused.
+/// opened one file): one after another in the order they start (files that
+/// know their times; else as given), or merged by time with `--merge`;
+/// files of kinds that don't go together are refused.
 fn open_silent(paths: &[PathBuf]) -> Result<Opened> {
     open_as(paths, false)
 }
@@ -1663,7 +1665,9 @@ fn open_as(paths: &[PathBuf], lines: bool) -> Result<Opened> {
             vec![one.clone()],
         ),
         _ if MERGE.get().copied().unwrap_or(false) => nerka_core::open_merged_by_time(paths, options, &progress)?,
-        _ => (nerka_core::open_many(paths, options, &progress)?, paths.to_vec()),
+        // As nerka-gui opens them: files that know their times (DLT,
+        // captures, text with a time) in the order they start, else as given.
+        _ => nerka_core::open_many_by_time(paths, options, &progress)?,
     };
     Ok(Opened { source, took: t.elapsed(), paths })
 }

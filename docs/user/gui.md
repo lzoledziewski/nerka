@@ -82,8 +82,9 @@ to the file meanwhile, and saving yours never writes over them.
 ## Several files
 
 Files opened together (multi-select in **Open…**, dropping several,
-`nerka-gui a.dlt b.pcap`) become **one tab**, one after another in the
-order given; each line is numbered in its own file (`@line` in queries). The tab's menu → **Files…** lists them: move, remove or add
+`nerka-gui a.dlt b.pcap`) become **one tab**, one after another: in the
+order they start when every file knows its times, else in the order given
+(the command line does the same); each line is numbered in its own file (`@line` in queries). The tab's menu → **Files…** lists them: move, remove or add
 files, turn protocols on or off per capture, pick a text file's
 [profile](formats.md#profiles), move a file's times by an
 [offset](formats.md#a-files-offset); below the list, how each file's time

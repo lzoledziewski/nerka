@@ -176,8 +176,9 @@ bar.
 
 ## Several files as one view
 
-Open files together and they become one view, one after another in the
-order given:
+Open files together and they become one view, one after another: in the
+order they start when every file knows its times (DLT, captures, text a
+profile gives a time), else in the order given:
 
 ```
 nerka filter 'apid == NAV' ecu1.dlt ecu2.dlt bus.pcap          # FILE:LINE: per line
