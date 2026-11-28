@@ -28,6 +28,11 @@ synthetic inputs, no timing) and then nothing else of the repository.
   the trace is what you're there to find out. A pack the prompt gives you
   (`--pack PATH`) you may use as a black box too, through nerka.
 
+- The user's config folder, if your prompt names one: set it for every
+  command as the prompt says (`APPDATA=…` on Windows, `XDG_CONFIG_HOME=…`
+  on Linux), so nerka sees what that user saved. You may not read its
+  files; nerka tells you what is in it, or the gap is a finding.
+
 ## What you may not use
 
 Anything else in the repository: no `Read`, `cat`, `grep` or `ls` of the
@@ -48,6 +53,9 @@ down what you needed and go on with a guess, marked as a guess.
    voltage, a speed)? When, and what else happens at the same time?
 5. Leave a bookmark with a short note on the most important line you
    found (`marks`), and say how you'd point a person to it.
+6. Only if your prompt gives you the user's config folder: "I keep checks
+   and signals for these traces in nerka. Run mine and tell me which issues
+   are real." Find them through nerka alone; don't read the folder's files.
 
 Answer each as you would answer the person who gave you the file: short,
 with times and line numbers, and how sure you are.

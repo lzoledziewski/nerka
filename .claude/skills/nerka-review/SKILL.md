@@ -56,7 +56,7 @@ are the lead and the only one who writes in the worktree.
 
 1. Run step 3 first and wait for it: the reviewers use its build, its logs
    and its benchmark, and must not run next to the benchmark.
-2. Start the reviewers the owner asked for (all eight by default) in one
+2. Start the reviewers the owner asked for (all nine by default) in one
    message, in parallel. Each prompt names: the worktree's absolute path,
    the commit, the last reviewed commit, `target/review` in the worktree,
    a scratch folder of its own (`<scratchpad>/review/<agent>/`), the last
@@ -64,7 +64,10 @@ are the lead and the only one who writes in the worktree.
    `review-blackbox` gets less: the absolute path of `target/debug/nerka`,
    the worktree (only to run the generator), its scratch folder, and the
    tasks (its default ones unless the owner gave others). Don't tell it
-   what the trace holds.
+   what the trace holds. For its task 6, seed a config folder in your
+   scratchpad (`<dir>/nerka/checks` and `signals`: two checks for the demo
+   drive, one off, a lifecycle for ECU1's boots) and name the folder and
+   the variable to set; don't say what is in it.
 3. While they work, don't build or run heavy jobs in the worktree.
 4. When all have reported:
    - Add each test from "Tests for the lead", run it, and keep the
@@ -77,7 +80,8 @@ are the lead and the only one who writes in the worktree.
      shown is S2 at most until it is.
    - Grade `review-blackbox`'s answers against what the trace holds (for
      the demo drive: `core/examples/gen_demo.rs`'s header and code, and
-     `examples/packs/demo.nerka-pack`). A wrong answer is a finding (AIX,
+     `examples/packs/demo.nerka-pack`; for task 6, the checks you seeded:
+     did it find and run them, the one that is off included?). A wrong answer is a finding (AIX,
      S2 when it was given as sure): find the step of its session that
      misled it. Its "Where I got stuck" rows are findings when nerka's
      help or output was at fault, not the agent.

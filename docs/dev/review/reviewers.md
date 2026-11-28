@@ -15,6 +15,7 @@ this file holds the rules they share. The lead follows
 | `review-agent-ux` | AIX, with the source |
 | `review-blackbox` | AIX-4 … AIX-6, HUX-1 as an agent using nerka: the binary and its help, no source, no docs |
 | `review-docs` | DOC |
+| `review-parity` | ARCH-11, AIX-9: what the GUI saves and does, reachable from the command line and by an agent |
 
 `review-blackbox` differs from the others: it never reads the repository,
 gets the binary's path and tasks instead of a worktree to review, and
