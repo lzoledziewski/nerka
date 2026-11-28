@@ -104,6 +104,13 @@ pass ARCH-5 "files with unsafe: ${u:-none} (each needs a SAFETY comment; review 
 grep -rnE 'unsafe \{' --include='*.rs' core cli ui | while IFS=: read -r f l _; do
   sed -n "$((l > 3 ? l - 3 : 1)),${l}p" "$f" | grep -q 'SAFETY' || echo "  no SAFETY comment: $f:$l"
 done
+# ARCH-11: a file saved in the config folder is found and read in core
+# (nerka_core::saved, pack, profile, …), so the CLI and agents read what the
+# GUI saved. GUI-only state may stay in ui/: the boxes' histories, the AI
+# terminal's client configurations.
+own=$(grep -rnE 'config_dir\(\)' ui/src | grep -vE '"(history|search-history)"|ui/src/terminal\.rs' | sed 's/:.*//' | sort -u | tr '\n' ' ')
+if [ -n "$own" ]; then warn ARCH-11 "ui/ finds saved files itself (move to nerka_core::saved, or list it here as GUI-only): $own"
+else pass ARCH-11 "saved files are found in core (ui/: histories and AI client configs only)"; fi
 
 echo "== robustness"
 # CODE-1: persistence written in place (a crash mid-write loses the file).

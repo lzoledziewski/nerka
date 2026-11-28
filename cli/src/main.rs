@@ -58,15 +58,16 @@ struct Cli {
     #[arg(long = "no-saved", global = true)]
     no_saved: bool,
     /// UDP destination port that carries DLT in captures (pcap, pcapng,
-    /// MF4; repeatable). Default: 3490.
+    /// MF4; repeatable). Default: as saved in nerka-gui's Settings, else 3490.
     #[arg(long = "dlt-port", global = true, value_name = "PORT")]
     dlt_port: Vec<u16>,
     /// UDP destination port that carries SOME/IP in captures (repeatable).
-    /// Default: 30490 (service discovery); services use ports of their own.
+    /// Default: as saved, else 30490 (service discovery); services use ports
+    /// of their own.
     #[arg(long = "someip-port", global = true, value_name = "PORT")]
     someip_port: Vec<u16>,
     /// UDP destination port that carries syslog in captures (repeatable).
-    /// Default: 514.
+    /// Default: as saved, else 514.
     #[arg(long = "syslog-port", global = true, value_name = "PORT")]
     syslog_port: Vec<u16>,
     /// A protocol definition (`.ksy`: a Kaitai Struct structure with a
@@ -95,6 +96,7 @@ struct Cli {
     unpack_dir: Option<PathBuf>,
     /// FIBEX file describing DLT non-verbose messages (repeatable): their
     /// payload is shown as text, and their APID / CTID / level come from it.
+    /// Default: the files nerka-gui loads at start (Load at start), if any.
     #[arg(long, global = true, value_name = "FILE")]
     fibex: Vec<PathBuf>,
     /// Define a signal for `@name` in queries (repeatable):
@@ -1304,6 +1306,16 @@ static GIVEN: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 /// The `--check` specs, set once in `main`.
 static CHECKS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
+/// The files opened (unless `--no-saved`): an agent's signals on them count.
+static OPENED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// The signals agents defined on the files opened (nerka-gui remembers them
+/// per file).
+fn agent_signals() -> Vec<SignalDef> {
+    let opened = OPENED.lock().expect("not poisoned");
+    if opened.is_empty() { Vec::new() } else { nerka_core::saved::agent_signals(&opened) }
+}
+
 /// `--no-saved`, set once in `main`.
 static NO_SAVED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
@@ -1351,15 +1363,30 @@ static OPEN_OPTIONS: std::sync::OnceLock<nerka_core::OpenOptions> = std::sync::O
 
 /// The `--protocol` definitions, and the rules `--route`, `--protocol-port`
 /// and `--disable-protocol` give (by protocol name: native or loaded).
-fn capture_protocols(cli: &Cli, capture: &mut nerka_core::input::capture::CaptureOptions) -> Result<()> {
+fn capture_protocols(
+    cli: &Cli,
+    saved: &nerka_core::saved::Reading,
+    capture: &mut nerka_core::input::capture::CaptureOptions,
+) -> Result<()> {
     use nerka_core::input::capture::route::{Match, Route};
-    use nerka_core::input::proto::{LoadedProtocol, Protocol, ksy::KsyProtocol};
+    use nerka_core::input::proto::{LoadedProtocol, ksy::KsyProtocol};
+    // The definitions nerka-gui loaded; a --protocol of the same name
+    // replaces one.
+    if use_saved() {
+        let loaded = nerka_core::saved::protocols();
+        warn_saved(&loaded.errors);
+        capture.protocols = loaded.items;
+    }
+    let saved_count = capture.protocols.len();
     for f in &cli.protocol {
         let p = KsyProtocol::load(f)?;
-        if capture.protocols.iter().any(|o| o.protocol.name().eq_ignore_ascii_case(p.name())) {
-            anyhow::bail!("{}: a protocol named {} is loaded already", f.display(), p.name());
+        let p = LoadedProtocol::new(std::sync::Arc::new(p));
+        let name = p.protocol.name().to_owned();
+        match capture.protocols.iter().position(|o| o.protocol.name().eq_ignore_ascii_case(&name)) {
+            Some(i) if i < saved_count => capture.protocols[i] = p,
+            Some(_) => anyhow::bail!("{}: a protocol named {name} is loaded already", f.display()),
+            None => capture.protocols.push(p),
         }
-        capture.protocols.push(LoadedProtocol::new(std::sync::Arc::new(p)));
     }
     let known = |name: &str| {
         ["DLT", "SOMEIP", "syslog"].iter().any(|n| n.eq_ignore_ascii_case(name))
@@ -1386,9 +1413,22 @@ fn capture_protocols(cli: &Cli, capture: &mut nerka_core::input::capture::Captur
             anyhow::bail!("--disable-protocol {name}: no protocol is named so");
         }
     }
-    capture.routes = routes;
-    capture.disabled = cli.disable_protocol.clone();
-    for p in &capture.protocols {
+    // A protocol this command line gives rules to: its saved rules don't
+    // count, and it is read even if saved as off.
+    let given = |name: &str| routes.iter().any(|r| r.protocol.eq_ignore_ascii_case(name));
+    let mut all: Vec<Route> =
+        saved.routes.iter().filter(|r| known(&r.protocol) && !given(&r.protocol)).cloned().collect();
+    let mut disabled: Vec<String> = saved.disabled.iter().filter(|n| !given(n)).cloned().collect();
+    for n in &cli.disable_protocol {
+        if !disabled.iter().any(|d| d.eq_ignore_ascii_case(n)) {
+            disabled.push(n.clone());
+        }
+    }
+    all.extend(routes);
+    capture.routes = all;
+    capture.disabled = disabled;
+    // Said for the command line's definitions (a saved one is the window's).
+    for p in &capture.protocols[saved_count..] {
         let name = p.protocol.name();
         if p.routes.is_empty() && !capture.routes.iter().any(|r| r.protocol.eq_ignore_ascii_case(name)) {
             eprintln!("nerka: protocol {name} matches no datagrams (--route {name}:PORT, or `match:` in its file)");
@@ -1584,6 +1624,27 @@ fn open_as(paths: &[PathBuf], lines: bool) -> Result<Opened> {
             None => anyhow::bail!("--offset {file}=…: no file given is {file}"),
         }
     }
+    // What nerka-gui remembers for each file (Records…, Files): how it is
+    // split, a profile forced on it, its offset; this command line's win.
+    if use_saved() {
+        for p in paths.iter().filter(|p| p.as_path() != Path::new("-")) {
+            if options.records.is_none()
+                && let Some(split) = nerka_core::saved::remembered_split(p)
+            {
+                options.records_for.push((p.clone(), split));
+            }
+            if options.profile.is_none()
+                && let Some(name) = nerka_core::saved::remembered_profile(p)
+            {
+                options.profile_for.push((p.clone(), name));
+            }
+            let offset = nerka_core::saved::remembered_offset(p);
+            if offset != 0.0 && !options.offset_for.iter().any(|(q, _)| q == p) {
+                options.offset_for.push((p.clone(), (offset * 1e9).round() as i64));
+            }
+        }
+        OPENED.lock().expect("not poisoned").extend(paths.iter().cloned());
+    }
     let options = &options;
     let progress = Progress::new();
     // `-`: text from stdin.
@@ -1666,6 +1727,13 @@ fn profiles(given: &[String], forced: &mut Option<String>) -> Result<nerka_core:
 /// files' profiles switch on (a `--signal` of the same name wins).
 fn signals_for(source: &dyn LogSource) -> Signals {
     let mut s = SIGNALS.get_or_init(Default::default).for_source(source);
+    // The signals an agent defined on these files in a window, as the
+    // window has them (one of a name the user's has no part).
+    for d in agent_signals() {
+        if s.get(d.name()).is_none() {
+            s.set(d);
+        }
+    }
     let options = OPEN_OPTIONS.get_or_init(Default::default);
     let from = options.profiles.signals_for(&source.info().reading);
     for c in &from.clashes {
@@ -1748,6 +1816,18 @@ fn run() -> Result<()> {
         eprintln!("nerka: {m}");
     }
     let mut options = nerka_core::OpenOptions::default();
+    // How files are read, as nerka-gui saved it; this command line's options
+    // replace it.
+    let reading = if use_saved() { nerka_core::saved::reading().items } else { Default::default() };
+    for (saved, ports) in [
+        (&reading.dlt_ports, &mut options.capture.dlt_udp_ports),
+        (&reading.someip_ports, &mut options.capture.someip_udp_ports),
+        (&reading.syslog_ports, &mut options.capture.syslog_udp_ports),
+    ] {
+        if let Some(p) = saved {
+            ports.clone_from(p);
+        }
+    }
     if !cli.dlt_port.is_empty() {
         options.capture.dlt_udp_ports = cli.dlt_port.clone();
     }
@@ -1757,9 +1837,12 @@ fn run() -> Result<()> {
     if !cli.syslog_port.is_empty() {
         options.capture.syslog_udp_ports = cli.syslog_port.clone();
     }
-    capture_protocols(&cli, &mut options.capture)?;
+    capture_protocols(&cli, &reading, &mut options.capture)?;
     options.capture.unpack.dir = cli.unpack_dir.clone().or_else(nerka_core::cache_dir);
-    options.capture.mf4_local_time = !cli.mf4_utc;
+    if let Some(limit) = reading.unpack_limit {
+        options.capture.unpack.limit = limit;
+    }
+    options.capture.mf4_local_time = !cli.mf4_utc && reading.mf4_local_time.unwrap_or(true);
     if let Some(spec) = &cli.records {
         options.records = nerka_core::input::records::RecordSplit::parse_choice(spec)?;
     }
@@ -1776,6 +1859,18 @@ fn run() -> Result<()> {
     }
     if !cli.fibex.is_empty() {
         options.fibex = Some(std::sync::Arc::new(nerka_core::Fibex::load(&cli.fibex)?));
+    } else if !reading.fibex.is_empty() {
+        // nerka-gui's Load at start: the files there are, said if one isn't.
+        let (there, gone): (Vec<&PathBuf>, Vec<&PathBuf>) = reading.fibex.iter().partition(|f| f.is_file());
+        for f in gone {
+            eprintln!("nerka: warning: saved FIBEX {} isn't there (left out)", f.display());
+        }
+        if !there.is_empty() {
+            match nerka_core::Fibex::load(&there) {
+                Ok(f) => options.fibex = Some(std::sync::Arc::new(f)),
+                Err(e) => eprintln!("nerka: warning: saved FIBEX files: {e} (left out)"),
+            }
+        }
     }
     OPEN_OPTIONS.set(options).expect("set once");
     MERGE.set(cli.merge).expect("set once");
@@ -1846,7 +1941,8 @@ fn run() -> Result<()> {
             let names: Vec<String> = view.paths.iter().map(|p| p.display().to_string()).collect();
             let mut v = agent::summary(&*view.source, &names, view.took.as_secs_f64(), &Progress::new())?;
             let given = GIVEN.get_or_init(Default::default);
-            v.push("defined", agent::defined(&signals_for(&*view.source), &run_checks(false)?, given));
+            let agents: Vec<String> = agent_signals().iter().map(|d| d.name().to_owned()).collect();
+            v.push("defined", agent::defined(&signals_for(&*view.source), &run_checks(false)?, given, &agents));
             writeln!(out, "{v}")?;
         }
         Cmd::Open { files, json: false } => {
@@ -1891,7 +1987,8 @@ fn run() -> Result<()> {
             }
             // The signals, lifecycles and checks a command here would use.
             let given = GIVEN.get_or_init(Default::default);
-            let d = agent::defined(&signals_for(f), &run_checks(false)?, given);
+            let agents: Vec<String> = agent_signals().iter().map(|d| d.name().to_owned()).collect();
+            let d = agent::defined(&signals_for(f), &run_checks(false)?, given, &agents);
             for (key, label, at) in
                 [("signals", "signals:", "@"), ("lifecycles", "lifecycles:", ""), ("checks", "checks:", "")]
             {

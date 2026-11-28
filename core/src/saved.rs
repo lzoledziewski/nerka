@@ -6,14 +6,25 @@
 //!
 //! - `checks`: the checks (✔ Checks), one spec a line, `off` ones too.
 //! - `signals`: the signals and lifecycles (📈 Signals), one spec a line.
+//! - `prefs`: nerka-gui's preferences; of them, how captures are read
+//!   (ports, rules, protocols off, MF4 times, the unpack limit) and the
+//!   FIBEX files loaded at start ([`Reading`]).
+//! - `protocols/`: protocol definitions (`.ksy`) loaded in Settings.
+//! - `records`: per file, how it is split into rows, a profile forced on
+//!   it, its times' offset (the Records… and Files windows).
+//! - `agent-signals`: per file, the signals an agent defined there.
 //!
 //! Parsing is the items' own ([`Checks::parse_text`],
-//! [`Signals::parse_text`]); this module knows where they are and says what
-//! couldn't be read, by file and line. A missing file means none.
+//! [`Signals::parse_text`], …); this module knows where they are and says
+//! what couldn't be read, by file and line. A missing file means none.
 
 use crate::check::Checks;
-use crate::signal::Signals;
-use std::path::PathBuf;
+use crate::input::capture::route::Route;
+use crate::input::proto::ksy::KsyProtocol;
+use crate::input::proto::{LoadedProtocol, Protocol};
+use crate::input::records::RecordSplit;
+use crate::signal::{SignalDef, Signals};
+use std::path::{Path, PathBuf};
 
 /// The saved checks' file.
 pub fn checks_path() -> Option<PathBuf> {
@@ -71,6 +82,278 @@ pub fn signals() -> Loaded<Signals> {
     load(signals_path(), Signals::parse_text)
 }
 
+/// nerka-gui's preferences (`key=value` lines; its own keys too).
+pub fn prefs_path() -> Option<PathBuf> {
+    crate::config_dir().map(|d| d.join("prefs"))
+}
+
+/// The protocol definitions (`.ksy`) nerka-gui loaded (Settings).
+pub fn protocols_dir() -> Option<PathBuf> {
+    crate::config_dir().map(|d| d.join("protocols"))
+}
+
+/// The per-file choices (nerka-gui's Records… and Files windows).
+pub fn records_path() -> Option<PathBuf> {
+    crate::config_dir().map(|d| d.join("records"))
+}
+
+/// How files are read, as nerka-gui's settings say (the `prefs` keys of
+/// Settings → Captures and the Signals panel's FIBEX **Load at start**).
+/// `None`: not set there, the default holds.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Reading {
+    /// UDP destination ports of DLT, SOME/IP and syslog in captures.
+    pub dlt_ports: Option<Vec<u16>>,
+    pub someip_ports: Option<Vec<u16>>,
+    pub syslog_ports: Option<Vec<u16>>,
+    /// Rules saying which datagrams are a protocol's (`route=NAME:RULE`):
+    /// a protocol given rules uses these instead of its defaults.
+    pub routes: Vec<Route>,
+    /// Protocols not read in captures.
+    pub disabled: Vec<String>,
+    /// An MF4 start time marked as local time is read in this computer's zone.
+    pub mf4_local_time: Option<bool>,
+    /// The unpack cache's size limit, in bytes.
+    pub unpack_limit: Option<u64>,
+    /// The FIBEX files loaded at every start (only with **Load at start**).
+    pub fibex: Vec<PathBuf>,
+}
+
+impl Reading {
+    /// Read from the `prefs` text; unknown keys and bad values are left out
+    /// (as nerka-gui does: an old or hand-edited file never fails).
+    pub fn parse(text: &str) -> Reading {
+        let mut r = Reading::default();
+        let (mut autoload, mut fibex) = (false, Vec::new());
+        for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
+            let value = value.trim();
+            match key.trim() {
+                "dlt_ports" => r.dlt_ports = parse_ports(value).or(r.dlt_ports),
+                "someip_ports" => r.someip_ports = parse_ports(value).or(r.someip_ports),
+                "syslog_ports" => r.syslog_ports = parse_ports(value).or(r.syslog_ports),
+                "route" => r.routes.extend(value.parse::<Route>().ok()),
+                "disabled_protocols" => r.disabled = value.split_whitespace().map(str::to_owned).collect(),
+                "mf4_local_time" => r.mf4_local_time = parse_flag(value).or(r.mf4_local_time),
+                "unpack_limit_gib" => r.unpack_limit = parse_gib(value).map(|g| g << 30).or(r.unpack_limit),
+                "fibex_autoload" => autoload = parse_flag(value).unwrap_or(autoload),
+                "fibex_file" if !value.is_empty() => fibex.push(PathBuf::from(value)),
+                _ => {}
+            }
+        }
+        if autoload {
+            r.fibex = fibex;
+        }
+        r
+    }
+}
+
+fn parse_flag(s: &str) -> Option<bool> {
+    match s {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// Ports as typed: numbers separated by spaces or commas; at least one,
+/// none zero.
+pub fn parse_ports(s: &str) -> Option<Vec<u16>> {
+    let mut v = Vec::new();
+    for w in s.split([' ', ',']).filter(|w| !w.is_empty()) {
+        match w.parse::<u16>() {
+            Ok(p) if p != 0 => {
+                if !v.contains(&p) {
+                    v.push(p);
+                }
+            }
+            _ => return None,
+        }
+    }
+    (!v.is_empty()).then_some(v)
+}
+
+/// A size limit as typed, in GiB: a whole number from 1 to 1024.
+pub fn parse_gib(s: &str) -> Option<u64> {
+    s.trim().parse().ok().filter(|n| (1..=1024).contains(n))
+}
+
+/// How files are read, as saved (defaults where nothing is).
+pub fn reading() -> Loaded<Reading> {
+    load(prefs_path(), |t| (Reading::parse(t), Vec::new()))
+}
+
+/// A protocol definition file: read, or why not.
+pub struct ProtocolFile {
+    pub path: PathBuf,
+    pub loaded: Result<LoadedProtocol, String>,
+}
+
+/// The `.ksy` files of `dir`, by file name. A definition named like one
+/// before it is refused.
+pub fn load_protocols(dir: &Path) -> Vec<ProtocolFile> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ksy")))
+                .collect()
+        })
+        .unwrap_or_default();
+    paths.sort();
+    let mut out: Vec<ProtocolFile> = Vec::new();
+    for path in paths {
+        let loaded = KsyProtocol::load(&path).map_err(|e| short_error(&e.to_string(), &path)).and_then(|p| {
+            let taken =
+                out.iter().any(|d| d.loaded.as_ref().is_ok_and(|l| l.protocol.name().eq_ignore_ascii_case(p.name())));
+            if taken {
+                return Err(format!("a protocol named {} is loaded already", p.name()));
+            }
+            Ok(LoadedProtocol::new(std::sync::Arc::new(p)))
+        });
+        out.push(ProtocolFile { path, loaded });
+    }
+    out
+}
+
+/// An error without the file's path at its start (the caller names it).
+fn short_error(e: &str, path: &Path) -> String {
+    e.strip_prefix(&format!("{}: ", path.display())).unwrap_or(e).to_owned()
+}
+
+/// The saved protocol definitions that load; the others as errors
+/// (`PATH: why`).
+pub fn protocols() -> Loaded<Vec<LoadedProtocol>> {
+    let Some(dir) = protocols_dir() else { return Loaded::default() };
+    let (mut items, mut errors) = (Vec::new(), Vec::new());
+    for f in load_protocols(&dir) {
+        match f.loaded {
+            Ok(p) => items.push(p),
+            Err(e) => errors.push(format!("{}: {e}", f.path.display())),
+        }
+    }
+    Loaded { items, path: Some(dir), errors }
+}
+
+/// (path, spec) of every file in the per-file memory.
+fn read_memo() -> Vec<(PathBuf, String)> {
+    let text = records_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    text.lines().filter_map(|l| l.split_once('\t')).map(|(spec, path)| (PathBuf::from(path), spec.to_owned())).collect()
+}
+
+/// What a memo line remembers: `profile`, `offset`, or `records`.
+fn kind_of(spec: &str) -> &'static str {
+    if spec.starts_with("profile=") {
+        "profile"
+    } else if spec.starts_with("offset=") {
+        "offset"
+    } else {
+        "records"
+    }
+}
+
+/// Whether a remembered path is `path`: the same text, or the same file (a
+/// window keeps the path it was given; a command may be given another).
+fn is_file(remembered: &Path, path: &Path) -> bool {
+    remembered == path
+        || matches!((std::fs::canonicalize(remembered), std::fs::canonicalize(path)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// The remembered `kind` of `path` (its spec, without `kind=` for a
+/// profile or an offset).
+fn recall(path: &Path, kind: &str) -> Option<String> {
+    let (_, spec) = read_memo().into_iter().find(|(p, s)| kind_of(s) == kind && is_file(p, path))?;
+    Some(spec.strip_prefix(&format!("{kind}=")).map_or(spec.clone(), str::to_owned))
+}
+
+/// Remember `spec` as `path`'s `kind` (`None`: forget it). Records lines
+/// come first, so an older nerka finds them.
+fn keep(path: &Path, kind: &str, spec: Option<String>) -> std::io::Result<()> {
+    let Some(file) = records_path() else { return Ok(()) };
+    let mut memo: Vec<(PathBuf, String)> =
+        read_memo().into_iter().filter(|(p, s)| !(kind_of(s) == kind && is_file(p, path))).collect();
+    if let Some(spec) = spec {
+        memo.push((path.to_path_buf(), spec));
+    }
+    memo.sort_by_key(|(_, s)| kind_of(s) != "records");
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    crate::write_atomic(file, memo.iter().map(|(p, s)| format!("{s}\t{}\n", p.display())).collect::<String>())
+}
+
+/// How `path` was last split into rows (`None`: automatic).
+pub fn remembered_split(path: &Path) -> Option<RecordSplit> {
+    recall(path, "records").and_then(|spec| RecordSplit::parse(&spec).ok())
+}
+
+/// Remember how `path` is split (`None`, automatic: forget it).
+pub fn remember_split(path: &Path, split: Option<&RecordSplit>) -> std::io::Result<()> {
+    keep(path, "records", split.map(RecordSplit::spec))
+}
+
+/// The profile forced on `path` (`None`: chosen by its rules).
+pub fn remembered_profile(path: &Path) -> Option<String> {
+    recall(path, "profile").filter(|n| !n.is_empty())
+}
+
+/// Remember the profile forced on `path` (`None`: forget it).
+pub fn remember_profile(path: &Path, name: Option<&str>) -> std::io::Result<()> {
+    keep(path, "profile", name.map(|n| format!("profile={n}")))
+}
+
+/// The offset of `path`'s times, in seconds (0: none).
+pub fn remembered_offset(path: &Path) -> f64 {
+    recall(path, "offset").and_then(|o| crate::time::parse_offset(&o)).unwrap_or(0.0)
+}
+
+/// Remember the offset of `path`'s times (0: forget it).
+pub fn remember_offset(path: &Path, offset: f64) -> std::io::Result<()> {
+    keep(path, "offset", (offset != 0.0).then(|| format!("offset={}", crate::time::format_offset(offset))))
+}
+
+/// The signals an agent defined on files through a window (`add_signal`),
+/// remembered per file until the user keeps them (`spec<TAB>path` a line).
+pub fn agent_signals_path() -> Option<PathBuf> {
+    crate::config_dir().map(|d| d.join("agent-signals"))
+}
+
+fn read_pairs(file: &Path) -> Vec<(PathBuf, String)> {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    text.lines().filter_map(|l| l.split_once('\t')).map(|(spec, path)| (PathBuf::from(path), spec.to_owned())).collect()
+}
+
+/// The signals agents defined on any of `paths`, as remembered in `file`
+/// (one of a name; a line that isn't a signal is left out).
+pub fn agent_signals_in(file: &Path, paths: &[PathBuf]) -> Vec<SignalDef> {
+    let mut out: Vec<SignalDef> = Vec::new();
+    for (_, spec) in read_pairs(file).into_iter().filter(|(p, _)| paths.iter().any(|q| is_file(p, q))) {
+        if let Ok(d) = SignalDef::parse_spec(&spec)
+            && !out.iter().any(|o| o.name() == d.name())
+        {
+            out.push(d);
+        }
+    }
+    out
+}
+
+/// The signals agents defined on any of `paths` ([`agent_signals_path`]).
+pub fn agent_signals(paths: &[PathBuf]) -> Vec<SignalDef> {
+    agent_signals_path().map(|f| agent_signals_in(&f, paths)).unwrap_or_default()
+}
+
+/// Remember `signals` as the agents' on each of `paths` in `file`, in
+/// place of what was remembered for them.
+pub fn remember_agent_signals_in(file: &Path, paths: &[PathBuf], signals: &[SignalDef]) -> std::io::Result<()> {
+    let mut memo: Vec<(PathBuf, String)> =
+        read_pairs(file).into_iter().filter(|(p, _)| !paths.iter().any(|q| is_file(p, q))).collect();
+    for p in paths {
+        memo.extend(signals.iter().map(|d| (p.clone(), d.spec())));
+    }
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    crate::write_atomic(file, memo.iter().map(|(p, s)| format!("{s}\t{}\n", p.display())).collect::<String>())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,6 +371,36 @@ mod tests {
         // A file that isn't there: none, no error.
         let l = load(Some(d.join("nope")), Checks::parse_text);
         assert!(l.items.iter().next().is_none() && l.errors.is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn how_files_are_read_from_the_prefs() {
+        let text = "mode=auto\ndlt_ports=3490 3491\nsomeip_ports=0\nroute=DLT:port=3492,src=10.0.0.0/8\nroute=bad\n\
+                    disabled_protocols=syslog SOMEIP\nmf4_local_time=false\nunpack_limit_gib=2\nfibex_autoload=false\n\
+                    fibex_file=C:\\fx\\ecu1.xml\n";
+        let r = Reading::parse(text);
+        assert_eq!(r.dlt_ports, Some(vec![3490, 3491]));
+        assert_eq!(r.someip_ports, None, "a bad value: the default");
+        assert_eq!(r.routes.len(), 1);
+        assert_eq!(r.disabled, ["syslog", "SOMEIP"]);
+        assert_eq!((r.mf4_local_time, r.unpack_limit), (Some(false), Some(2 << 30)));
+        assert!(r.fibex.is_empty(), "files only with Load at start");
+        let r = Reading::parse(&text.replace("fibex_autoload=false", "fibex_autoload=true"));
+        assert_eq!(r.fibex, [PathBuf::from("C:\\fx\\ecu1.xml")]);
+    }
+
+    #[test]
+    fn an_agents_signals_by_file() {
+        let d = std::env::temp_dir().join(format!("nerka-saved-agent-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (memo, a, b) = (d.join("agent-signals"), d.join("a.dlt"), d.join("b.dlt"));
+        let s = SignalDef::parse_spec("v=/v=(?<v>\\d+)/").unwrap();
+        remember_agent_signals_in(&memo, std::slice::from_ref(&a), std::slice::from_ref(&s)).unwrap();
+        assert_eq!(agent_signals_in(&memo, std::slice::from_ref(&a)).len(), 1);
+        assert!(agent_signals_in(&memo, &[b]).is_empty());
+        remember_agent_signals_in(&memo, std::slice::from_ref(&a), &[]).unwrap();
+        assert!(agent_signals_in(&memo, &[a]).is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 }

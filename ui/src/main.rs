@@ -3976,7 +3976,7 @@ fn prefs_path() -> Option<PathBuf> {
     if cfg!(test) {
         return None;
     }
-    nerka_core::config_dir().map(|d| d.join("prefs"))
+    nerka_core::saved::prefs_path()
 }
 
 /// Whether two queries give a signal different options: one that both give

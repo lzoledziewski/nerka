@@ -194,10 +194,25 @@ pub fn summary(source: &dyn LogSource, files: &[String], index_seconds: f64, pro
 /// What a run has defined besides the file's fields, for `nerka open`
 /// (`defined`): the signals (`@name`), lifecycles and checks, each with its
 /// spec, whether it is on, and where it is from: `given` (this command
-/// line; `given` holds those names) or `saved` (the user's, from
+/// line; `given` holds those names), `agent` (an agent defined it on the
+/// file in a window; `agent` holds those) or `saved` (the user's, from
 /// nerka-gui). Built-ins (`@time`, `@line`) aren't listed.
-pub fn defined(signals: &crate::signal::Signals, checks: &crate::check::Checks, given: &[String]) -> Value {
-    let from = |name: &str| if given.iter().any(|g| g.eq_ignore_ascii_case(name)) { "given" } else { "saved" };
+pub fn defined(
+    signals: &crate::signal::Signals,
+    checks: &crate::check::Checks,
+    given: &[String],
+    agent: &[String],
+) -> Value {
+    let has = |names: &[String], name: &str| names.iter().any(|g| g.eq_ignore_ascii_case(name));
+    let from = |name: &str| {
+        if has(given, name) {
+            "given"
+        } else if has(agent, name) {
+            "agent"
+        } else {
+            "saved"
+        }
+    };
     let item = |name: &str, spec: String, on: bool| {
         Value::object([
             ("name", Value::from(name)),

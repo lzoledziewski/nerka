@@ -493,7 +493,7 @@ fn memo_path() -> Option<PathBuf> {
     #[cfg(test)]
     return TEST_MEMO.with(|m| m.borrow().clone());
     #[cfg(not(test))]
-    nerka_core::config_dir().map(|d| d.join("agent-signals"))
+    nerka_core::saved::agent_signals_path()
 }
 
 #[cfg(test)]
@@ -502,36 +502,16 @@ thread_local! {
     pub(crate) static TEST_MEMO: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
-fn read_memo() -> Vec<(PathBuf, String)> {
-    let text = memo_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-    text.lines().filter_map(|l| l.split_once('\t')).map(|(spec, path)| (PathBuf::from(path), spec.to_owned())).collect()
-}
-
 /// The signals agents defined on `paths` (on any of them; one of a name).
 pub(crate) fn remembered_signals(paths: &[PathBuf]) -> Vec<nerka_core::SignalDef> {
-    let mut out: Vec<nerka_core::SignalDef> = Vec::new();
-    for (_, spec) in read_memo().into_iter().filter(|(p, _)| paths.contains(p)) {
-        if let Ok(d) = nerka_core::SignalDef::parse_spec(&spec)
-            && !out.iter().any(|o| o.name() == d.name())
-        {
-            out.push(d);
-        }
-    }
-    out
+    memo_path().map(|f| nerka_core::saved::agent_signals_in(&f, paths)).unwrap_or_default()
 }
 
 /// Remember `signals` as the agents' on each of `paths`, in place of what
 /// was remembered for them.
 pub(crate) fn remember_signals(paths: &[PathBuf], signals: &[nerka_core::SignalDef]) -> std::io::Result<()> {
     let Some(file) = memo_path() else { return Ok(()) };
-    let mut memo: Vec<(PathBuf, String)> = read_memo().into_iter().filter(|(p, _)| !paths.contains(p)).collect();
-    for p in paths {
-        memo.extend(signals.iter().map(|d| (p.clone(), d.spec())));
-    }
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    nerka_core::write_atomic(file, memo.iter().map(|(p, s)| format!("{s}\t{}\n", p.display())).collect::<String>())
+    nerka_core::saved::remember_agent_signals_in(&file, paths, signals)
 }
 
 /// `HH:MM:SS` now, for the activity list.

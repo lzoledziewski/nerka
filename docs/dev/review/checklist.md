@@ -36,6 +36,7 @@ regression over 15 %; **S3** debt that makes the next change harder;
 | ARCH-8 | Public API of `nerka-core` (`lib.rs` re-exports) matches what CLI and GUI need; module docs current | read `core/src/lib.rs` header against the module list |
 | ARCH-10 | A source that wraps others (`Concat`, its parts, `Merged`) answers every field as its parts do, for every layout (same kind, other fields, mixed, mixed with equal fields) | a test that compares each line's fields by name with the part's own; expected values, since both paths share the mapping |
 | ARCH-9 | Decisions recorded: a change against `docs/dev/` decisions links the owner's decision | `docs/dev/status.md`, `docs/dev/architecture-analysis.md` |
+| ARCH-11 🤖 | A file saved in the config folder is found and read in core (`nerka_core::saved`, `pack`, `profile`), not in `ui/`, so the CLI can read it; `ui/` keeps only GUI-only state (histories, AI client configs) | grep `config_dir()` in `ui/` |
 
 ## CODE — correctness and robustness (gate for S1)
 
@@ -86,6 +87,7 @@ regression over 15 %; **S3** debt that makes the next change harder;
 | AIX-6 | A file's fields can be discovered without the GUI | `nerka open FILE` lists `fields:`; kinds too? |
 | AIX-7 | Status and decisions are split: current state (short) vs history (append-only) | `docs/dev/status.md` structure |
 | AIX-8 | Each file an agent must read fits one read (under 20k tokens), with what must not be missed (pending decisions) near the top | the gate measures `status.md`, `gui-decisions.md`, `features.md`, `history.md` |
+| AIX-9 | What the user saved in the GUI counts on the command line as in a window (checks, signals, lifecycles, how captures and files are read), `nerka open` and `help agent` list it, and `--no-saved` leaves it out; a gap is a recorded decision | seed a scratch config folder with one of each (`APPDATA` / `XDG_CONFIG_HOME`), run the CLI on a generated file; `cli/tests/cli.rs` `what_the_user_saved_is_used` and the tests after it |
 
 ## SEC — security (gate for S1)
 

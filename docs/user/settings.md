@@ -47,8 +47,13 @@ Nothing is stored in the cloud. Your configuration folder is
 | `profiles` | [profiles](formats.md#profiles) for text files, one per line |
 | `protocols\` | protocol definitions loaded in Settings |
 | `records` | per file: how it was last split into records, a profile forced on it, its offset |
-| `prefs` | preferences (modes, times, ports, …) |
+| `prefs` | preferences (modes, times, ports, protocol rules, FIBEX at start, …) |
+| `agent-signals` | per file: the signals an [agent](agents.md) defined on it |
 | `history`, `search-history` | the Filter and Search boxes' histories |
+
+The command line reads these files too ([What you saved](cli.md#what-you-saved)),
+so `nerka` on this computer reads files, and finds signals and checks, as
+the viewer does; `--no-saved` leaves them out.
 
 Bookmarks are kept next to the log, as `<log>.nerka-marks`. Compressed MF4
 data is unpacked into `%LOCALAPPDATA%\nerka\cache` (Linux:

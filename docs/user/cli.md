@@ -423,12 +423,28 @@ These apply to every command:
 
 Every command uses what you saved in nerka-gui, as a window does, so the
 command line (and an [agent](agents.md) using it) finds what you find:
-your packs, your signals and lifecycles and your checks (those switched
-on), [profiles](formats.md#profiles) and the
-[pattern configuration](#the-pattern-configuration). `nerka open` lists
-the signals, lifecycles and checks; a saved one that can't be read is
-named on stderr and left out. `--no-saved` leaves all of it out, for a run
-that depends on its command line only (a script, a bug report).
+
+- your packs, your signals and lifecycles and your checks (those switched
+  on), [profiles](formats.md#profiles) and the
+  [pattern configuration](#the-pattern-configuration);
+- how captures are read (Settings → Captures: the protocols' ports and
+  rules, protocols turned off, the protocol definitions loaded there), the
+  MF4 time setting, the unpack cache's limit, and the FIBEX files of
+  **Load at start**;
+- what a file's **Records…** and **Files** windows chose for it: how it is
+  split into records, a profile forced on it, its offset;
+- the signals an [agent](agents.md) defined on a file in your window.
+
+An option given on the command line wins over what is saved for the same
+thing: `--dlt-port` over the saved DLT ports, a `--route` over that
+protocol's saved rules (and it reads a protocol saved as off), `--records`,
+`--profile` and `--offset` over what a file's windows chose, `--fibex`
+over **Load at start**, and a `--signal`, `--lifecycle` or `--check` over
+the saved one of its name. `nerka open` lists the signals, lifecycles and
+checks a command uses (`from`: `saved`, `agent` or `given`); a saved item
+that can't be read is named on stderr and left out. `--no-saved` leaves all
+of it out, for a run that depends on its command line only (a script, a
+bug report).
 
 ## Exit status
 

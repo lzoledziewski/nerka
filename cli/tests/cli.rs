@@ -652,6 +652,110 @@ fn a_saved_lifecycle_without_its_pack_is_left_out() {
 }
 
 #[test]
+fn how_the_user_reads_captures_is_used() {
+    // Settings → Captures (ports, rules, protocols off) and the protocol
+    // definitions loaded there count here too; the command line's win.
+    let d = dir("saved-reading");
+    let pcap = dlt_pcap(&d, 40000);
+    let home = d.join("home");
+    let cfg = home.join("nerka");
+    std::fs::create_dir_all(cfg.join("protocols")).unwrap();
+    let run = |args: &[&str]| nerka_at(&home, args);
+    let count = |args: &[&str]| {
+        let o = run(args);
+        assert!(matches!(o.status.code(), Some(0 | 1)), "{args:?}: {}", err(&o));
+        out(&o)
+    };
+    let warn = ["filter", "-c", "level >= WARN", s(&pcap)];
+    assert_eq!(count(&warn), "0\n", "nothing saved: port 40000 carries nothing read");
+    std::fs::write(cfg.join("prefs"), "dlt_ports=3490 40000\n").unwrap();
+    assert_eq!(count(&warn), "4\n", "DLT's ports as saved");
+    assert_eq!(count(&[&["--dlt-port", "3490"][..], &warn].concat()), "0\n", "--dlt-port replaces them");
+    // A protocol off in Settings; a rule for it on the command line reads it.
+    std::fs::write(cfg.join("prefs"), "dlt_ports=40000\ndisabled_protocols=DLT\n").unwrap();
+    assert_eq!(count(&warn), "0\n");
+    assert_eq!(count(&[&["--route", "DLT:40000"][..], &warn].concat()), "4\n");
+    // A definition loaded in Settings, with its saved rule.
+    let ksy = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/protocols/dlt.ksy");
+    std::fs::copy(&ksy, cfg.join("protocols/dlt.ksy")).unwrap();
+    std::fs::write(cfg.join("prefs"), "route=DLTK:port=40000\n").unwrap();
+    assert_eq!(count(&["filter", "-c", "proto == DLTK AND level >= WARN", s(&pcap)]), "4\n");
+    // A broken one is said and left out; the rest goes on.
+    std::fs::write(cfg.join("protocols/broken.ksy"), "meta: { id: x }\nseq:\n  - { id: a, type: u3 }\n").unwrap();
+    let o = run(&["filter", "-c", "proto == DLTK", s(&pcap)]);
+    assert_eq!(out(&o), "6\n", "{}", err(&o));
+    assert!(err(&o).contains("broken.ksy: ") && err(&o).contains("(left out)"), "{}", err(&o));
+    // --no-saved: none of it.
+    assert_eq!(count(&[&["--no-saved"][..], &warn].concat()), "0\n");
+}
+
+#[test]
+fn what_the_user_chose_for_a_file_is_used() {
+    // nerka-gui remembers per file how it is split, a profile forced on it,
+    // its offset (Records…, Files); a command on that file does the same.
+    let d = dir("saved-memo");
+    let log = std::path::absolute(d.join("app.log")).unwrap();
+    std::fs::write(&log, "2025-10-18 00:00:00.500 INFO a\n\tmore\n2025-10-18 00:00:01.500 ERROR b\n").unwrap();
+    let home = d.join("home");
+    std::fs::create_dir_all(home.join("nerka")).unwrap();
+    let memo = format!("start=/^\\d{{4}}-/\t{p}\noffset=+10s\t{p}\n", p = log.display());
+    std::fs::write(home.join("nerka/records"), memo).unwrap();
+    let run = |args: &[&str]| nerka_at(&home, args);
+    let o = run(&["open", s(&log)]);
+    assert!(out(&o).contains("lines:       2\n") && out(&o).contains("moved +10s"), "{}{}", out(&o), err(&o));
+    // Given relative, it is the same file.
+    let o = Command::new(env!("CARGO_BIN_EXE_nerka"))
+        .args(["open", "app.log"])
+        .current_dir(&d)
+        .env("APPDATA", &home)
+        .env("XDG_CONFIG_HOME", &home)
+        .output()
+        .unwrap();
+    assert!(out(&o).contains("lines:       2\n"), "{}{}", out(&o), err(&o));
+    // The command line's own choices win; `lines` reads lines.
+    assert!(out(&run(&["--records", "lines", "open", s(&log)])).contains("lines:       3\n"));
+    assert_eq!(out(&run(&["lines", s(&log), "2", "2"])), "2:\tmore\n");
+    assert!(out(&run(&["--no-saved", "open", s(&log)])).contains("lines:       3\n"));
+}
+
+#[test]
+fn an_agents_signals_on_a_file_are_used() {
+    // An agent's signals defined in a window are remembered per file, and
+    // count for commands on that file (`from: agent` in open).
+    let d = dir("saved-agent");
+    let f = std::path::absolute(dlt_file(&d)).unwrap();
+    let home = d.join("home");
+    std::fs::create_dir_all(home.join("nerka")).unwrap();
+    std::fs::write(
+        home.join("nerka/agent-signals"),
+        format!("gps:enum=payload ~ /gps (?<gps>[a-z]+)/\t{}\n", f.display()),
+    )
+    .unwrap();
+    let o = nerka_at(&home, &["filter", "-c", "@gps.event == lost", s(&f)]);
+    assert_eq!((o.status.code(), out(&o).as_str()), (Some(0), "1\n"), "{}", err(&o));
+    let o = nerka_at(&home, &["open", "--json", s(&f)]);
+    assert!(out(&o).contains("\"agent\""), "{}", out(&o));
+    let other = std::path::absolute(log_file(&d)).unwrap();
+    let o = nerka_at(&home, &["filter", "-c", "@gps.event == lost", s(&other)]);
+    assert_eq!(o.status.code(), Some(2), "not on another file: {}", out(&o));
+}
+
+#[test]
+fn a_saved_fibex_that_is_gone_is_said() {
+    let d = dir("saved-fibex");
+    let home = d.join("home");
+    std::fs::create_dir_all(home.join("nerka")).unwrap();
+    std::fs::write(
+        home.join("nerka/prefs"),
+        format!("fibex_autoload=true\nfibex_file={}\n", d.join("gone.xml").display()),
+    )
+    .unwrap();
+    let o = nerka_at(&home, &["filter", "-c", "level >= ERROR", s(&dlt_file(&d))]);
+    assert_eq!((o.status.code(), out(&o).as_str()), (Some(0), "2\n"), "{}", err(&o));
+    assert!(err(&o).contains("gone.xml isn't there (left out)"), "{}", err(&o));
+}
+
+#[test]
 fn export_and_import_a_settings_bundle() {
     let d = dir("bundle");
     let (mine, theirs) = (d.join("mine"), d.join("theirs"));

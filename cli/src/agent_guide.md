@@ -114,8 +114,9 @@ The user's own signals, lifecycles and checks, saved in nerka-gui, are part
 of every command, as in their window: `nerka open` lists them (`defined`),
 and the end of this guide shows each one's definition. Run their checks
 before writing your own. A `--signal`, `--lifecycle` or `--check` of the same
-name replaces theirs for your command; `--no-saved` leaves out everything
-saved (their packs too).
+name replaces theirs for your command. Files and captures are read as their
+window reads them too (ports, protocol definitions, records, FIBEX).
+`--no-saved` leaves out everything saved (their packs too).
 
 A signal's regex reads the whole line as `raw` does (in DLT, the time and
 IDs come first: anchor on the payload's words, not `^`), and its value
