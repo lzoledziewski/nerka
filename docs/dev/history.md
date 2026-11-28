@@ -2,6 +2,13 @@
 
 The dated log of the project, newest first; append-only: add an entry at the top when `status.md` changes. Moved from `status.md` on 2026-11-10, word for word: its "Last update" line (each update with the ones before it) and its "Next steps" as they stood then, which tell what was built when and why. Where the moved text says "above", "below" or "this file", it means the old `status.md`: its sections are now `status.md` (state, pending decisions, limitations, licensing), `gui-decisions.md`, `features.md` and `history.md`.
 
+## 2026-11-29
+
+Saved sessions designed, not built (`workspaces.md`):
+recent ones kept on close and named ones for a ticket, one format and
+one per window; tabs as embedded presets, the rest referenced; a file
+that is gone is an error (no Locate…).
+
 ## 2026-11-28
 
 A preset names the checks and lifecycles on in its tab (references, not
