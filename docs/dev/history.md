@@ -4,6 +4,10 @@ The dated log of the project, newest first; append-only: add an entry at the top
 
 ## 2026-11-29
 
+A session is built on presets: per tab an anonymous preset and plot,
+checks, lifecycles and signals by name only (owner); a session no
+longer writes out a window's own `--check` / `--signal`.
+
 Review 2026-11-29 (`review/2026-11-29-findings.md`) of all unpushed
 work: the gate with the benchmark, Linux, nine reviewer agents; three
 S1s fixed on its branch (an agent's bookmark over the user's own, a

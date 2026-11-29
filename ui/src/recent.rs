@@ -40,15 +40,6 @@ impl App {
             tabs,
             front: self.active,
             show: show.iter().filter(|(on, _)| *on).map(|(_, n)| (*n).to_owned()).collect(),
-            // The session's own: written out, as they aren't saved anywhere.
-            checks: self.session_checks.0.iter().filter_map(|(n, _)| self.saved_checks.get(n).cloned()).collect(),
-            signals: self
-                .session_signals
-                .0
-                .iter()
-                .filter_map(|(n, _)| self.saved_signals.get(n))
-                .map(|d| (**d).clone())
-                .collect(),
         }
     }
 
@@ -58,17 +49,8 @@ impl App {
     /// as it is. `from`: the recent session this is, replaced when this
     /// window closes.
     pub(crate) fn restore(&mut self, ctx: &egui::Context, ws: Workspace, from: Option<PathBuf>) {
-        let defined = !ws.checks.is_empty() || !ws.signals.is_empty();
-        for c in ws.checks {
-            self.add_session_check(c);
-        }
-        for d in ws.signals {
-            self.add_session_signal(d);
-        }
-        if defined {
-            self.checks_gen += 1;
-            self.saved_gen += 1;
-        }
+        // Checks, lifecycles and signals are the saved ones: a session names
+        // them only (owner, 2026-11-29).
         if self.window_name.is_none() {
             self.window_name = ws.name;
         }
@@ -304,7 +286,12 @@ mod tests {
         one.active = 1;
         let ws = one.workspace();
         let text = ws.serialize();
-        assert!(text.contains("check mine: ") && text.contains("signal v:") && !text.contains("check errs"), "{text}");
+        // Names only (owner, 2026-11-29): no definition, the session's own
+        // `--check` / `--signal` included.
+        assert!(
+            !text.contains("\ncheck ") && !text.contains("\nsignal ") && text.contains("checks warns mine"),
+            "{text}"
+        );
         assert!(text.contains("show checks") && text.contains("front 2"), "{text}");
 
         std::fs::remove_file(&gone).unwrap();
@@ -318,14 +305,14 @@ mod tests {
         settle(&mut two, &ctx);
         assert_eq!(two.tabs.len(), 2);
         assert_eq!((two.active, two.show_checks, two.restored_from.as_ref()), (1, true, Some(&from)));
-        assert!(two.saved_checks.get("mine").is_some() && two.saved_signals.get("v").is_some());
-        assert_eq!(two.session_checks.0.len(), 1, "the session's own stay the session's");
+        // The other window's `--check mine` isn't here: only saved ones come back.
+        assert!(two.saved_checks.get("mine").is_none() && two.session_checks.0.is_empty());
         let t = &two.tabs[0];
         assert_eq!(t.paths, vec![a.clone()]);
         assert_eq!(t.pattern, "level >= WARN");
         assert_eq!(t.current_line(), 41);
         let on = t.checks_on.as_ref().expect("the preset's checks");
-        assert!(on.contains("warns") && on.contains("mine") && !on.contains("errs"), "{on:?}");
+        assert!(on.contains("warns") && !on.contains("mine") && !on.contains("errs"), "{on:?}");
         assert_eq!(plot::lock(&t.plot).plotted, ["v"]);
         assert_eq!(two.tabs[1].paths, vec![b.clone()], "the rest of a tab opens");
         assert!(

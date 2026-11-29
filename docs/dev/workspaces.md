@@ -38,18 +38,19 @@ built (2026-11-29, below); named ones and the CLI are not.
   | | bookmarks | already in `<log>.nerka-marks` |
   | the ticket | an id or link, a note | new: text |
 
-- **What the tab shows is in the session; saved things by name**
-  (a tab's preset or plot may have no name). A tab's selection
-  and plot are stored inline whether or not they came from a named preset
-  or kept plot; the name is kept beside them, so the tab still shows it
-  and **Update 'name'** still works, and the tab comes back as it was
-  even if the named one changed since. What is defined elsewhere and
-  saved (checks, lifecycles, signals, pack queries) stays a name, as in
-  presets; one no longer saved is said in the status line. What a tab
-  uses that was never saved (a `--check`, `--signal` or `--lifecycle`
-  for the session, a plot kept for the session) is stored inline.
-  Copying the saved ones too (a "freeze", or a bundle export with it)
-  comes later.
+- **A session is built on presets: per tab, an anonymous preset and a
+  plot** (owner, 2026-11-29). A tab's selection and plot are stored
+  inline whether or not they came from a named preset or kept plot (one
+  may have no name); the name is kept beside them, so the tab still shows
+  it and **Update 'name'** still works, and the tab comes back as it was
+  even if the named one changed since. **Checks, lifecycles and signals
+  are names only**, as in presets (the preset's `checks` / `lifecycles`,
+  the plot's lanes): they live in the saved config, and reopening uses
+  them as saved then; one no longer saved is said in the status line. A
+  `--check`, `--signal` or `--lifecycle` given for one window isn't kept
+  (the first build wrote them out; such lines are now skipped). Plain
+  signals' on / off isn't kept: presets don't carry it either. Copying
+  the saved ones too (a "freeze", or a bundle export with it) comes later.
 - **Where:** recent ones in `<local>/nerka/recent` (this machine's paths,
   never in a bundle); named ones in `<config>/nerka/sessions/` or next to
   the logs (`TICKET-123/ticket.nerka-session`, paths relative to it, so

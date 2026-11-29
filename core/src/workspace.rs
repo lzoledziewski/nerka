@@ -4,12 +4,12 @@
 //! *recent* session ([`keep_recent`], [`recent`]); `nerka-gui --restore`
 //! and **Open recent** bring one back.
 //!
-//! What a tab shows is in the file, saved things by name:
-//! a tab's selection and boxes are a preset written inline,
-//! its plot a plot layout inline, each with the name of the preset or kept
-//! plot it came from beside it; checks, lifecycles and signals the user
-//! saved are names inside the preset, and the ones of this session only
-//! (`--check`, `--signal`, `--lifecycle`) are written out.
+//! Each tab is an anonymous preset and plot (owner, 2026-11-29): its
+//! selection and boxes are a preset written inline, its plot a plot layout
+//! inline, each with the name of the preset or kept plot it came from
+//! beside it. Checks, lifecycles and signals are names only (the preset's
+//! `checks` / `lifecycles`, the plot's lanes): their definitions are the
+//! saved ones when the session is opened, never kept here.
 //!
 //! File format (`*.nerka-session`, UTF-8), one item per line:
 //!
@@ -19,8 +19,6 @@
 //! name OTA crash
 //! front 2
 //! show signals checks
-//! check test: lines level == FATAL; exists
-//! signal lifecycle ecu1: lines ecu == ECU1; reset uptime
 //! tab
 //! file D:\logs\ecu1.dlt
 //! file D:\logs\ecu2.dlt
@@ -42,8 +40,6 @@
 //! window := "name" TEXT                -- the window's name
 //!         | "front" N                  -- the tab in front, from 1
 //!         | "show" PANEL*              -- bookmarks, signals, checks, library
-//!         | "check" SPEC               -- a check of the session only
-//!         | "signal" SPEC              -- a signal or lifecycle of the session only
 //! tab    := "tab" item*
 //! item   := "file" PATH                -- in the view's order
 //!         | "merge"                    -- sorted by time
@@ -55,15 +51,15 @@
 //!         | "plot:" LINE               -- a line of its plot file
 //! ```
 //!
-//! TEXT, PATH, SPEC, NAME and LINE are the rest of the line (a LINE after
-//! one space, kept as it is). Lines count from 1 here, as they are shown.
+//! TEXT, PATH, NAME and LINE are the rest of the line (a LINE after one
+//! space, kept as it is). Lines count from 1 here, as they are shown. A
+//! `check` or `signal` line (written before 2026-11-29: a definition of
+//! the session only) is skipped.
 
 use crate::LineNo;
-use crate::check::CheckDef;
 use crate::pack::PackError;
 use crate::plot::{PlotLayout, parse_plot};
 use crate::preset::{Preset, parse_preset};
-use crate::signal::SignalDef;
 use std::path::{Path, PathBuf};
 
 /// File extension of session files.
@@ -93,7 +89,7 @@ pub struct Tab {
     pub plot_shown: bool,
 }
 
-/// A window: its tabs and what is the session's only.
+/// A window: its tabs.
 #[derive(Debug, Clone, Default)]
 pub struct Workspace {
     pub name: Option<String>,
@@ -102,9 +98,6 @@ pub struct Workspace {
     pub front: usize,
     /// Side panels shown: `bookmarks`, `signals`, `checks`, `library`.
     pub show: Vec<String>,
-    /// Checks, signals and lifecycles of the session only.
-    pub checks: Vec<CheckDef>,
-    pub signals: Vec<SignalDef>,
 }
 
 impl Workspace {
@@ -119,12 +112,6 @@ impl Workspace {
         }
         if !self.show.is_empty() {
             out += &format!("show {}\n", self.show.join(" "));
-        }
-        for c in self.checks.iter() {
-            out += &format!("check {}\n", c.spec());
-        }
-        for d in self.signals.iter() {
-            out += &format!("signal {}\n", d.spec());
         }
         for t in &self.tabs {
             out += "tab\n";
@@ -264,14 +251,9 @@ pub fn parse(file: &str, text: &str) -> Result<Workspace, PackError> {
             ("name", None) => ws.name = Some(need("a name")?.to_owned()),
             ("front", None) => ws.front = number("a tab number")? as usize - 1,
             ("show", None) => ws.show = value.split_whitespace().map(str::to_owned).collect(),
-            ("check", None) => {
-                let c = CheckDef::parse_spec(need("a check")?).map_err(|e| err(n, format!("check: {e}")))?;
-                ws.checks.push(c);
-            }
-            ("signal", None) => {
-                let d = SignalDef::parse_spec(need("a signal")?).map_err(|e| err(n, format!("signal: {e}")))?;
-                ws.signals.push(d);
-            }
+            // A definition of the session only, written before 2026-11-29:
+            // a session carries names only now (owner), so it is skipped.
+            ("check" | "signal", None) => {}
             ("file", Some((t, ..))) => t.files.push(PathBuf::from(need("a path")?)),
             ("merge", Some((t, ..))) => t.merge = true,
             ("line", Some((t, ..))) => t.line = Some(number("a line number")? - 1),
@@ -368,11 +350,6 @@ mod tests {
             parse_preset("t", "preset tab\nfilter auto level >= ERROR\nchecks crash\nlifecycles ecu1\n").unwrap();
         let plot = parse_plot("t", "plot speeds\nlane speed events\nlane temp y 0 120\nmarker temp 100 \"too hot\"\n")
             .unwrap();
-        let checks = vec![CheckDef::parse_spec("test: lines level == FATAL; exists").unwrap()];
-        let signals = vec![
-            SignalDef::parse_spec("lifecycle ecu1: lines ecu == ECU1; reset uptime").unwrap(),
-            SignalDef::parse_spec(r"v=/v=(?<v>\d+)/").unwrap(),
-        ];
         Workspace {
             name: Some("OTA crash".into()),
             tabs: vec![
@@ -390,8 +367,6 @@ mod tests {
             ],
             front: 1,
             show: vec!["signals".into(), "checks".into()],
-            checks,
-            signals,
         }
     }
 
@@ -405,7 +380,6 @@ mod tests {
         assert!(text.contains("preset: filter auto level >= ERROR\n") && text.contains("plot: lane speed events\n"));
         let back = parse("t", &text).unwrap();
         assert_eq!((&back.tabs, back.front, &back.show, &back.name), (&ws.tabs, ws.front, &ws.show, &ws.name));
-        assert_eq!(back.checks.len() + back.signals.len(), 3);
         assert_eq!(back.serialize(), text);
         // A preset's local pack keeps its indented query lines.
         let p = parse_preset(
@@ -437,8 +411,10 @@ mod tests {
         assert!(e.msg.contains("from 1"), "{e}");
         let e = bad("nerka-session 1\ntab\nfile a.log\npreset: preset x\npreset: bogus line\n");
         assert!(e.msg.starts_with("its preset") && e.pos == Some((4, 1)), "{e}");
-        let e = bad("nerka-session 1\ncheck nonsense\n");
-        assert!(e.msg.starts_with("check:") && e.pos == Some((2, 1)), "{e}");
+        // A definition written before 2026-11-29 is skipped (names only).
+        let old =
+            parse("s", "nerka-session 1\ncheck a: lines x; exists\nsignal v=/v=(?<v>\\d+)/\ntab\nfile a\n").unwrap();
+        assert_eq!(old.tabs.len(), 1);
         let e = bad("nerka-session 1\nwhatever\n");
         assert!(e.msg.contains("unknown item"), "{e}");
         let e = bad("nerka-session 1\npreset: preset x\n");

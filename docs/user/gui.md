@@ -228,11 +228,12 @@ apart.
 A window you close is kept as a **recent session**: its tabs with their
 files (and whether they're sorted by time), the selection, the Filter and
 Search boxes, which checks and lifecycles are on, the plot, the current
-line, the panels shown, and the signals, lifecycles and checks given for
-that session only (`--signal`, `--lifecycle`, `--check`). Checks,
-lifecycles and signals you saved are kept by name, so a session uses them
-as they are now; a preset or kept plot a tab used is kept as the tab showed
-it, with its name. Bookmarks are next to the files already.
+line and the panels shown. Each tab is kept as a preset and a plot of its
+own, so a preset or kept plot a tab used comes back as the tab showed it,
+with its name. Checks, lifecycles and signals are kept by name only: a
+session uses your saved ones as they are when you open it (one given for
+that window only, with `--check` or `--signal`, doesn't come back).
+Bookmarks are next to the files already.
 
 **🕘 Recent** in the top bar (and the window itself while no tab is open)
 lists the last 15, newest first; hover one for its files. Picking one opens
