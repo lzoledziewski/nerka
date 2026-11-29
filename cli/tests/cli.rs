@@ -942,6 +942,15 @@ fn a_presets_checks_and_lifecycles_are_the_summarys() {
     // A --check of the command line stays.
     let o = run(&["--check", "mine: lines level >= INFO; exists", "summary", "--preset", "p", s(&f)]);
     assert!(out(&o).contains("mine ") && out(&o).contains("warns "), "{}", out(&o));
+    // Plain signals too (owner, 2026-11-29): a signal saved off that the
+    // preset names is on, so a check using it runs.
+    std::fs::write(cfg.join("signals"), "off retr:enum=/(?<retr>retry)/\n").unwrap();
+    std::fs::write(cfg.join("checks"), "rt: lines @retr == retry; exists\n").unwrap();
+    std::fs::write(cfg.join("presets/s.nerka-preset"), "preset s\nchecks rt\nsignals retr\n").unwrap();
+    let o = run(&["summary", "--preset", "s", s(&f)]);
+    assert!(out(&o).contains("rt ") && out(&o).contains("issue"), "{}\n{}", out(&o), err(&o));
+    let o = run(&["summary", s(&f)]);
+    assert!(out(&o).contains("unknown signal '@retr'"), "saved off, no preset: {}", out(&o));
 }
 
 #[test]

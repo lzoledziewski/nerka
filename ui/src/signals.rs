@@ -246,8 +246,8 @@ pub struct Output {
     pub keep: Option<String>,
     /// An agent's signal taken off this tab.
     pub drop_agent: Option<String>,
-    /// A saved lifecycle switched on or off in this tab.
-    pub lifecycle_switch: Option<(String, bool)>,
+    /// A saved signal or lifecycle switched on or off in this tab.
+    pub signal_switch: Option<(String, bool)>,
     /// Go to this line (the event that set a state was clicked).
     pub goto: Option<LineNo>,
     /// Filter by this NFD (a lifecycle's "filter to it").
@@ -339,14 +339,14 @@ pub struct Input<'a> {
     /// Signals an agent defined on this tab (add_signal): kept or dropped
     /// here.
     pub agent: &'a [SignalDef],
-    /// Whether a saved lifecycle is on in this tab (lifecycles are switched
-    /// per tab, as checks are).
-    pub lifecycle_on: &'a dyn Fn(&SignalDef) -> bool,
+    /// Whether a saved signal or lifecycle is on in this tab (switched per
+    /// tab, as checks are: owner, 2026-11-28 lifecycles, 2026-11-29 signals).
+    pub signal_on: &'a dyn Fn(&SignalDef) -> bool,
 }
 
 pub fn signals_panel(ui: &mut egui::Ui, st: &mut SignalsUi, input: Input<'_>) -> Output {
     let Input {
-        lifecycle_on,
+        signal_on,
         fibex_autoload,
         signals,
         generation,
@@ -602,7 +602,8 @@ pub fn signals_panel(ui: &mut egui::Ui, st: &mut SignalsUi, input: Input<'_>) ->
                                     "On in this tab: computed, its runs shown. Off: not in this tab \
                                      (other tabs keep theirs; new tabs start as saved)"
                                 } else {
-                                    "On: computed and usable in queries. Off: kept, not computed"
+                                    "On in this tab: computed and usable in queries. Off: not in this tab \
+                                     (other tabs keep theirs; new tabs start as saved)"
                                 })
                                 .changed()
                             {
@@ -702,9 +703,9 @@ pub fn signals_panel(ui: &mut egui::Ui, st: &mut SignalsUi, input: Input<'_>) ->
                     }
                     ui.end_row();
                 }
-                // The saved ones switched off (a lifecycle: in this tab):
-                // listed, to switch on again.
-                let off = |d: &SignalDef| if d.as_lifecycle().is_some() { !lifecycle_on(d) } else { !d.is_on() };
+                // The saved ones switched off in this tab: listed, to
+                // switch on again.
+                let off = |d: &SignalDef| !signal_on(d);
                 for d in saved.iter().filter(|d| off(d)) {
                     ui.label("");
                     let what = if d.as_lifecycle().is_some() { "lifecycle" } else { d.kind().as_str() };
@@ -734,14 +735,9 @@ pub fn signals_panel(ui: &mut egui::Ui, st: &mut SignalsUi, input: Input<'_>) ->
             if let Some((name, on)) = switch
                 && let Some(d) = saved.get(&name)
             {
-                if d.as_lifecycle().is_some() {
-                    // Per tab: the saved flag is what new tabs start with.
-                    out.lifecycle_switch = Some((name, on));
-                } else {
-                    let d = (**d).clone().with_on(on);
-                    saved.set(d);
-                    out.saved_changed = true;
-                }
+                // Per tab: the saved flag is what new tabs start with.
+                let _ = d;
+                out.signal_switch = Some((name, on));
             }
             if let Some(d) = edit {
                 st.draft = Draft::of(&d);

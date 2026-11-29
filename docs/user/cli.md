@@ -180,7 +180,7 @@ command line's (`--lifecycle`, `--check`), as for `lifecycles` and `check`.
 
 | Option | |
 |---|---|
-| `--preset NAME\|FILE` | a [preset](library.md#presets) (saved, by name, or a `.nerka-preset` file): how many lines its filter keeps, overall and per run (the lines from a run's start to the next one's), the signals its queries give, for the checks, and the checks and lifecycles it names: those run (a saved one switched off too), the others don't (a `--check` or `--lifecycle` still does) |
+| `--preset NAME\|FILE` | a [preset](library.md#presets) (saved, by name, or a `.nerka-preset` file): how many lines its filter keeps, overall and per run (the lines from a run's start to the next one's), the signals its queries give, for the checks, and the checks, lifecycles and signals it names: those run (a saved one switched off too), the others don't (a `--check`, `--lifecycle` or `--signal` still does) |
 | `-e, --evidence N` | places per check result, with their lines (default 1) |
 | `--json` | JSON output |
 | `--strict` | exit status 1 when a check finds an issue |

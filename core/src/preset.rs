@@ -22,6 +22,7 @@
 //! search auto timeout AND level >= WARN
 //! checks storm "lost link"
 //! lifecycles ecu1
+//! signals speed temp
 //!
 //! pack _preset
 //! query n1
@@ -33,7 +34,7 @@
 //! line   := "node" ("include" | "require" | "exclude" | "signal") flag* source
 //!         | "param" NAME ["raw"] ("=" | "+=") VALUE         -- VALUE: rest of the line; += another value
 //!         | ("filter" | "search") ("selection" | TAG TEXT)    -- TAG: auto, text, regex, query
-//!         | ("checks" | "lifecycles") NAME*                   -- the saved ones on (none: all off)
+//!         | ("checks" | "lifecycles" | "signals") NAME*       -- the saved ones on (none: all off)
 //! flag   := "lit" | "detached"
 //! source := "query" ID                                        -- a library query (pack.query)
 //!         | "local" ID ["from" ID] ["name" NAME]              -- a query of the _preset pack
@@ -43,12 +44,13 @@
 //! spaces or quotes. `filter selection` means the Filter box held the
 //! selection's expansion, which is expanded again when the preset is used.
 //!
-//! `checks` and `lifecycles` name the saved checks and lifecycles a tab
-//! had on (references, not their definitions): using
-//! the preset switches those on and the others off, in its tab only. A
-//! preset without the line leaves them as they are (an older preset); a
-//! name no longer saved is left out. An older nerka refuses a preset with
-//! these lines, as it does one with `param … +=`.
+//! `checks`, `lifecycles` and `signals` name the saved checks,
+//! lifecycles and (plain) signals a tab had on (references, not their
+//! definitions; signals: owner, 2026-11-29): using the preset switches
+//! those on and the others off, in its tab only. A preset without the line
+//! leaves them as they are (an older preset); a name no longer saved is
+//! left out. An older nerka refuses a preset with these lines, as it does
+//! one with `param … +=`.
 
 use crate::pack::{Pack, PackError, PackQuery, Role, format_query, parse_pack};
 use std::path::{Path, PathBuf};
@@ -76,6 +78,8 @@ pub struct Preset {
     pub checks: Option<Vec<String>>,
     /// The saved lifecycles on, by name (`None`: not said).
     pub lifecycles: Option<Vec<String>>,
+    /// The saved signals (not lifecycles) on, by name (`None`: not said).
+    pub signals: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -214,7 +218,7 @@ impl Preset {
                 None => {}
             }
         }
-        for (key, names) in [("checks", &self.checks), ("lifecycles", &self.lifecycles)] {
+        for (key, names) in [("checks", &self.checks), ("lifecycles", &self.lifecycles), ("signals", &self.signals)] {
             if let Some(names) = names {
                 out += key;
                 for n in names {
@@ -544,8 +548,12 @@ pub fn parse_preset(file: &str, text: &str) -> Result<Preset, PackError> {
                     }
                 });
             }
-            "checks" | "lifecycles" => {
-                let slot = if key == "checks" { &mut p.checks } else { &mut p.lifecycles };
+            "checks" | "lifecycles" | "signals" => {
+                let slot = match key {
+                    "checks" => &mut p.checks,
+                    "lifecycles" => &mut p.lifecycles,
+                    _ => &mut p.signals,
+                };
                 if slot.is_some() {
                     return Err(err(ln, w[0].1, format!("'{key}' is given twice")));
                 }
@@ -559,7 +567,9 @@ pub fn parse_preset(file: &str, text: &str) -> Result<Preset, PackError> {
                 return Err(err(
                     ln,
                     w[0].1,
-                    format!("expected node, param, filter, search, checks, lifecycles or pack but found '{w0}'"),
+                    format!(
+                        "expected node, param, filter, search, checks, lifecycles, signals or pack but found '{w0}'"
+                    ),
                 ));
             }
         }
@@ -657,14 +667,17 @@ mod tests {
             name: "triage".into(),
             checks: Some(vec!["storm".into(), "lost link".into()]),
             lifecycles: Some(vec![]),
+            signals: Some(vec!["speed".into()]),
             ..Default::default()
         };
         let text = p.serialize();
-        assert!(text.contains("checks storm \"lost link\"\nlifecycles\n"), "{text}");
+        assert!(text.contains("checks storm \"lost link\"\nlifecycles\nsignals speed\n"), "{text}");
         let back = parse_preset("p", &text).unwrap();
-        assert_eq!((back.checks, back.lifecycles), (p.checks, p.lifecycles));
+        assert_eq!((back.checks, back.lifecycles, back.signals), (p.checks, p.lifecycles, p.signals));
         let old = parse_preset("p", "preset old\nfilter query level >= WARN\n").unwrap();
-        assert_eq!((old.checks, old.lifecycles), (None, None));
+        assert_eq!((old.checks, old.lifecycles, old.signals), (None, None, None));
+        let e = parse_preset("p", "preset x\nsignals a\nsignals b\n").unwrap_err();
+        assert!(e.to_string().contains("'signals' is given twice"), "{e}");
         let e = parse_preset("p", "preset x\nchecks a\nchecks b\n").unwrap_err();
         assert!(e.to_string().contains("'checks' is given twice"), "{e}");
     }
@@ -767,6 +780,7 @@ mod tests {
             locals: vec![local("n1", "/timeout/ AND\n  level >= ERROR"), local("n2", "/$cam/")],
             checks: Some(vec!["storm".into()]),
             lifecycles: None,
+            signals: None,
         }
     }
 

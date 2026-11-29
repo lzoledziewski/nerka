@@ -767,10 +767,10 @@ struct Tab {
     /// flags when first needed (owner, 2026-11-09, U2: on / off per tab;
     /// the saved flag is what new tabs start with).
     checks_on: Option<std::collections::HashSet<String>>,
-    /// The saved lifecycles on in this tab (lower-case names), as checks
-    /// are (per tab, so a preset can say which); `None`:
-    /// the saved flags.
-    lifecycles_on: Option<std::collections::HashSet<String>>,
+    /// The saved signals and lifecycles on in this tab (lower-case names),
+    /// as checks are (per tab, so a preset can say which); `None`: the
+    /// saved flags.
+    signals_on: Option<std::collections::HashSet<String>>,
     /// Checks run by themselves when something changes, or only on ▶ Run
     /// (per tab; new tabs take the last choice, `SearchPrefs::checks_auto`).
     checks_auto: bool,
@@ -1467,7 +1467,7 @@ impl Tab {
             checks_key: None,
             own_fp: None,
             checks_on: None,
-            lifecycles_on: None,
+            signals_on: None,
             checks_auto: prefs.checks_auto,
             checks_run: false,
             checks_stale: false,
@@ -1849,9 +1849,9 @@ impl Tab {
         // What a signal of a name taken already would have been: said on
         // the one that has it.
         let mut hide = |name: &str, what: String| hidden.entry(name.to_ascii_lowercase()).or_default().push(what);
-        // The saved ones switched on (owner, 2026-11-07: off keeps them);
-        // a lifecycle as this tab has it.
-        for d in saved.iter().filter(|d| if d.as_lifecycle().is_some() { self.lifecycle_on(d) } else { d.is_on() }) {
+        // The saved ones switched on (owner, 2026-11-07: off keeps them),
+        // as this tab has them.
+        for d in saved.iter().filter(|d| self.signal_on(d)) {
             if d.name() == "time" && s.get("time").is_some_and(|t| t.is_from_source()) {
                 hide("time", "the file's own time (built in)".into());
             }
@@ -1962,17 +1962,17 @@ impl Tab {
         self.signals_changed(ctx);
     }
 
-    /// Whether a saved lifecycle is on in this tab: the tab's choice, else
-    /// its saved flag.
-    fn lifecycle_on(&self, d: &nerka_core::SignalDef) -> bool {
-        self.lifecycles_on.as_ref().map_or(d.is_on(), |on| on.contains(&d.name().to_lowercase()))
+    /// Whether a saved signal or lifecycle is on in this tab: the tab's
+    /// choice, else its saved flag.
+    fn signal_on(&self, d: &nerka_core::SignalDef) -> bool {
+        self.signals_on.as_ref().map_or(d.is_on(), |on| on.contains(&d.name().to_lowercase()))
     }
 
-    /// Switch a saved lifecycle on or off in this tab only.
-    fn switch_lifecycle(&mut self, saved: &Signals, name: &str, on: bool) {
-        let set = self.lifecycles_on.get_or_insert_with(|| {
-            saved.iter().filter(|d| d.as_lifecycle().is_some() && d.is_on()).map(|d| d.name().to_lowercase()).collect()
-        });
+    /// Switch a saved signal or lifecycle on or off in this tab only.
+    fn switch_signal(&mut self, saved: &Signals, name: &str, on: bool) {
+        let set = self
+            .signals_on
+            .get_or_insert_with(|| saved.iter().filter(|d| d.is_on()).map(|d| d.name().to_lowercase()).collect());
         if on {
             set.insert(name.to_lowercase());
         } else {
@@ -2490,20 +2490,22 @@ impl Tab {
     /// This tab as a preset: the selection, parameters, the boxes' typed
     /// text (the Filter box as "the selection" when it holds the
     /// selection's expansion; the Search box only when typed), and the
-    /// saved checks and lifecycles on here, by name.
+    /// saved checks, lifecycles and signals on here, by name.
     fn to_preset(&self, name: &str, checks: &nerka_core::check::Checks, saved: &Signals) -> Preset {
         let mut p = self.picks.to_preset(name);
         let check_on = |c: &nerka_core::check::CheckDef| {
             self.checks_on.as_ref().map_or(c.is_on(), |on| on.contains(&c.name().to_lowercase()))
         };
         p.checks = Some(checks.iter().filter(|c| check_on(c)).map(|c| c.name().to_owned()).collect());
-        p.lifecycles = Some(
+        let on = |life: bool| -> Vec<String> {
             saved
                 .iter()
-                .filter(|d| d.as_lifecycle().is_some() && self.lifecycle_on(d))
+                .filter(|d| d.as_lifecycle().is_some() == life && self.signal_on(d))
                 .map(|d| d.name().to_owned())
-                .collect(),
-        );
+                .collect()
+        };
+        p.lifecycles = Some(on(true));
+        p.signals = Some(on(false));
         p.filter = if self.filter_exp.as_ref().is_some_and(|a| a.exp.nfd == self.pattern) {
             Some(BoxText::Selection)
         } else if !self.pattern.trim().is_empty() {
@@ -2540,17 +2542,26 @@ impl Tab {
             }
             self.checks_on = Some(on);
         }
-        if let Some(names) = &p.lifecycles {
-            let mut on = std::collections::HashSet::new();
-            for n in names {
-                match saved.get(n).filter(|d| d.as_lifecycle().is_some()) {
-                    Some(d) => {
-                        on.insert(d.name().to_lowercase());
+        // Lifecycles and signals: the ones the preset names are on, the
+        // others of that kind off; a kind it doesn't name stays as it is.
+        if p.lifecycles.is_some() || p.signals.is_some() {
+            let mut on: std::collections::HashSet<String> =
+                saved.iter().filter(|d| self.signal_on(d)).map(|d| d.name().to_lowercase()).collect();
+            for (names, life, what) in [(&p.lifecycles, true, "lifecycle"), (&p.signals, false, "signal")] {
+                let Some(names) = names else { continue };
+                for d in saved.iter().filter(|d| d.as_lifecycle().is_some() == life) {
+                    on.remove(&d.name().to_lowercase());
+                }
+                for n in names {
+                    match saved.get(n).filter(|d| d.as_lifecycle().is_some() == life) {
+                        Some(d) => {
+                            on.insert(d.name().to_lowercase());
+                        }
+                        None => missing.push(format!("{what} {n}")),
                     }
-                    None => missing.push(format!("lifecycle {n}")),
                 }
             }
-            self.lifecycles_on = Some(on);
+            self.signals_on = Some(on);
             self.choices_gen += 1;
         }
         self.picks.use_preset(lib, p);
@@ -6484,7 +6495,7 @@ impl App {
             let line = tab.current_line();
             let saved = &mut self.saved_signals;
             let fibex = self.fibex.clone();
-            let lifecycles_on = tab.lifecycles_on.clone();
+            let signals_on = tab.signals_on.clone();
             let out = egui::Panel::right("signals")
                 .resizable(true)
                 // Wide enough for a row's kind, scope, value and source (names
@@ -6510,8 +6521,8 @@ impl App {
                         conflicts: &tab.option_conflicts,
                         hidden: &tab.signal_hidden,
                         agent: &tab.agent_signals,
-                        lifecycle_on: &|d: &nerka_core::SignalDef| {
-                            lifecycles_on.as_ref().map_or(d.is_on(), |on| on.contains(&d.name().to_lowercase()))
+                        signal_on: &|d: &nerka_core::SignalDef| {
+                            signals_on.as_ref().map_or(d.is_on(), |on| on.contains(&d.name().to_lowercase()))
                         },
                     };
                     signals::signals_panel(ui, &mut tab.signals_ui, input)
@@ -6572,8 +6583,8 @@ impl App {
             if out.saved_changed {
                 save_signals = true;
             }
-            if let Some((name, on)) = out.lifecycle_switch {
-                tab.switch_lifecycle(&self.saved_signals, &name, on);
+            if let Some((name, on)) = out.signal_switch {
+                tab.switch_signal(&self.saved_signals, &name, on);
             }
             fibex_action = out.fibex;
             if out.args_changed {
@@ -7275,7 +7286,7 @@ query timeouts  labels: vision
                         conflicts: &tab.option_conflicts,
                         hidden: &tab.signal_hidden,
                         agent: &[],
-                        lifecycle_on: &|d: &nerka_core::SignalDef| d.is_on(),
+                        signal_on: &|d: &nerka_core::SignalDef| d.is_on(),
                     };
                     changed = signals::signals_panel(ui, &mut tab.signals_ui, input).args_changed;
                 });
@@ -9500,23 +9511,29 @@ v=60
             "errs: lines level >= ERROR; exists\noff warns: lines level == WARN; exists\n",
         );
         let (saved, errors) = Signals::parse_text(
-            "lifecycle run: lines raw ~ /./; start /ERROR/\noff lifecycle late: lines raw ~ /./; start /WARN/\n",
+            "lifecycle run: lines raw ~ /./; start /ERROR/\noff lifecycle late: lines raw ~ /./; start /WARN/\n\
+             err=/(?<err>ERROR)/\noff warn:enum=/(?<warn>WARN)/\n",
         );
         assert!(errors.is_empty(), "{errors:?}");
 
         let mut one = Tab::open(&ctx, log.clone(), &SearchPrefs::default());
         settle(&mut one, &ctx);
-        // In this tab: `warns` on, `errs` off; `late` on, `run` off.
+        // In this tab: `warns` on, `errs` off; `late` on, `run` off; the
+        // signal `warn` on, `err` off (signals per tab: owner, 2026-11-29).
         let on = one.checks_on(&checks);
         on.insert("warns".into());
         on.remove("errs");
-        one.switch_lifecycle(&saved, "late", true);
-        one.switch_lifecycle(&saved, "run", false);
+        one.switch_signal(&saved, "late", true);
+        one.switch_signal(&saved, "run", false);
+        one.switch_signal(&saved, "warn", true);
+        one.switch_signal(&saved, "err", false);
         one.refresh_signals(&ctx, &lib, &saved, 1);
         assert!(one.signals.get("late").is_some() && one.signals.get("run").is_none());
+        assert!(one.signals.get("warn").is_some() && one.signals.get("err").is_none());
         let p = one.to_preset("mine", &checks, &saved);
         assert_eq!(p.checks, Some(vec!["warns".to_owned()]));
         assert_eq!(p.lifecycles, Some(vec!["late".to_owned()]));
+        assert_eq!(p.signals, Some(vec!["warn".to_owned()]));
         let p = nerka_core::preset::parse_preset("t", &p.serialize()).unwrap();
 
         // Another tab starts from the saved flags, and takes the preset's.
@@ -9524,9 +9541,19 @@ v=60
         settle(&mut two, &ctx);
         two.refresh_signals(&ctx, &lib, &saved, 1);
         assert!(two.signals.get("run").is_some() && two.signals.get("late").is_none());
+        assert!(two.signals.get("err").is_some() && two.signals.get("warn").is_none());
         two.use_preset(&ctx, &lib, &p, &checks, &saved);
         two.refresh_signals(&ctx, &lib, &saved, 1);
         assert!(two.signals.get("late").is_some() && two.signals.get("run").is_none());
+        assert!(two.signals.get("warn").is_some() && two.signals.get("err").is_none());
+        // A preset without a `signals` line leaves them as they are.
+        let mut older = p.clone();
+        older.signals = None;
+        let mut three = Tab::open(&ctx, dir.join("one.log"), &SearchPrefs::default());
+        settle(&mut three, &ctx);
+        three.use_preset(&ctx, &lib, &older, &checks, &saved);
+        three.refresh_signals(&ctx, &lib, &saved, 1);
+        assert!(three.signals.get("err").is_some() && three.signals.get("warn").is_none(), "as saved");
         assert_eq!(two.checks_on.as_ref().map(|s| s.len()), Some(1));
         assert!(two.checks_on.as_ref().unwrap().contains("warns"));
         // A name no longer saved: left out, said.

@@ -33,6 +33,9 @@ pub(crate) fn summary(
         if let Some(want) = &p.lifecycles {
             pick_lifecycles(&mut signals, &p.name, want, &base);
         }
+        if let Some(want) = &p.signals {
+            pick_signals(&mut signals, &p.name, want);
+        }
         check_refs = p.checks.clone().map(|c| (p.name.clone(), c));
         let sel = p.selected(&base).map_err(anyhow::Error::msg)?;
         if !sel.missing.is_empty() {
@@ -222,6 +225,33 @@ pub(crate) fn summary(
 /// Whether `name` is one of `names` (case aside, as names are matched).
 fn named(name: &str, names: &[String]) -> bool {
     names.iter().any(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// The saved signals (not lifecycles) a preset names are the ones in, a
+/// saved one switched off too; the other saved ones are left out; a
+/// `--signal`, the file's own and an agent's stay (owner, 2026-11-29). A
+/// name no longer saved is said.
+fn pick_signals(signals: &mut Signals, preset: &str, want: &[String]) {
+    let given = GIVEN.get_or_init(Default::default);
+    let saved = if use_saved() { nerka_core::saved::signals().items } else { Signals::default() };
+    let plain = || saved.iter().filter(|d| d.as_lifecycle().is_none());
+    for n in want.iter().filter(|n| !plain().any(|d| d.name().eq_ignore_ascii_case(n)) && !named(n, given)) {
+        eprintln!("nerka: warning: preset '{preset}': no saved signal '{n}' (left out)");
+    }
+    let out: Vec<String> = plain()
+        .map(|d| d.name().to_owned())
+        .filter(|n| signals.get(n).is_some() && !named(n, want) && !named(n, given))
+        .collect();
+    for n in out {
+        signals.remove(&n);
+    }
+    let add: Vec<_> = plain()
+        .filter(|d| named(d.name(), want) && signals.get(d.name()).is_none())
+        .map(|d| (**d).clone().with_on(true))
+        .collect();
+    for d in add {
+        signals.set(d);
+    }
 }
 
 /// The lifecycles a preset names are the ones in (a saved one switched off

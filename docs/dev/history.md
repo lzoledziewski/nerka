@@ -4,6 +4,10 @@ The dated log of the project, newest first; append-only: add an entry at the top
 
 ## 2026-11-29
 
+Plain signals are switched per tab, as lifecycles and checks are, and a
+preset names the ones on (`signals NAME…`; owner); `summary --preset`
+runs them. A preset doesn't name a plot (not for now).
+
 A session is built on presets: per tab an anonymous preset and plot,
 checks, lifecycles and signals by name only (owner); a session no
 longer writes out a window's own `--check` / `--signal`.
