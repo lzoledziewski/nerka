@@ -1,0 +1,491 @@
+//! Sessions (in the code: workspaces, as [`crate::session`] is the query
+//! engine's): a window kept so that it comes back as it was (design
+//! `docs/dev/workspaces.md`). Closing a window keeps it as a
+//! *recent* session ([`keep_recent`], [`recent`]); `nerka-gui --restore`
+//! and **Open recent** bring one back.
+//!
+//! What a tab shows is in the file, saved things by name:
+//! a tab's selection and boxes are a preset written inline,
+//! its plot a plot layout inline, each with the name of the preset or kept
+//! plot it came from beside it; checks, lifecycles and signals the user
+//! saved are names inside the preset, and the ones of this session only
+//! (`--check`, `--signal`, `--lifecycle`) are written out.
+//!
+//! File format (`*.nerka-session`, UTF-8), one item per line:
+//!
+//! ```text
+//! nerka-session 1
+//! # A comment.
+//! name OTA crash
+//! front 2
+//! show signals checks
+//! check test: lines level == FATAL; exists
+//! signal lifecycle ecu1: lines ecu == ECU1; reset uptime
+//! tab
+//! file D:\logs\ecu1.dlt
+//! file D:\logs\ecu2.dlt
+//! merge
+//! line 1235
+//! from-preset triage
+//! preset: preset tab
+//! preset: filter auto level >= ERROR
+//! preset: checks crash
+//! preset: lifecycles ecu1
+//! from-plot speeds
+//! show-plot
+//! plot: plot speeds
+//! plot: lane speed events
+//! ```
+//!
+//! ```text
+//! file   := "nerka-session" VERSION window* tab*
+//! window := "name" TEXT                -- the window's name
+//!         | "front" N                  -- the tab in front, from 1
+//!         | "show" PANEL*              -- bookmarks, signals, checks, library
+//!         | "check" SPEC               -- a check of the session only
+//!         | "signal" SPEC              -- a signal or lifecycle of the session only
+//! tab    := "tab" item*
+//! item   := "file" PATH                -- in the view's order
+//!         | "merge"                    -- sorted by time
+//!         | "line" N                   -- the current line, from 1
+//!         | "from-preset" NAME         -- the preset it used (a label)
+//!         | "preset:" LINE             -- a line of its preset file
+//!         | "from-plot" NAME           -- the kept plot it showed (a label)
+//!         | "show-plot"                -- the plot was shown
+//!         | "plot:" LINE               -- a line of its plot file
+//! ```
+//!
+//! TEXT, PATH, SPEC, NAME and LINE are the rest of the line (a LINE after
+//! one space, kept as it is). Lines count from 1 here, as they are shown.
+
+use crate::LineNo;
+use crate::check::CheckDef;
+use crate::pack::PackError;
+use crate::plot::{PlotLayout, parse_plot};
+use crate::preset::{Preset, parse_preset};
+use crate::signal::SignalDef;
+use std::path::{Path, PathBuf};
+
+/// File extension of session files.
+pub const EXTENSION: &str = "nerka-session";
+/// The format written; a file of a newer one is refused.
+pub const VERSION: u32 = 1;
+/// How many recent sessions are kept.
+pub const RECENT_MAX: usize = 15;
+
+/// A tab of a session.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Tab {
+    /// Its files, in the view's order.
+    pub files: Vec<PathBuf>,
+    /// Sorted by time.
+    pub merge: bool,
+    /// The current line (0-based).
+    pub line: Option<LineNo>,
+    /// Its selection, boxes, checks and lifecycles, as a preset.
+    pub preset: Option<Preset>,
+    /// The preset it used, if any (a label: the tab shows it).
+    pub preset_name: Option<String>,
+    /// Its plot's lanes.
+    pub plot: Option<PlotLayout>,
+    /// The kept plot it showed, if any.
+    pub plot_name: Option<String>,
+    pub plot_shown: bool,
+}
+
+/// A window: its tabs and what is the session's only.
+#[derive(Debug, Clone, Default)]
+pub struct Workspace {
+    pub name: Option<String>,
+    pub tabs: Vec<Tab>,
+    /// The tab in front (0-based).
+    pub front: usize,
+    /// Side panels shown: `bookmarks`, `signals`, `checks`, `library`.
+    pub show: Vec<String>,
+    /// Checks, signals and lifecycles of the session only.
+    pub checks: Vec<CheckDef>,
+    pub signals: Vec<SignalDef>,
+}
+
+impl Workspace {
+    /// The file text.
+    pub fn serialize(&self) -> String {
+        let mut out = format!("nerka-session {VERSION}\n");
+        if let Some(n) = self.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+            out += &format!("name {n}\n");
+        }
+        if self.front > 0 {
+            out += &format!("front {}\n", self.front + 1);
+        }
+        if !self.show.is_empty() {
+            out += &format!("show {}\n", self.show.join(" "));
+        }
+        for c in self.checks.iter() {
+            out += &format!("check {}\n", c.spec());
+        }
+        for d in self.signals.iter() {
+            out += &format!("signal {}\n", d.spec());
+        }
+        for t in &self.tabs {
+            out += "tab\n";
+            for f in &t.files {
+                out += &format!("file {}\n", f.display());
+            }
+            if t.merge {
+                out += "merge\n";
+            }
+            if let Some(l) = t.line {
+                out += &format!("line {}\n", l + 1);
+            }
+            if let Some(n) = &t.preset_name {
+                out += &format!("from-preset {n}\n");
+            }
+            if let Some(p) = &t.preset {
+                embed(&mut out, "preset:", &p.serialize());
+            }
+            if let Some(n) = &t.plot_name {
+                out += &format!("from-plot {n}\n");
+            }
+            if t.plot_shown {
+                out += "show-plot\n";
+            }
+            if let Some(p) = &t.plot {
+                embed(&mut out, "plot:", &p.serialize());
+            }
+        }
+        out
+    }
+
+    /// The files of each tab, to tell two sessions of the same files apart.
+    pub fn files(&self) -> Vec<Vec<PathBuf>> {
+        self.tabs.iter().map(|t| t.files.clone()).collect()
+    }
+
+    /// Read `path`.
+    pub fn load(path: &Path) -> Result<Workspace, PackError> {
+        let file = path.display().to_string();
+        let text = std::fs::read_to_string(path).map_err(|e| PackError {
+            file: file.clone(),
+            pos: None,
+            msg: e.to_string(),
+        })?;
+        parse(&file, &text)
+    }
+
+    /// Write to `path` (directories are created).
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        crate::write_atomic(path, self.serialize())
+    }
+}
+
+fn embed(out: &mut String, tag: &str, text: &str) {
+    for l in text.lines() {
+        if l.is_empty() {
+            out.push_str(tag);
+        } else {
+            *out += &format!("{tag} {l}");
+        }
+        out.push('\n');
+    }
+}
+
+/// Read a session file's text (`file` names it in errors).
+pub fn parse(file: &str, text: &str) -> Result<Workspace, PackError> {
+    let err = |line: usize, msg: String| PackError { file: file.to_owned(), pos: Some((line, 1)), msg };
+    let mut lines = text.lines().enumerate().map(|(i, l)| (i + 1, l.strip_suffix('\r').unwrap_or(l)));
+    // The header first (comments and blank lines before it are fine).
+    let version = loop {
+        let Some((n, l)) = lines.next() else { return Err(err(1, "empty: not a session".into())) };
+        let l = l.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        let v = l.strip_prefix("nerka-session").map(str::trim).and_then(|v| v.parse::<u32>().ok());
+        break v.ok_or_else(|| err(n, "not a session: it starts with `nerka-session VERSION`".into()))?;
+    };
+    if version > VERSION {
+        return Err(err(1, format!("made by a newer nerka (format {version}; this one reads {VERSION})")));
+    }
+    let mut ws = Workspace::default();
+    // The tab being read, and its preset and plot lines (from their line).
+    type Embedded = Option<(usize, String)>;
+    let mut tab: Option<(Tab, Embedded, Embedded)> = None;
+    let finish = |ws: &mut Workspace, t: Option<(Tab, Embedded, Embedded)>| {
+        let Some((mut t, preset, plot)) = t else { return Ok(()) };
+        if let Some((n, text)) = preset {
+            t.preset = Some(parse_preset(file, &text).map_err(|e| err(n, format!("its preset: {}", e.msg)))?);
+        }
+        if let Some((n, text)) = plot {
+            t.plot = Some(parse_plot(file, &text).map_err(|e| err(n, format!("its plot: {}", e.msg)))?);
+        }
+        ws.tabs.push(t);
+        Ok::<(), PackError>(())
+    };
+    for (n, raw) in lines {
+        let l = raw.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        // An embedded line keeps its own spaces after `preset: `.
+        let embedded = |tag: &str| {
+            let rest = raw.trim_start().strip_prefix(tag)?;
+            Some(rest.strip_prefix(' ').unwrap_or(rest).to_owned())
+        };
+        let part = match embedded("preset:") {
+            Some(l) => Some((true, l)),
+            None => embedded("plot:").map(|l| (false, l)),
+        };
+        if let Some((is_preset, line)) = part {
+            let Some((_, preset, plot)) = tab.as_mut() else {
+                return Err(err(n, "a preset or plot line before `tab`".into()));
+            };
+            let slot = if is_preset { preset } else { plot };
+            let (_, text) = slot.get_or_insert_with(|| (n, String::new()));
+            text.push_str(&line);
+            text.push('\n');
+            continue;
+        }
+        let (key, value) = l.split_once(char::is_whitespace).map_or((l, ""), |(k, v)| (k, v.trim()));
+        let need = |what: &str| if value.is_empty() { Err(err(n, format!("`{key}` needs {what}"))) } else { Ok(value) };
+        let number = |what: &str| {
+            need(what)?.parse::<u64>().ok().filter(|v| *v > 0).ok_or_else(|| err(n, format!("`{key}`: {what}, from 1")))
+        };
+        match (key, tab.as_mut()) {
+            ("tab", _) => {
+                if !value.is_empty() {
+                    return Err(err(n, "`tab` takes nothing after it".into()));
+                }
+                finish(&mut ws, tab.take())?;
+                tab = Some((Tab::default(), None, None));
+            }
+            ("name", None) => ws.name = Some(need("a name")?.to_owned()),
+            ("front", None) => ws.front = number("a tab number")? as usize - 1,
+            ("show", None) => ws.show = value.split_whitespace().map(str::to_owned).collect(),
+            ("check", None) => {
+                let c = CheckDef::parse_spec(need("a check")?).map_err(|e| err(n, format!("check: {e}")))?;
+                ws.checks.push(c);
+            }
+            ("signal", None) => {
+                let d = SignalDef::parse_spec(need("a signal")?).map_err(|e| err(n, format!("signal: {e}")))?;
+                ws.signals.push(d);
+            }
+            ("file", Some((t, ..))) => t.files.push(PathBuf::from(need("a path")?)),
+            ("merge", Some((t, ..))) => t.merge = true,
+            ("line", Some((t, ..))) => t.line = Some(number("a line number")? - 1),
+            ("from-preset", Some((t, ..))) => t.preset_name = Some(need("a name")?.to_owned()),
+            ("from-plot", Some((t, ..))) => t.plot_name = Some(need("a name")?.to_owned()),
+            ("show-plot", Some((t, ..))) => t.plot_shown = true,
+            ("name" | "front" | "show" | "check" | "signal", Some(_)) => {
+                return Err(err(n, format!("`{key}` is the window's: before the first `tab`")));
+            }
+            ("file" | "merge" | "line" | "from-preset" | "from-plot" | "show-plot", None) => {
+                return Err(err(n, format!("`{key}` is a tab's: after `tab`")));
+            }
+            _ => return Err(err(n, format!("unknown item `{key}`"))),
+        }
+    }
+    finish(&mut ws, tab.take())?;
+    if ws.front >= ws.tabs.len() {
+        ws.front = 0;
+    }
+    Ok(ws)
+}
+
+/// The folder of recent sessions: `<state>/recent`
+/// ([`crate::state_dir`]).
+pub fn recent_dir() -> Option<PathBuf> {
+    crate::state_dir().map(|d| d.join("recent"))
+}
+
+/// A recent session, as **Open recent** lists it.
+#[derive(Debug, Clone)]
+pub struct Recent {
+    pub path: PathBuf,
+    /// When it was kept.
+    pub when: std::time::SystemTime,
+    pub workspace: Workspace,
+}
+
+/// The recent sessions in `dir`, newest first, and the files that didn't
+/// read (their errors).
+pub fn recent(dir: &Path) -> (Vec<Recent>, Vec<String>) {
+    let (mut out, mut errors) = (Vec::new(), Vec::new());
+    let Ok(entries) = std::fs::read_dir(dir) else { return (out, errors) };
+    for e in entries.flatten() {
+        let path = e.path();
+        if path.extension().and_then(|x| x.to_str()) != Some(EXTENSION) {
+            continue;
+        }
+        let when = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+        match Workspace::load(&path) {
+            Ok(workspace) => out.push(Recent { path, when, workspace }),
+            Err(e) => errors.push(e.to_string()),
+        }
+    }
+    // Newest first; the file name (a time) settles a tie.
+    out.sort_by(|a, b| b.when.cmp(&a.when).then_with(|| b.path.cmp(&a.path)));
+    (out, errors)
+}
+
+/// Keep `ws` as the newest recent session in `dir`: in place of
+/// `replace` (the session the window was restored from) and of an older
+/// one with the same tabs' files; the oldest beyond [`RECENT_MAX`] go.
+/// A session without tabs isn't kept. Returns the file written.
+pub fn keep_recent(dir: &Path, ws: &Workspace, replace: Option<&Path>) -> std::io::Result<Option<PathBuf>> {
+    if ws.tabs.is_empty() {
+        return Ok(None);
+    }
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+    let path = dir.join(format!("{stamp:015}-{}.{EXTENSION}", std::process::id()));
+    ws.save(&path)?;
+    let files = ws.files();
+    let (listed, _) = recent(dir);
+    let mut kept = 0;
+    for r in listed {
+        if r.path == path {
+            kept += 1;
+            continue;
+        }
+        let same = replace.is_some_and(|p| crate::saved::is_file(p, &r.path)) || r.workspace.files() == files;
+        if same || kept >= RECENT_MAX {
+            let _ = std::fs::remove_file(&r.path);
+        } else {
+            kept += 1;
+        }
+    }
+    Ok(Some(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Workspace {
+        let preset =
+            parse_preset("t", "preset tab\nfilter auto level >= ERROR\nchecks crash\nlifecycles ecu1\n").unwrap();
+        let plot = parse_plot("t", "plot speeds\nlane speed events\nlane temp y 0 120\nmarker temp 100 \"too hot\"\n")
+            .unwrap();
+        let checks = vec![CheckDef::parse_spec("test: lines level == FATAL; exists").unwrap()];
+        let signals = vec![
+            SignalDef::parse_spec("lifecycle ecu1: lines ecu == ECU1; reset uptime").unwrap(),
+            SignalDef::parse_spec(r"v=/v=(?<v>\d+)/").unwrap(),
+        ];
+        Workspace {
+            name: Some("OTA crash".into()),
+            tabs: vec![
+                Tab {
+                    files: vec![PathBuf::from("D:\\logs\\a b.dlt"), PathBuf::from("/x/c.dlt")],
+                    merge: true,
+                    line: Some(1234),
+                    preset: Some(preset),
+                    preset_name: Some("triage".into()),
+                    plot: Some(plot),
+                    plot_name: Some("speeds".into()),
+                    plot_shown: true,
+                },
+                Tab { files: vec![PathBuf::from("app.log")], ..Tab::default() },
+            ],
+            front: 1,
+            show: vec!["signals".into(), "checks".into()],
+            checks,
+            signals,
+        }
+    }
+
+    #[test]
+    fn a_session_reads_back_as_written() {
+        let ws = sample();
+        let text = ws.serialize();
+        assert!(text.starts_with("nerka-session 1\n"), "{text}");
+        assert!(text.contains("\nline 1235\n") && text.contains("\nfront 2\n"), "{text}");
+        assert!(text.contains("file D:\\logs\\a b.dlt\n"), "a path with a space, as it is: {text}");
+        assert!(text.contains("preset: filter auto level >= ERROR\n") && text.contains("plot: lane speed events\n"));
+        let back = parse("t", &text).unwrap();
+        assert_eq!((&back.tabs, back.front, &back.show, &back.name), (&ws.tabs, ws.front, &ws.show, &ws.name));
+        assert_eq!(back.checks.len() + back.signals.len(), 3);
+        assert_eq!(back.serialize(), text);
+        // A preset's local pack keeps its indented query lines.
+        let p = parse_preset(
+            "t",
+            "preset tab\nnode include lit local n1\n\npack _preset\nquery n1\n    /timeout/ AND level >= ERROR\n",
+        )
+        .unwrap();
+        let ws = Workspace {
+            tabs: vec![Tab { files: vec!["a.log".into()], preset: Some(p), ..Tab::default() }],
+            ..Workspace::default()
+        };
+        assert_eq!(parse("t", &ws.serialize()).unwrap().tabs, ws.tabs, "{}", ws.serialize());
+    }
+
+    #[test]
+    fn what_a_session_file_cannot_be_is_said_with_its_line() {
+        let bad = |text: &str| parse("s", text).unwrap_err();
+        let e = bad("");
+        assert!(e.msg.contains("not a session"), "{e}");
+        let e = bad("preset x\n");
+        assert!(e.msg.contains("nerka-session VERSION") && e.pos == Some((1, 1)), "{e}");
+        let e = bad("nerka-session 2\n");
+        assert!(e.msg.contains("newer nerka"), "{e}");
+        let e = bad("nerka-session 1\nfile a.log\n");
+        assert!(e.msg.contains("a tab's") && e.pos == Some((2, 1)), "{e}");
+        let e = bad("nerka-session 1\ntab\nfile a.log\nname x\n");
+        assert!(e.msg.contains("the window's") && e.pos == Some((4, 1)), "{e}");
+        let e = bad("nerka-session 1\ntab\nline 0\n");
+        assert!(e.msg.contains("from 1"), "{e}");
+        let e = bad("nerka-session 1\ntab\nfile a.log\npreset: preset x\npreset: bogus line\n");
+        assert!(e.msg.starts_with("its preset") && e.pos == Some((4, 1)), "{e}");
+        let e = bad("nerka-session 1\ncheck nonsense\n");
+        assert!(e.msg.starts_with("check:") && e.pos == Some((2, 1)), "{e}");
+        let e = bad("nerka-session 1\nwhatever\n");
+        assert!(e.msg.contains("unknown item"), "{e}");
+        let e = bad("nerka-session 1\npreset: preset x\n");
+        assert!(e.msg.contains("before `tab`"), "{e}");
+        // A front beyond the tabs is the first.
+        assert_eq!(parse("s", "nerka-session 1\nfront 5\ntab\nfile a\n").unwrap().front, 0);
+    }
+
+    #[test]
+    fn recent_sessions_keep_the_newest_once_per_files() {
+        let dir = std::env::temp_dir().join(format!("nerka-recent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let tab = |f: &str| Tab { files: vec![PathBuf::from(f)], ..Tab::default() };
+        let ws = |f: &str| Workspace { tabs: vec![tab(f)], ..Workspace::default() };
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(keep_recent(&dir, &Workspace::default(), None).unwrap(), None, "no tabs: not kept");
+        let a = keep_recent(&dir, &ws("a.log"), None).unwrap().unwrap();
+        pause();
+        keep_recent(&dir, &ws("b.log"), None).unwrap();
+        pause();
+        // The same files again: the older one goes.
+        let mut again = ws("a.log");
+        again.tabs[0].line = Some(7);
+        keep_recent(&dir, &again, None).unwrap();
+        assert!(!a.exists());
+        let (list, errors) = recent(&dir);
+        assert!(errors.is_empty(), "{errors:?}");
+        let names: Vec<_> = list.iter().map(|r| r.workspace.tabs[0].files[0].display().to_string()).collect();
+        assert_eq!(names, ["a.log", "b.log"], "newest first");
+        assert_eq!(list[0].workspace.tabs[0].line, Some(7));
+        // Restored from b and changed: in its place.
+        pause();
+        let b = list[1].path.clone();
+        keep_recent(&dir, &ws("c.log"), Some(&b)).unwrap();
+        assert!(!b.exists());
+        assert_eq!(recent(&dir).0.len(), 2);
+        // No more than RECENT_MAX.
+        for i in 0..RECENT_MAX + 3 {
+            keep_recent(&dir, &ws(&format!("{i}.log")), None).unwrap();
+        }
+        let (list, _) = recent(&dir);
+        assert_eq!(list.len(), RECENT_MAX);
+        assert_eq!(list[0].workspace.tabs[0].files[0], PathBuf::from(format!("{}.log", RECENT_MAX + 2)));
+        // A file that doesn't read is said, the others listed.
+        std::fs::write(dir.join(format!("0-0.{EXTENSION}")), "junk\n").unwrap();
+        let (list, errors) = recent(&dir);
+        assert_eq!((list.len(), errors.len()), (RECENT_MAX, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -1,10 +1,11 @@
-# Saved sessions (workspaces) — design, not built
+# Saved sessions (workspaces) — step 1 built
 
 A window that comes back as it was: closed and reopened, or kept under a
 name for a ticket and handed over with its logs. Brainstormed with the
 owner on 2026-11-29; the shape below is settled, the open
 points at the end are not. In the code it is a **workspace**
-(`core::session` is the query engine's); the name in the UI is open.
+(`core::session` is the query engine's). Step 1, recent sessions, is
+built (2026-11-29, below); named ones and the CLI are not.
 
 ## What it is for
 
@@ -64,10 +65,32 @@ points at the end are not. In the code it is a **workspace**
   `--preset`), `nerka open --json --session`, an MCP tool listing and
   opening them, an agent's findings in the note; freeze or export.
 
+## Built: step 1, recent sessions (2026-11-29)
+
+- `core/src/workspace.rs`: the format (`nerka-session 1`, the grammar in
+  its doc; a tab's preset and plot as `preset:` / `plot:` lines of their
+  own formats), `recent_dir()` (`nerka_core::state_dir()`:
+  `%LOCALAPPDATA%\nerka`, `$XDG_STATE_HOME/nerka`), `recent()`,
+  `keep_recent()` (the newest first; one per set of tabs' files; the one
+  the window was restored from replaced; at most 15).
+- `ui/src/recent.rs`: `App::workspace` / `App::restore`; kept in
+  `logic()` when the root viewport is asked to close (not for
+  `--screenshot`, not without tabs; a killed process keeps nothing);
+  **🕘 Recent** next to 📂 Open… and in a window without tabs (one picked
+  opens here without tabs, else in a new window with `--session FILE`);
+  `nerka-gui --restore`, `--session FILE`. A restored tab's line is its
+  current line again (`Tab::reopen_select`), so keeping it again keeps
+  the same line.
+- **Open, to confirm:** the UI says *session* (the
+  owner's word) and **🕘 Recent**; every tab reopens at once; the window's
+  name is kept (`name`), used when the window has none; columns and the
+  filter mode beyond the preset's box tags are not kept; no bundle kind
+  yet (recent ones are this machine's; it comes with named ones).
+
 ## Open
 
-- **The name in the UI:** session, workspace, case.
-- **Big or packed files:** reopen every tab, or the front one and the
-  others when clicked; ask first above some count?
+- **The name in the UI:** session for now (step 1); workspace, case.
+- **Big or packed files:** every tab reopens at once (step 1); the front
+  one first and the others when clicked, or ask above some count?
 - **A named one's changes:** kept on close as a recent one is, or only on
   Save (safer for a handed-over ticket).

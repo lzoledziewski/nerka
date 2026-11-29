@@ -261,7 +261,7 @@ fn kind_of(spec: &str) -> &'static str {
 
 /// Whether a remembered path is `path`: the same text, or the same file (a
 /// window keeps the path it was given; a command may be given another).
-fn is_file(remembered: &Path, path: &Path) -> bool {
+pub(crate) fn is_file(remembered: &Path, path: &Path) -> bool {
     remembered == path
         || matches!((std::fs::canonicalize(remembered), std::fs::canonicalize(path)), (Ok(a), Ok(b)) if a == b)
 }

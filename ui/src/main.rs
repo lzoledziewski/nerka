@@ -49,6 +49,7 @@ mod presets;
 mod profiles;
 mod protocols;
 mod recall;
+mod recent;
 mod records;
 mod shot;
 mod signals;
@@ -107,6 +108,9 @@ Options:
       --fibex FILE         FIBEX file for DLT non-verbose messages
       --new-window         A new window, even if one is open
       --name NAME          The window's name
+      --restore            Open the newest recent session (a window is kept
+                           as one when it closes: 🕘 Recent)
+      --session FILE       Open a session file (*.nerka-session)
       --screenshot PATH    Once loaded and drawn, save the window as a PNG
                            and close (checks and CI); the plot's own window
                            goes to PATH-plot.png, the Patterns window to
@@ -150,6 +154,8 @@ fn main() -> eframe::Result {
     // `--screenshot PATH`: the window as a PNG once loaded, then close.
     let mut screenshot: Option<PathBuf> = None;
     let (mut window_name, mut preset_file) = (None, None);
+    // `--restore` (the newest recent session) or `--session FILE`.
+    let (mut restore_last, mut session_file) = (false, None);
     // Options given (anything but files): with none, a running window opens
     // the files (review 2026-11-09, R7: an option left out of a list of
     // them handed the files over and dropped the option).
@@ -281,6 +287,14 @@ fn main() -> eframe::Result {
             }
             // A tab moved from another window: its filter, search and
             // selection, as a preset file (deleted once read).
+            Some("--restore") => {
+                restore_last = true;
+                continue;
+            }
+            Some("--session") => {
+                session_file = Some(PathBuf::from(value()));
+                continue;
+            }
             Some("--preset-file") => {
                 preset_file = Some(PathBuf::from(value()));
                 continue;
@@ -368,7 +382,10 @@ fn main() -> eframe::Result {
                 app.status = m;
             }
             app.option_errors = spec_errors;
+            // A window for a picture isn't the user's: not kept on close.
+            app.no_recent = screenshot.is_some();
             app.shoot = screenshot.map(Shoot::new);
+            app.load_recent();
             let mut picks = Picks::default();
             picks.params = params;
             for (role, id) in &startup {
@@ -417,6 +434,12 @@ fn main() -> eframe::Result {
                 }
             }
             app.active = 0;
+            // A session's tabs after the files named.
+            if let Some(f) = session_file {
+                app.restore_file(&cc.egui_ctx, f);
+            } else if restore_last {
+                app.restore_last(&cc.egui_ctx);
+            }
             Ok(Box::new(app))
         }),
     )
@@ -782,6 +805,9 @@ struct Tab {
     views: signals::Views,
     /// Read again: the line to show once it is loaded.
     reopen_at: Option<LineNo>,
+    /// That line becomes the current line too (a restored session: saved
+    /// again, it is the same line).
+    reopen_select: bool,
     /// Protocols turned off per capture (its Files window); kept when the
     /// files are read again.
     disabled_for: Vec<(PathBuf, Vec<String>)>,
@@ -1456,6 +1482,7 @@ impl Tab {
             choices_gen: 0,
             views: signals::Views::default(),
             reopen_at: None,
+            reopen_select: false,
             disabled_for: Vec::new(),
             profile_for,
             offset_for,
@@ -2181,6 +2208,9 @@ impl Tab {
                             self.signals_key = None;
                             if let Some(line) = self.reopen_at.take() {
                                 self.goto_line(line);
+                                if std::mem::take(&mut self.reopen_select) {
+                                    self.main_view.selected = Some(self.row_of_line(line));
+                                }
                             }
                             // Library picks put in the Search box before the
                             // file was read couldn't know its fields (`apid`):
@@ -3734,6 +3764,16 @@ struct App {
     /// The plot's window just opened: the pass it opened in, whether it is
     /// to be maximized, whether it was asked to be (`show_plot_window`).
     plot_win_settle: Option<(u64, bool, bool)>,
+    /// Recent sessions, newest first (`recent.rs`): read at start and when
+    /// 🕘 Recent opens.
+    recent: Vec<nerka_core::workspace::Recent>,
+    /// The recent session this window was restored from: replaced by it
+    /// when it closes.
+    restored_from: Option<PathBuf>,
+    /// Not kept as a recent session (`--screenshot`).
+    no_recent: bool,
+    /// Kept already as this window closes.
+    kept_on_close: bool,
 }
 
 /// The plot window's title: the window's name first, as in the main
@@ -5914,6 +5954,7 @@ impl Shoot {
 impl eframe::App for App {
     /// Each pass, and alone while the main window doesn't draw.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.keep_on_close(ctx);
         if self.plot_close_waits(ctx) {
             ctx.send_viewport_cmd_to(
                 egui::ViewportId::from_hash_of("nerka-plot"),
@@ -6116,6 +6157,25 @@ impl App {
                 if ui.button("📂 Open…").on_hover_text("Ctrl+O").clicked() {
                     self.pick_files(&ctx);
                 }
+                // Windows as they were when closed (`recent.rs`).
+                let r = ui.menu_button("🕘 Recent", |ui| {
+                    let picked = self.recent_list(ui);
+                    if picked.is_some() {
+                        ui.close();
+                    }
+                    picked
+                });
+                if r.response.clicked() {
+                    self.load_recent();
+                }
+                if let Some(Some(path)) = r.inner {
+                    self.open_recent(&ctx, path);
+                }
+                r.response.on_hover_text(
+                    "Recent sessions: each window is kept as it was when it closed (its tabs, their \
+                     filters, checks, lifecycles, plot and line). One opens here when no tab is open, \
+                     else in a new window.",
+                );
                 ui.separator();
                 let (marks, waiting) =
                     self.tabs.get(self.active).map_or((0, 0), |t| (t.bookmarks.len(), t.bookmarks.annotations()));
@@ -6297,9 +6357,21 @@ impl App {
         let show_bookmarks = self.show_bookmarks;
         let mut focus_search = std::mem::take(&mut self.focus_search);
         let Some(tab) = self.tabs.get_mut(self.active) else {
+            let mut picked = None;
             egui::CentralPanel::default().show(ui, |ui| {
-                ui.centered_and_justified(|ui| ui.label("Open log files (Ctrl+O) or drop them here"));
+                ui.vertical_centered(|ui| {
+                    ui.add_space(ui.available_height() * 0.3);
+                    ui.label("Open log files (Ctrl+O) or drop them here");
+                    if !self.recent.is_empty() {
+                        ui.add_space(16.0);
+                        ui.strong("🕘 Recent");
+                        picked = self.recent_list(ui);
+                    }
+                });
             });
+            if let Some(path) = picked {
+                self.open_recent(&ctx, path);
+            }
             return;
         };
         let Some(file) = tab.file.clone() else {

@@ -4,6 +4,12 @@ The dated log of the project, newest first; append-only: add an entry at the top
 
 ## 2026-11-29
 
+Recent sessions built (`workspaces.md`, step 1): a window is kept on
+close (`<state>/nerka/recent`, the last 15), **🕘 Recent** and
+`nerka-gui --restore` / `--session FILE` bring it back; open
+choices listed there. The CLI shows local time when nothing is saved,
+as nerka-gui does.
+
 Saved sessions designed, not built (`workspaces.md`):
 recent ones kept on close and named ones for a ticket, one format and
 one per window; tabs as embedded presets, the rest referenced; a file

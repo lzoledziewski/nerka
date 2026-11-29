@@ -223,6 +223,28 @@ selection: to a **New window**, or to one of the other open windows, listed
 by name and active tab. Name windows (⚙ Settings → Name) to tell them
 apart.
 
+## Recent sessions
+
+A window you close is kept as a **recent session**: its tabs with their
+files (and whether they're sorted by time), the selection, the Filter and
+Search boxes, which checks and lifecycles are on, the plot, the current
+line, the panels shown, and the signals, lifecycles and checks given for
+that session only (`--signal`, `--lifecycle`, `--check`). Checks,
+lifecycles and signals you saved are kept by name, so a session uses them
+as they are now; a preset or kept plot a tab used is kept as the tab showed
+it, with its name. Bookmarks are next to the files already.
+
+**🕘 Recent** in the top bar (and the window itself while no tab is open)
+lists the last 15, newest first; hover one for its files. Picking one opens
+it here when no tab is open, else in a new window. Closing that window
+again replaces its entry; the same files closed again replace the older
+entry. A file that is gone is named in the **Cannot open** window and the
+rest of the session opens. `nerka-gui --restore` opens the newest one.
+
+They are kept for this computer only: `%LOCALAPPDATA%\nerka\recent` on
+Windows, `$XDG_STATE_HOME/nerka/recent` (`~/.local/state/nerka/recent`)
+elsewhere, a `*.nerka-session` text file each; `--session FILE` opens one.
+
 ## Keys
 
 | Keys | |
@@ -262,6 +284,7 @@ nerka-gui [OPTIONS] [FILE]...
 | `--marker NAME=VALUE[:LABEL]`, `--cursor TIME` | a line in a plotted lane, a time cursor |
 | `--fibex FILE` | a FIBEX file for DLT non-verbose messages |
 | `--new-window`, `--name NAME` | a window of its own, its name |
+| `--restore`, `--session FILE` | open the newest [recent session](#recent-sessions), or a session file |
 | `--screenshot PATH` | once the files are loaded, the signals collected and the plot drawn, save the window as a PNG and close it (for checks without a person at the screen); a plot in its own window is saved too, as `PATH-plot.png` (`shot.png` → `shot-plot.png`), and the Patterns window as `PATH-patterns.png` |
 | `-h, --help`, `-V, --version` | |
 

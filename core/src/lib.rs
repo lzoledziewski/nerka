@@ -58,6 +58,7 @@ pub mod saved;
 pub mod session;
 pub mod signal;
 pub mod time;
+pub mod workspace;
 
 pub use atomic::{private_dir, write_atomic, write_private};
 pub use bookmarks::Bookmarks;
@@ -153,6 +154,21 @@ pub fn cache_dir() -> Option<std::path::PathBuf> {
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
             .map(|b| b.join("nerka"))
     }
+}
+
+/// Per-user state directory for nerka (`%LOCALAPPDATA%\nerka`, or
+/// `$XDG_STATE_HOME/nerka`, `~/.local/state/nerka`), if one can be
+/// determined: what nerka keeps for this machine only (recent sessions).
+pub fn state_dir() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let base = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_STATE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("state")))
+    };
+    base.map(|b| b.join("nerka"))
 }
 
 /// Shared progress / cancellation handle for long operations
