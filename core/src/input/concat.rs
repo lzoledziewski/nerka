@@ -495,6 +495,12 @@ impl LogSource for View<'_> {
         self.part().lines_at(offsets)
     }
 
+    // A bookmark made while the file was read as lines finds its record
+    // (review 2026-11-29, R2: lost, it landed in the next file).
+    fn line_holding(&self, anchor: &super::Anchor) -> Option<LineNo> {
+        self.part().line_holding(anchor)
+    }
+
     fn line_bytes(&self, line: LineNo) -> Option<Cow<'_, [u8]>> {
         self.whole.part_bytes(self.k, line)
     }

@@ -199,9 +199,15 @@ impl Bookmarks {
                 None => lost.push((row, m)),
             }
         }
+        // Inside the source: a row past its end is another file's in a view
+        // of several (review 2026-11-29, R2).
         for (row, mut m) in lost {
             m.unsure = true;
-            let free = (row..).find(|l| !self.marks.contains_key(l)).expect("unbounded");
+            let start = row.min(n - 1);
+            let free = (start..n)
+                .chain((0..start).rev())
+                .find(|l| !self.marks.contains_key(l))
+                .unwrap_or_else(|| (n..).find(|l| !self.marks.contains_key(l)).expect("unbounded"));
             self.marks.insert(free, m);
         }
     }

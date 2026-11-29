@@ -355,4 +355,104 @@ mod tests {
             ["just now", "2 min ago", "2 h ago", "yesterday", "4 days ago"]
         );
     }
+
+    /// A tab's line is its file's line (review 2026-11-29): a tab of two
+    /// files whose first is gone comes back on the same line of the other.
+    #[test]
+    #[ignore = "open: review 2026-11-29 R4"]
+    fn a_restored_tab_keeps_its_files_line_when_a_file_is_gone() {
+        let dir = std::env::temp_dir().join(format!("nerka-gui-session-line-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.log"), dir.join("b.log"));
+        let log = |h: u32, tag: &str| {
+            (0..50)
+                .map(|i| {
+                    format!(
+                        "2026-11-07 {h:02}:00:{i:02}.000 [INFO] {tag} {i}
+"
+                    )
+                })
+                .collect::<String>()
+        };
+        std::fs::write(&a, log(10, "a")).unwrap();
+        std::fs::write(&b, log(11, "b")).unwrap();
+        let ctx = egui::Context::default();
+        let mut one = App::default();
+        one.open_files(&ctx, vec![a.clone(), b.clone()]);
+        settle(&mut one, &ctx);
+        assert_eq!(one.tabs[0].paths, vec![a.clone(), b.clone()]);
+        // b's line 10: row 59 of the view.
+        one.tabs[0].main_view.selected = Some(59);
+        let text = one.workspace().serialize();
+        println!("{text}");
+        std::fs::remove_file(&a).unwrap();
+        let mut two = App::default();
+        two.restore(&ctx, nerka_core::workspace::parse("s", &text).unwrap(), None);
+        settle(&mut two, &ctx);
+        settle(&mut two, &ctx);
+        let t = &two.tabs[0];
+        let shown = t.file.as_ref().unwrap().line_text(t.current_line()).unwrap().into_owned();
+        println!("restored on: {shown}");
+        assert_eq!(shown, "2026-11-07 11:00:09.000 [INFO] b 9");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A preset's checks in the window as in `summary --preset`: a
+    /// `--check` stays on (features.md, "A preset's checks and lifecycles").
+    #[test]
+    #[ignore = "open: review 2026-11-29 R9"]
+    fn a_preset_leaves_a_check_of_the_command_line_on() {
+        let dir = std::env::temp_dir().join(format!("nerka-gui-preset-cli-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.log");
+        std::fs::write(
+            &a,
+            "2026-11-07 10:00:00.000 [ERROR] step 1
+",
+        )
+        .unwrap();
+        let ctx = egui::Context::default();
+        let spec = |s: &str| nerka_core::check::CheckDef::parse_spec(s).unwrap();
+        let mut app = App::default();
+        app.saved_checks.set(spec("errs: lines level >= ERROR; exists"));
+        app.add_session_check(spec("mine: lines raw ~ /step 1/; exists"));
+        app.open_files(&ctx, vec![a.clone()]);
+        settle(&mut app, &ctx);
+        let p = nerka_core::preset::parse_preset(
+            "t",
+            "preset triage
+filter query level >= WARN
+checks errs
+lifecycles
+",
+        )
+        .unwrap();
+        let (lib, checks, sigs) = (app.library.clone(), app.saved_checks.clone(), app.saved_signals.clone());
+        app.tabs[0].use_preset(&ctx, &lib, &p, &checks, &sigs);
+        let on = app.tabs[0].checks_on.clone().unwrap();
+        println!("on in the tab: {on:?}");
+        assert!(on.contains("mine"), "a --check stays, as in summary --preset");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review 2026-11-29 (correctness): one file sorted by time comes back
+    /// sorted, on the same line.
+    #[test]
+    #[ignore = "open: review 2026-11-29 R4"]
+    fn a_restored_tab_of_one_file_sorted_by_time_is_sorted_again() {
+        let dir = std::env::temp_dir().join(format!("nerka-gui-session-sorted-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = egui::Context::default();
+        let back = dir.join("back.log");
+        let log: String =
+            (0..100).rev().map(|i| format!("2026-01-01 00:{:02}:{:02}.000 INFO step {i}\n", i / 60, i % 60)).collect();
+        std::fs::write(&back, &log).unwrap();
+        let text = format!("nerka-session 1\ntab\nfile {}\nmerge\nline 30\n", back.display());
+        let mut app = App::default();
+        app.restore(&ctx, nerka_core::workspace::parse("s", &text).unwrap(), None);
+        settle(&mut app, &ctx);
+        let t = &app.tabs[0];
+        assert!(t.merge && t.file.as_ref().unwrap().reordered().is_some(), "sorted again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -395,8 +395,8 @@ fn main() -> eframe::Result {
                 picks.light_source(id);
             }
             let moved = preset_file.and_then(|f| {
-                let text = std::fs::read_to_string(&f).ok();
-                let _ = std::fs::remove_file(&f);
+                // Removed only if it is a moved tab's own file (11-28 R4).
+                let text = nerka_core::link::take_moved_tab(&f).ok();
                 nerka_core::preset::parse_preset("moved tab", &text?).ok()
             });
             // The files named open as one view (separate tabs if their
@@ -5267,8 +5267,8 @@ impl App {
     /// search and selection from the preset file (removed once read). If
     /// the files are open here already, that tab takes them.
     fn take_tab(&mut self, ctx: &egui::Context, files: Vec<PathBuf>, preset: &Path) {
-        let text = std::fs::read_to_string(preset);
-        let _ = std::fs::remove_file(preset);
+        // Only a moved tab's own file is removed (11-28 R4).
+        let text = nerka_core::link::take_moved_tab(preset);
         self.open_files(ctx, files);
         let Some(t) = self.tabs.get_mut(self.active) else { return };
         match text
@@ -5289,17 +5289,22 @@ impl App {
     fn move_tab(&mut self, i: usize, to: Option<&instance::Window>) {
         let Some(t) = self.tabs.get(i) else { return };
         let paths = t.paths.clone();
-        let file = std::env::temp_dir().join(format!("nerka-move-{}-{}.nerka-preset", std::process::id(), self.moves));
+        // In the user's own folder, a new file: never a shared temp folder
+        // or a link someone planted there (review 2026-11-29, R3).
+        let written = nerka_core::link::write_moved_tab(
+            self.moves,
+            &t.to_preset("moved tab", &self.saved_checks, &self.saved_signals).serialize(),
+        );
         self.moves += 1;
-        if let Err(e) = nerka_core::write_atomic(
-            &file,
-            t.to_preset("moved tab", &self.saved_checks, &self.saved_signals).serialize(),
-        ) {
-            if let Some(t) = self.tabs.get_mut(i) {
-                t.status = format!("Could not move the tab: {e}");
+        let file = match written {
+            Ok(f) => f,
+            Err(e) => {
+                if let Some(t) = self.tabs.get_mut(i) {
+                    t.status = format!("Could not move the tab: {e}");
+                }
+                return;
             }
-            return;
-        }
+        };
         let res = match to {
             Some(w) => instance::move_to(w, &paths, &file),
             None => std::env::current_exe()
@@ -8690,6 +8695,13 @@ v=60
         assert_eq!(b.get("author").and_then(Value::as_str), Some("ai"));
         assert!(app.tabs[0].bookmarks.is_annotation(3));
         assert!(call(&mut app, "bookmark", r#"{"line":9,"note":"x"}"#).unwrap_err().contains("lines 1 to 5"));
+        // The user's own bookmark stays as it is (review 2026-11-29, R1).
+        app.tabs[0].bookmarks.toggle(1);
+        app.tabs[0].bookmarks.set_note(1, "mine");
+        let e = call(&mut app, "bookmark", r#"{"line":2,"note":"the agent's"}"#).unwrap_err();
+        assert!(e.contains("the user's bookmark"), "{e}");
+        assert_eq!(app.tabs[0].bookmarks.note(1), Some("mine"));
+        app.tabs[0].bookmarks.toggle(1);
         assert_eq!(app.agent.log.len(), 2);
         app.agent_undo(&ctx, 1);
         assert!(!app.tabs[0].bookmarks.contains(3), "the bookmark undone");

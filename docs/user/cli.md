@@ -144,7 +144,7 @@ nerka filter --before 30s --after 2s 'payload ~ /watchdog reset/' trace.dlt
 |---|---|
 | `--add LINE` | bookmark the line (from 1), or change the bookmark there; prints it |
 | `--note TEXT`, `--name NAME` | with `--add`: its note, its name (default: the first free of `B1`, `B2`…) |
-| `--by WHO` | with `--add`: who made it; a new one is `ai`'s by default, `--by ''` makes it yours |
+| `--by WHO` | with `--add`: who made it; a new one is `ai`'s by default, `--by ''` makes it yours; a line you bookmarked can only be changed with `--by ''` |
 | `--remove LINE` | remove the bookmark on the line |
 | `--json` | JSON Lines |
 

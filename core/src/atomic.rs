@@ -21,6 +21,22 @@ pub fn write_private(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> std:
     write_with(path.as_ref(), contents.as_ref(), true)
 }
 
+/// Create `path` as a new file only its user may read (0600 on Unix), with
+/// `contents`. Fails if anything is there already, a link included, so it
+/// never writes through a link someone planted (review 2026-11-29, R3).
+pub fn write_new_private(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    let mut f = o.open(path)?;
+    f.write_all(contents.as_ref())?;
+    f.sync_all()
+}
+
 /// Make `dir` (created if missing) a folder only its user may list or
 /// enter: mode 0700 on Unix; nothing to do on Windows (as above).
 pub fn private_dir(dir: &Path) -> std::io::Result<()> {
@@ -92,6 +108,28 @@ mod tests {
         write_private(&file, "1234 other\n").unwrap();
         assert_eq!(mode(&file), 0o600);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Review 2026-11-29 (security): a link planted where a moved tab's
+    /// file goes (a shared /tmp) isn't followed.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_planted_where_a_move_file_goes_is_not_followed() {
+        let d = dir("planted");
+        let victim = d.join("victim");
+        std::fs::write(&victim, "mine\n").unwrap();
+        let planted = d.join("nerka-move-1-0.nerka-preset");
+        std::os::unix::fs::symlink(&victim, &planted).unwrap();
+        // A moved tab's file is written new (`link::write_moved_tab`):
+        // refused where anything is, a link included.
+        assert!(write_new_private(&planted, "preset moved tab\n").is_err());
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "mine\n");
+        // A new one is the user's only.
+        use std::os::unix::fs::PermissionsExt;
+        let new = d.join("nerka-move-1-1.nerka-preset");
+        write_new_private(&new, "preset moved tab\n").unwrap();
+        assert_eq!(std::fs::metadata(&new).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     fn dir(name: &str) -> PathBuf {

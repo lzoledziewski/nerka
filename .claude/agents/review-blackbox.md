@@ -28,9 +28,11 @@ synthetic inputs, no timing) and then nothing else of the repository.
   the trace is what you're there to find out. A pack the prompt gives you
   (`--pack PATH`) you may use as a black box too, through nerka.
 
-- The user's config folder, if your prompt names one: set it for every
-  command as the prompt says (`APPDATA=…` on Windows, `XDG_CONFIG_HOME=…`
-  on Linux), so nerka sees what that user saved. You may not read its
+- The config folders your prompt names: set one for every command, the
+  very first included, as the prompt says (`APPDATA=…` and
+  `LOCALAPPDATA=…` as Windows paths on Windows, `XDG_CONFIG_HOME=…` on
+  Linux). Never run nerka without one: it would read the real user's
+  saved settings. With the seeded one, nerka sees what that user saved. You may not read its
   files; nerka tells you what is in it, or the gap is a finding.
 
 ## What you may not use

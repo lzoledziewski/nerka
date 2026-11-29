@@ -22,6 +22,37 @@ pub fn instances_dir() -> Option<PathBuf> {
     crate::config_dir().map(|d| d.join("instances"))
 }
 
+/// Name prefix of a moved tab's file ([`write_moved_tab`]).
+const MOVED: &str = "nerka-move-";
+
+/// Write a tab moved to another window (its preset text) for that window
+/// to read: a new file in the user's own `instances/moves` folder, never a
+/// shared temp folder, never through a link (review 2026-11-29, R3).
+pub fn write_moved_tab(n: u32, text: &str) -> std::io::Result<PathBuf> {
+    let dir = instances_dir()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no config folder"))?
+        .join("moves");
+    crate::private_dir(&dir)?;
+    let path = dir.join(format!("{MOVED}{}-{n}.nerka-preset", std::process::id()));
+    // One left by an earlier process of the same id.
+    let _ = std::fs::remove_file(&path);
+    crate::write_new_private(&path, text)?;
+    Ok(path)
+}
+
+/// A moved tab's preset text, read from `path`, which is then removed only
+/// if it is one of [`write_moved_tab`]'s (a hand-off naming another file
+/// leaves it: 11-28 R4).
+pub fn take_moved_tab(path: &Path) -> std::io::Result<String> {
+    let text = std::fs::read_to_string(path)?;
+    let ours = instances_dir().map(|d| d.join("moves")).is_some_and(|d| path.parent() == Some(d.as_path()))
+        && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(MOVED));
+    if ours {
+        let _ = std::fs::remove_file(path);
+    }
+    Ok(text)
+}
+
 /// An agent's connection to a window (`nerka mcp`): the window in
 /// `NERKA_WINDOW` (a process id), else the one focused last.
 pub struct AgentLink {
@@ -95,5 +126,22 @@ impl AgentLink {
             (Some(r), None) => Ok(r.clone()),
             (None, None) => Err("the window's answer has no result".into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A hand-off naming any other file reads it but leaves it (11-28 R4).
+    #[test]
+    fn only_a_moved_tabs_own_file_is_removed() {
+        let d = std::env::temp_dir().join(format!("nerka-moved-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let other = d.join("nerka-move-1-0.nerka-preset");
+        std::fs::write(&other, "preset x\n").unwrap();
+        assert_eq!(take_moved_tab(&other).unwrap(), "preset x\n");
+        assert!(other.exists(), "not in instances/moves: left");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

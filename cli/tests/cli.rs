@@ -1263,3 +1263,28 @@ fn anonymize_keeps_the_patterns() {
     let o = nerka(&["anonymize", "-o", s(&f), s(&f)]);
     assert!(!o.status.success() && err(&o).contains("can't be one of the files read"));
 }
+
+// Review 2026-11-29 (correctness): an agent's `marks --add` on a line the
+// user bookmarked keeps the user's note.
+#[test]
+fn marks_add_keeps_the_users_note() {
+    let d = dir("marks-keep");
+    let f = dlt_file(&d);
+    assert!(nerka(&["marks", "--add", "2", "--note", "mine", "--by", "", s(&f)]).status.success());
+    nerka(&["marks", "--add", "2", "--note", "the agent's", s(&f)]);
+    let listed = out(&nerka(&["marks", "--json", s(&f)]));
+    assert!(listed.contains("\"note\":\"mine\""), "the user's note is kept: {listed}");
+}
+
+// Review 2026-11-29 (correctness): `bookmark` in a check finds the
+// bookmarks, as in a filter.
+#[test]
+#[ignore = "open: review 2026-11-29 R5"]
+fn a_check_on_bookmarks_finds_them() {
+    let d = dir("check-bookmark");
+    let f = dlt_file(&d);
+    assert!(nerka(&["marks", "--add", "2", "--note", "x", s(&f)]).status.success());
+    assert_eq!(out(&nerka(&["filter", "-c", "bookmark", s(&f)])).trim(), "1");
+    let o = nerka(&["--check", "b: lines bookmark; exists", "check", s(&f)]);
+    assert!(out(&o).contains("1x"), "{}", out(&o));
+}

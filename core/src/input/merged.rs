@@ -211,6 +211,11 @@ impl LogSource for Merged {
         self.line_of.get(line as usize).map_or(line, |&l| self.inner.line_in_file(l))
     }
 
+    // Records sorted by time are still records (review 2026-11-29, R7).
+    fn file_line(&self, line: LineNo) -> Option<LineNo> {
+        self.inner.file_line(self.line(line)?)
+    }
+
     fn data_id(&self) -> usize {
         self.data_id
     }

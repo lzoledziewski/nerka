@@ -67,7 +67,11 @@ are the lead and the only one who writes in the worktree.
    what the trace holds. For its task 6, seed a config folder in your
    scratchpad (`<dir>/nerka/checks` and `signals`: two checks for the demo
    drive, one off, a lifecycle for ECU1's boots) and name the folder and
-   the variable to set; don't say what is in it.
+   the variable to set; don't say what is in it. For tasks 1–5 give it an
+   empty config folder, and tell it to set `APPDATA` / `LOCALAPPDATA`
+   (Windows paths) or `XDG_CONFIG_HOME` before its first command:
+   `help agent` lists the saved queries and signals it finds, and the
+   owner's own must never reach it (review 2026-11-29).
 3. While they work, don't build or run heavy jobs in the worktree.
 4. When all have reported:
    - Add each test from "Tests for the lead", run it, and keep the

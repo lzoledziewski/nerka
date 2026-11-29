@@ -67,7 +67,9 @@ Color Emoji on macOS, Noto Color Emoji on most Linux desktops); without one
 it shows as a box, and the violet still tells annotations apart.
 
 `nerka marks FILE` lists them all, `--remove LINE` removes one, and
-`--by NAME` says who made one (`--by ''`: yours).
+`--by NAME` says who made one (`--by ''`: yours). An agent never changes
+your own bookmarks: `--add` on a line you bookmarked is an error unless
+`--by ''` says it's you.
 
 ## With you, on your window (MCP)
 

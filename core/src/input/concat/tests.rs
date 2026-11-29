@@ -528,3 +528,79 @@ fn a_name_of_two_kinds_is_a_field_of_each() {
     assert_eq!(typed_rows.len(), 2);
     assert_eq!(run_on(&merged, &q("dlt.type ~ /log/")).len(), 2);
 }
+
+/// A bookmark made while a file was read as lines, on a line inside what
+/// is a record now, in a view of several files: found on its own file's
+/// record, and saving the view leaves it in its own file's sidecar
+/// (review 2026-11-29: it landed on the next file's rows, and saving moved
+/// it to that file's sidecar).
+#[test]
+fn a_bookmark_inside_a_record_stays_in_its_file_in_a_view_of_several() {
+    use crate::Bookmarks;
+    use crate::input::records::{RecordFile, RecordSplit};
+    use std::path::Path;
+    let dir = std::env::temp_dir().join(format!("nerka-marks-records-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (dir.join("r1.log"), dir.join("r2.log"));
+    let r1 = "2026-01-01 10:00:01 [INFO] r1 line 1\n  cont 1\n2026-01-01 10:00:02 [INFO] r1 line 2\n  cont 2\n\
+              2026-01-01 10:00:03 [INFO] r1 line 3\n  cont 3\n2026-01-01 10:00:04 [INFO] r1 line 4\n  cont 4\n";
+    let r2 = "2026-01-01 11:00:01 [WARN] r2 line 1\n  cont 1\n2026-01-01 11:00:02 [WARN] r2 line 2\n  cont 2\n";
+    std::fs::write(&a, r1).unwrap();
+    std::fs::write(&b, r2).unwrap();
+    // Bookmarked while read as lines: "  cont 3" (line 6, from 0: 5).
+    let as_lines = TextFile::from_bytes("r1.log", r1.as_bytes().to_vec());
+    let mut m = Bookmarks::default();
+    m.toggle(5);
+    m.save_for(&a, &as_lines).unwrap();
+    // The file alone, as records: the third record holds it.
+    let split = || RecordSplit::parse(r"start=/^\d{4}-/").unwrap();
+    let alone = RecordFile::from_bytes("r1.log", r1.as_bytes().to_vec(), split());
+    assert_eq!(Bookmarks::load_for(&a, &alone).unwrap().iter().map(|(l, _)| l).collect::<Vec<_>>(), [2]);
+    // Two files as records, one after another.
+    let c = Concat::new(vec![
+        Box::new(RecordFile::from_bytes("r1.log", r1.as_bytes().to_vec(), split())),
+        Box::new(RecordFile::from_bytes("r2.log", r2.as_bytes().to_vec(), split())),
+    ])
+    .unwrap();
+    let parts = c.parts().unwrap();
+    let paths = [a.as_path(), b.as_path()];
+    let files: Vec<(&Path, LineNo, &dyn LogSource)> =
+        paths.iter().zip(&parts).map(|(p, part)| (*p, part.first, part.source.as_ref())).collect();
+    let marks = Bookmarks::load_for_parts(&files).unwrap();
+    let rows: Vec<LineNo> = marks.iter().map(|(l, _)| l).collect();
+    println!("view rows bookmarked: {rows:?} (r1: rows 0-3, r2: rows 4-5)");
+    // Saving the view (the GUI does on any bookmark change in the tab).
+    let files: Vec<(&Path, LineNo, LineNo, &dyn LogSource)> = paths
+        .iter()
+        .zip(&parts)
+        .map(|(p, part)| (*p, part.first, part.source.line_count(), part.source.as_ref()))
+        .collect();
+    marks.save_for_parts(&files).unwrap();
+    let side = |p: &Path| std::fs::read_to_string(Bookmarks::sidecar_path(p)).ok();
+    println!("r1 sidecar: {:?}\nr2 sidecar: {:?}", side(&a), side(&b));
+    assert_eq!(rows, [2], "the bookmark is r1's third record");
+    assert!(side(&a).is_some() && side(&b).is_none(), "still r1's bookmark");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Review 2026-11-29 (correctness): formats.md: a text line beside a DLT
+/// has its line as the payload, and `raw` is its line, as alone.
+#[test]
+#[ignore = "open: review 2026-11-29 R6"]
+fn a_text_line_beside_a_dlt_is_its_payload() {
+    use crate::input::profile::{Profile, Why};
+    let log = "2025-10-18 10:00:01.000 WARN cache miss for key user1\n2025-10-18 10:00:02.000 INFO ok\n";
+    let t = crate::input::timed::Timed::text(
+        text("app.log", log),
+        &Profile::builtin(),
+        Why::Default,
+        0.0,
+        &crate::Progress::new(),
+    )
+    .unwrap();
+    let both = Concat::new(vec![Box::new(t), Box::new(DltFile::from_bytes("a.dlt", dlt_bytes(&["NAV"])))]).unwrap();
+    assert_eq!(run_on(&both, &q("proto == TEXT")), [0, 1]);
+    assert_eq!(run_on(&both, &q("payload ~ /cache miss/")), [0], "the payload column shows it");
+    assert_eq!(run_on(&both, &q(r"raw ~ /^\d{4}-\d\d-\d\d \S+ WARN/")), [0], "raw as alone");
+}

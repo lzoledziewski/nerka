@@ -859,6 +859,15 @@ impl App {
             }
             "bookmark" => {
                 let row = snap.row(args, "line")?;
+                // The user's own bookmark stays as it is (review 2026-11-29,
+                // R1): an agent's note would read as theirs.
+                if t.bookmarks.contains(row) && t.bookmarks.author(row).is_none() && str_arg(args, "by") != Some("") {
+                    let name = t.bookmarks.name(row).unwrap_or_default();
+                    return Err(format!(
+                        "line {} has the user's bookmark {name}, left as it is: bookmark another line",
+                        row_text(&snap.view().place(row))
+                    ));
+                }
                 let before = t.bookmarks.name(row).map(|n| {
                     (
                         n.to_owned(),

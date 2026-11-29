@@ -382,7 +382,7 @@ enum Cmd {
         #[arg(long, requires = "add")]
         name: Option<String>,
         /// With --add: who made it, `ai` by default for a new one; `--by ''`:
-        /// the user's.
+        /// the user's (a user's own bookmark changes only so).
         #[arg(long, requires = "add", value_name = "WHO")]
         by: Option<String>,
         /// Remove the bookmark on this line (from 1).
@@ -2197,6 +2197,15 @@ fn run() -> Result<()> {
             let shown: Vec<LineNo> = match (add, remove) {
                 (Some(line), _) => {
                     let l = row(line, "add")?;
+                    // The user's own bookmark stays as it is: an agent's
+                    // text would read as theirs (review 2026-11-29, R1).
+                    if marks.contains(l) && marks.author(l).is_none() && by.as_deref() != Some("") {
+                        let name = marks.name(l).unwrap_or_default();
+                        anyhow::bail!(
+                            "--add {line}: the line has the user's bookmark {name}, left as it is \
+                             (--by '' changes it as the user)"
+                        );
+                    }
                     if !marks.contains(l) {
                         marks.toggle(l);
                         marks.set_author(l, by.as_deref().unwrap_or("ai"));

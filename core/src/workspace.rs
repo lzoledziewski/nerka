@@ -447,6 +447,37 @@ mod tests {
         assert_eq!(parse("s", "nerka-session 1\nfront 5\ntab\nfile a\n").unwrap().front, 0);
     }
 
+    /// Review 2026-11-29 (human, correctness): an error names its line as
+    /// shown; a window name holding a line break still reads back.
+    #[test]
+    #[ignore = "open: review 2026-11-29 R13, R18"]
+    fn a_session_error_is_at_its_line_and_odd_names_read_back() {
+        let e = parse("s", "nerka-session 1\ntab\nfile a.log\nline 0\n").unwrap_err();
+        assert!(e.to_string().starts_with("s:4:1:"), "{e}");
+        let ws = Workspace {
+            name: Some("a\nfile x".into()),
+            tabs: vec![Tab { files: vec!["a.log".into()], ..Tab::default() }],
+            ..Workspace::default()
+        };
+        assert!(parse("t", &ws.serialize()).is_ok(), "{}", ws.serialize());
+    }
+
+    /// Review 2026-11-29 (security): recent sessions hold every log's path
+    /// and filter: the user's only on Unix.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "open: review 2026-11-29 R10"]
+    fn recent_sessions_are_the_users_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("nerka-recent-mode-{}", std::process::id())).join("recent");
+        let ws =
+            Workspace { tabs: vec![Tab { files: vec!["a.log".into()], ..Tab::default() }], ..Workspace::default() };
+        let f = keep_recent(&dir, &ws, None).unwrap().unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&dir), mode(&f)), (0o700, 0o600));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
     #[test]
     fn recent_sessions_keep_the_newest_once_per_files() {
         let dir = std::env::temp_dir().join(format!("nerka-recent-{}", std::process::id()));

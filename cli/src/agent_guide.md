@@ -137,6 +137,8 @@ in nerka-gui as your annotations (🤖) until they accept them as their own;
 a window that has the file open takes them in when it gets the focus back. Bookmark the few lines that explain the
 problem (the first error, the cause, the change), each with a note that
 stands on its own. `bookmark` in a query finds them: `filter 'bookmark'`.
+A line the user bookmarked keeps their bookmark: `--add` on it is an
+error; bookmark another line, or say it in your answer.
 
 ## 7. Show it in a plot
 
