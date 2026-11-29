@@ -4,6 +4,12 @@ The dated log of the project, newest first; append-only: add an entry at the top
 
 ## 2026-11-29
 
+Review 2026-11-29 (`review/2026-11-29-findings.md`) of all unpushed
+work: the gate with the benchmark, Linux, nine reviewer agents; three
+S1s fixed on its branch (an agent's bookmark over the user's own, a
+bookmark inside a record landing in another file, a moved tab's file in
+a shared temp folder); 21 findings open.
+
 Recent sessions built (`workspaces.md`, step 1): a window is kept on
 close (`<state>/nerka/recent`, the last 15), **🕘 Recent** and
 `nerka-gui --restore` / `--session FILE` bring it back; open
