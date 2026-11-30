@@ -39,7 +39,7 @@
 //! file   := "nerka-session" VERSION window* tab*
 //! window := "name" TEXT                -- the window's name
 //!         | "front" N                  -- the tab in front, from 1
-//!         | "show" PANEL*              -- bookmarks, signals, checks, library
+//!         | "show" PANEL*              -- bookmarks, signals, checks, library, plot
 //! tab    := "tab" item*
 //! item   := "file" PATH                -- in the view's order
 //!         | "merge"                    -- sorted by time
@@ -47,7 +47,8 @@
 //!         | "from-preset" NAME         -- the preset it used (a label)
 //!         | "preset:" LINE             -- a line of its preset file
 //!         | "from-plot" NAME           -- the kept plot it showed (a label)
-//!         | "show-plot"                -- the plot was shown
+//!         | "show-plot"                -- the plot was shown (written before 2026-11-30;
+//!                                         -- now the window's `show plot`)
 //!         | "plot:" LINE               -- a line of its plot file
 //! ```
 //!
@@ -86,6 +87,8 @@ pub struct Tab {
     pub plot: Option<PlotLayout>,
     /// The kept plot it showed, if any.
     pub plot_name: Option<String>,
+    /// The plot was shown: a session kept before 2026-11-30; now the
+    /// window's (`show` holds `plot`).
     pub plot_shown: bool,
 }
 
@@ -96,7 +99,8 @@ pub struct Workspace {
     pub tabs: Vec<Tab>,
     /// The tab in front (0-based).
     pub front: usize,
-    /// Side panels shown: `bookmarks`, `signals`, `checks`, `library`.
+    /// Side panels shown: `bookmarks`, `signals`, `checks`, `library`,
+    /// `plot`.
     pub show: Vec<String>,
 }
 

@@ -108,7 +108,7 @@ the filter, search, selection and the line you are on.
 | 📈 Signals | signals and lifecycles of this tab ([Signals](signals.md), [Lifecycles](lifecycles.md)) |
 | ✔ Checks | checks and their results ([Checks](checks.md)) |
 | 🧩 Patterns | this tab's lines grouped by message, in a window of its own ([Patterns](#patterns)) |
-| 📈 Plot | the plot of this tab's signals |
+| 📈 Plot | the plot, shown or hidden for the window; each tab plots its own signals |
 | 📷 (`Ctrl+Shift+S`) | copies a screenshot of the window to the clipboard |
 | ⚠ after the file's size in the top bar | what wasn't read, one by one, with an export for a bug report ([What wasn't read](formats.md#what-wasnt-read)) |
 | ⚙ (`Ctrl+,`) | settings ([Settings](settings.md)) |

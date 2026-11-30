@@ -808,7 +808,7 @@ pub fn plot_panel(ui: &mut egui::Ui, state: &mut PlotState, src: Source<'_>) -> 
         out.plots = Some(a);
     }
     if state.plotted.is_empty() {
-        ui.weak("Nothing plotted yet: tick a signal in the Signals panel (📈 Signals).");
+        ui.weak("Nothing plotted in this tab yet: tick a signal in the Signals panel (📈 Signals).");
         return out;
     }
     // Lanes whose signal this tab doesn't have (a plot kept in another tab):

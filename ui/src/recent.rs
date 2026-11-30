@@ -25,7 +25,8 @@ impl App {
                     preset_name: t.preset.clone(),
                     plot: (!p.plotted.is_empty()).then(|| p.layout(p.name.as_deref().unwrap_or("tab"))),
                     plot_name: p.name.clone(),
-                    plot_shown: p.shown,
+                    // The window's (`show plot`), not a tab's.
+                    plot_shown: false,
                 }
             })
             .collect();
@@ -34,6 +35,7 @@ impl App {
             (self.show_signals, "signals"),
             (self.show_checks, "checks"),
             (self.show_library, "library"),
+            (self.show_plot || self.tabs.get(self.active).is_some_and(|t| plot::lock(&t.plot).shown), "plot"),
         ];
         Workspace {
             name: self.window_name.clone(),
@@ -63,6 +65,9 @@ impl App {
                 _ => {}
             }
         }
+        // The plot is the window's (`show plot`); a session kept before
+        // 2026-11-30 said it per tab (`show-plot`).
+        let plot = ws.show.iter().any(|s| s == "plot") || ws.tabs.iter().any(|t| t.plot_shown);
         let merge_pref = self.prefs.merge_by_time;
         let mut front = None;
         for (i, t) in ws.tabs.into_iter().enumerate() {
@@ -93,7 +98,7 @@ impl App {
                     p.apply(layout);
                 }
                 p.name = t.plot_name.filter(|n| self.plots.entries.iter().any(|e| e.layout.name == *n));
-                p.shown = t.plot_shown;
+                p.shown = plot;
             }
             tab.reopen_select = t.line.is_some();
             tab.reopen_at = t.line;

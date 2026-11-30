@@ -3785,6 +3785,11 @@ struct App {
     no_recent: bool,
     /// Kept already as this window closes.
     kept_on_close: bool,
+    /// The plot is shown, for the window (owner, 2026-11-30); each tab has
+    /// its own lanes ([`App::sync_plot_shown`]).
+    show_plot: bool,
+    /// The tab whose plot the last frame showed (its `Arc`'s address).
+    plot_tab: Option<usize>,
 }
 
 /// The plot window's title: the window's name first, as in the main
@@ -6105,8 +6110,41 @@ impl App {
         }
     }
 
+    /// The plot is shown or hidden for the window, not per tab (owner,
+    /// 2026-11-30: switching tabs closed and opened its own window); each
+    /// tab keeps its lanes. What the tab in front did since the last frame
+    /// (📈 Plot, a lane ticked, ✖, a check or an agent showing it) is the
+    /// window's; a tab brought to the front takes the window's, unless it
+    /// was asked meanwhile to show the plot.
+    fn sync_plot_shown(&mut self) {
+        let Some(t) = self.tabs.get(self.active) else {
+            self.plot_tab = None;
+            return;
+        };
+        let key = Arc::as_ptr(&t.plot) as usize;
+        let mut changed = false;
+        {
+            let mut p = plot::lock(&t.plot);
+            if self.plot_tab == Some(key) || (p.shown && !self.show_plot) {
+                if p.shown != self.show_plot {
+                    self.show_plot = p.shown;
+                    changed = true;
+                }
+            } else {
+                p.shown = self.show_plot;
+            }
+        }
+        self.plot_tab = Some(key);
+        if changed {
+            for t in &self.tabs {
+                plot::lock(&t.plot).shown = self.show_plot;
+            }
+        }
+    }
+
     /// One frame of the whole window (also driven by tests).
     fn frame(&mut self, ui: &mut egui::Ui) {
+        self.sync_plot_shown();
         let ctx = ui.ctx().clone();
         if ctx.options(|o| o.theme_preference) != self.prefs.theme {
             ctx.set_theme(self.prefs.theme);
@@ -8318,6 +8356,45 @@ v=60
         assert!(text.contains("# file: broken.dlt (") && text.contains("# summary"), "{text}");
         assert_eq!(text.lines().filter(|l| l.starts_with("not whole messages\t")).count(), 4);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The plot is shown or hidden for the window, each tab keeping its
+    /// lanes (owner, 2026-11-30): switching tabs doesn't close it; a tab
+    /// asked to show it meanwhile shows it.
+    #[test]
+    fn the_plot_is_shown_for_the_window() {
+        let dir = std::env::temp_dir().join(format!("nerka-gui-plot-window-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.log"), dir.join("b.log"));
+        std::fs::write(&a, LOG).unwrap();
+        std::fs::write(&b, LOG).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::default();
+        app.open_files(&ctx, vec![a]);
+        app.open_files(&ctx, vec![b]);
+        settle_app(&mut app, &ctx);
+        let shown = |app: &App, i: usize| plot::lock(&app.tabs[i].plot).shown;
+        app.active = 0;
+        app.sync_plot_shown();
+        // 📈 Plot in tab 0: shown, and still shown in tab 1.
+        plot::lock(&app.tabs[0].plot).shown = true;
+        app.sync_plot_shown();
+        assert!(app.show_plot && shown(&app, 1));
+        app.active = 1;
+        app.sync_plot_shown();
+        assert!(app.show_plot && shown(&app, 1), "a tab switched to keeps it");
+        // Closed in tab 1: closed in tab 0 too.
+        plot::lock(&app.tabs[1].plot).shown = false;
+        app.sync_plot_shown();
+        app.active = 0;
+        app.sync_plot_shown();
+        assert!(!app.show_plot && !shown(&app, 0));
+        // A lane ticked in tab 1 while tab 0 is in front: shown once it is.
+        plot::lock(&app.tabs[1].plot).toggle("x");
+        app.active = 1;
+        app.sync_plot_shown();
+        assert!(app.show_plot && shown(&app, 0), "asked to show it, it shows for the window");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The plot's own window stays open while its tab reads its files again

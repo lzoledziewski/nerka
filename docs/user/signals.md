@@ -120,7 +120,9 @@ after its name; the hover says what it hides.
 ![the plot in its own window: speed, temperature with a throttling threshold, gear and update state as coloured bands, battery voltage; three boots of ECU1 marked, two time cursors with Δt, bookmarks with notes](img/plot.png)
 
 Tick a signal's plot box (or `--plot NAME`) to plot it under the main view:
-one **lane** per signal on the time axis. A number is a step line, an enum
+one **lane** per signal on the time axis. Each tab has its own lanes; the
+plot itself is shown or hidden for the whole window (📈 Plot), so it stays
+open when you switch tabs. A number is a step line, an enum
 coloured bands, and an **events** box ticks where values arrived. The
 current line is a cursor. A lane shows the state as the panel does: before
 a signal's first event in each file (or lifecycle, with `per`), its
