@@ -17,10 +17,19 @@ impl App {
             .iter()
             .map(|t| {
                 let p = plot::lock(&t.plot);
+                // The line as its file's (R4): it holds when a file is gone
+                // or the files come in another order.
+                let at = match &t.file {
+                    Some(f) => Some(nerka_core::agent::locator(&**f)(t.current_line())),
+                    None => {
+                        t.reopen_file.as_ref().and_then(|(p, l)| t.paths.iter().position(|q| q == p).map(|k| (k, *l)))
+                    }
+                };
                 workspace::Tab {
                     files: t.paths.clone(),
                     merge: t.merge,
-                    line: if t.file.is_some() { Some(t.current_line()) } else { t.reopen_at },
+                    at,
+                    line: if at.is_none() && t.file.is_none() { t.reopen_at } else { None },
                     preset: Some(t.to_preset("tab", &self.saved_checks, &self.saved_signals)),
                     preset_name: t.preset.clone(),
                     plot: (!p.plotted.is_empty()).then(|| p.layout(p.name.as_deref().unwrap_or("tab"))),
@@ -71,6 +80,7 @@ impl App {
         let merge_pref = self.prefs.merge_by_time;
         let mut front = None;
         for (i, t) in ws.tabs.into_iter().enumerate() {
+            let at_file = t.at.and_then(|(k, l)| t.files.get(k).cloned().map(|p| (p, l)));
             let (files, gone): (Vec<PathBuf>, Vec<PathBuf>) = t.files.into_iter().partition(|p| p.exists());
             for p in gone {
                 self.open_errors.push(format!("{}: not found (a file of the restored session)", p.display()));
@@ -100,8 +110,22 @@ impl App {
                 p.name = t.plot_name.filter(|n| self.plots.entries.iter().any(|e| e.layout.name == *n));
                 p.shown = plot;
             }
-            tab.reopen_select = t.line.is_some();
-            tab.reopen_at = t.line;
+            // One file sorted by time: sorted again (opening sorts several
+            // files only, by the window's choice).
+            if t.merge && !tab.merge && tab.paths.len() == 1 {
+                tab.merge = true;
+                let (prefs, fibex) = (self.prefs.clone(), self.fibex.clone());
+                tab.reopen(ctx, &prefs, fibex);
+                tab.reopen_at = None;
+            }
+            match at_file.filter(|(p, _)| p.exists()) {
+                Some(at) => tab.reopen_file = Some(at),
+                // A session kept before 2026-12-01: a row of the view.
+                None => {
+                    tab.reopen_select = t.line.is_some();
+                    tab.reopen_at = t.line;
+                }
+            }
         }
         self.prefs.merge_by_time = merge_pref;
         if let Some(i) = front.or_else(|| self.tabs.len().checked_sub(1)) {
@@ -327,7 +351,7 @@ mod tests {
         );
         // Kept again: the same line, filter and tabs.
         let again = two.workspace().serialize();
-        assert!(again.contains("line 42\n") && again.contains("filter query level >= WARN"), "{again}");
+        assert!(again.contains("at 1 42\n") && again.contains("filter query level >= WARN"), "{again}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -351,7 +375,6 @@ mod tests {
     /// A tab's line is its file's line (review 2026-11-29): a tab of two
     /// files whose first is gone comes back on the same line of the other.
     #[test]
-    #[ignore = "open: review 2026-11-29 R4"]
     fn a_restored_tab_keeps_its_files_line_when_a_file_is_gone() {
         let dir = std::env::temp_dir().join(format!("nerka-gui-session-line-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -430,7 +453,6 @@ lifecycles
     /// Review 2026-11-29 (correctness): one file sorted by time comes back
     /// sorted, on the same line.
     #[test]
-    #[ignore = "open: review 2026-11-29 R4"]
     fn a_restored_tab_of_one_file_sorted_by_time_is_sorted_again() {
         let dir = std::env::temp_dir().join(format!("nerka-gui-session-sorted-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

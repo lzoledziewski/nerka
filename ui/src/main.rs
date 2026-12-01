@@ -808,6 +808,10 @@ struct Tab {
     /// That line becomes the current line too (a restored session: saved
     /// again, it is the same line).
     reopen_select: bool,
+    /// A restored session's line: its file and that file's own line
+    /// (0-based), found once the files are read, in whatever order they
+    /// come and whichever are gone (review 2026-11-29, R4).
+    reopen_file: Option<(PathBuf, LineNo)>,
     /// Protocols turned off per capture (its Files window); kept when the
     /// files are read again.
     disabled_for: Vec<(PathBuf, Vec<String>)>,
@@ -1483,6 +1487,7 @@ impl Tab {
             views: signals::Views::default(),
             reopen_at: None,
             reopen_select: false,
+            reopen_file: None,
             disabled_for: Vec::new(),
             profile_for,
             offset_for,
@@ -2211,6 +2216,16 @@ impl Tab {
                                 if std::mem::take(&mut self.reopen_select) {
                                     self.main_view.selected = Some(self.row_of_line(line));
                                 }
+                            }
+                            if let Some((path, line)) = self.reopen_file.take()
+                                && let Some(k) = self.paths.iter().position(|p| same_file(p, &path))
+                                && let Some(row) = self
+                                    .file
+                                    .clone()
+                                    .and_then(|f| nerka_core::agent::row_of_file_line(&*f, k, line).ok())
+                            {
+                                self.goto_line(row);
+                                self.main_view.selected = Some(self.row_of_line(row));
                             }
                             // Library picks put in the Search box before the
                             // file was read couldn't know its fields (`apid`):

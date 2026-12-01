@@ -23,7 +23,7 @@
 //! file D:\logs\ecu1.dlt
 //! file D:\logs\ecu2.dlt
 //! merge
-//! line 1235
+//! at 2 1235
 //! from-preset triage
 //! preset: preset tab
 //! preset: filter auto level >= ERROR
@@ -43,7 +43,8 @@
 //! tab    := "tab" item*
 //! item   := "file" PATH                -- in the view's order
 //!         | "merge"                    -- sorted by time
-//!         | "line" N                   -- the current line, from 1
+//!         | "at" K N                   -- the current line: file K's line N, both from 1
+//!         | "line" N                   -- the view's row N (written before 2026-12-01)
 //!         | "from-preset" NAME         -- the preset it used (a label)
 //!         | "preset:" LINE             -- a line of its preset file
 //!         | "from-plot" NAME           -- the kept plot it showed (a label)
@@ -53,7 +54,10 @@
 //! ```
 //!
 //! TEXT, PATH, NAME and LINE are the rest of the line (a LINE after one
-//! space, kept as it is). Lines count from 1 here, as they are shown. A
+//! space, kept as it is; a line break in a name or path is written as a
+//! space or U+FFFD). Lines count from 1 here, as they are shown: `at` is a
+//! line of its file, as the gutter numbers it, so it holds when a file is
+//! gone or the files come in another order (review 2026-11-29, R4). A
 //! `check` or `signal` line (written before 2026-11-29: a definition of
 //! the session only) is skipped.
 
@@ -77,7 +81,11 @@ pub struct Tab {
     pub files: Vec<PathBuf>,
     /// Sorted by time.
     pub merge: bool,
-    /// The current line (0-based).
+    /// The current line: the file (an index into `files`) and its own line
+    /// (0-based).
+    pub at: Option<(usize, LineNo)>,
+    /// The current line as a row of the view (0-based): a session kept
+    /// before 2026-12-01, read only.
     pub line: Option<LineNo>,
     /// Its selection, boxes, checks and lifecycles, as a preset.
     pub preset: Option<Preset>,
@@ -109,6 +117,8 @@ impl Workspace {
     pub fn serialize(&self) -> String {
         let mut out = format!("nerka-session {VERSION}\n");
         if let Some(n) = self.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+            // One line (R18): a line break would end it.
+            let n: String = n.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
             out += &format!("name {n}\n");
         }
         if self.front > 0 {
@@ -120,13 +130,17 @@ impl Workspace {
         for t in &self.tabs {
             out += "tab\n";
             for f in &t.files {
-                out += &format!("file {}\n", f.display());
+                let f: String =
+                    f.display().to_string().chars().map(|c| if c.is_control() { '\u{FFFD}' } else { c }).collect();
+                out += &format!("file {f}\n");
             }
             if t.merge {
                 out += "merge\n";
             }
-            if let Some(l) = t.line {
-                out += &format!("line {}\n", l + 1);
+            match (t.at, t.line) {
+                (Some((k, l)), _) => out += &format!("at {} {}\n", k + 1, l + 1),
+                (None, Some(l)) => out += &format!("line {}\n", l + 1),
+                (None, None) => {}
             }
             if let Some(n) = &t.preset_name {
                 out += &format!("from-preset {n}\n");
@@ -185,7 +199,10 @@ fn embed(out: &mut String, tag: &str, text: &str) {
 
 /// Read a session file's text (`file` names it in errors).
 pub fn parse(file: &str, text: &str) -> Result<Workspace, PackError> {
-    let err = |line: usize, msg: String| PackError { file: file.to_owned(), pos: Some((line, 1)), msg };
+    // Positions are 0-based, as `PackError` shows them from 1 (R13).
+    let err_at =
+        |line: usize, col: usize, msg: String| PackError { file: file.to_owned(), pos: Some((line, col)), msg };
+    let err = |line: usize, msg: String| err_at(line - 1, 0, msg);
     let mut lines = text.lines().enumerate().map(|(i, l)| (i + 1, l.strip_suffix('\r').unwrap_or(l)));
     // The header first (comments and blank lines before it are fine).
     let version = loop {
@@ -206,11 +223,17 @@ pub fn parse(file: &str, text: &str) -> Result<Workspace, PackError> {
     let mut tab: Option<(Tab, Embedded, Embedded)> = None;
     let finish = |ws: &mut Workspace, t: Option<(Tab, Embedded, Embedded)>| {
         let Some((mut t, preset, plot)) = t else { return Ok(()) };
+        // An error inside is at its own line (the embedded lines follow
+        // one another from line `n`), after the tag.
+        let inside = |n: usize, tag: &str, what: &str, e: PackError| {
+            let (l, c) = e.pos.unwrap_or((0, 0));
+            err_at(n - 1 + l, c + tag.len() + 1, format!("its {what}: {}", e.msg))
+        };
         if let Some((n, text)) = preset {
-            t.preset = Some(parse_preset(file, &text).map_err(|e| err(n, format!("its preset: {}", e.msg)))?);
+            t.preset = Some(parse_preset(file, &text).map_err(|e| inside(n, "preset:", "preset", e))?);
         }
         if let Some((n, text)) = plot {
-            t.plot = Some(parse_plot(file, &text).map_err(|e| err(n, format!("its plot: {}", e.msg)))?);
+            t.plot = Some(parse_plot(file, &text).map_err(|e| inside(n, "plot:", "plot", e))?);
         }
         ws.tabs.push(t);
         Ok::<(), PackError>(())
@@ -261,16 +284,32 @@ pub fn parse(file: &str, text: &str) -> Result<Workspace, PackError> {
             ("file", Some((t, ..))) => t.files.push(PathBuf::from(need("a path")?)),
             ("merge", Some((t, ..))) => t.merge = true,
             ("line", Some((t, ..))) => t.line = Some(number("a line number")? - 1),
+            ("at", Some((t, ..))) => {
+                let nums: Vec<u64> =
+                    value.split_whitespace().filter_map(|w| w.parse().ok()).filter(|v| *v > 0).collect();
+                let [k, l] = nums[..] else {
+                    return Err(err(n, "`at` needs a file number and its line, both from 1".into()));
+                };
+                t.at = Some((k as usize - 1, l - 1));
+            }
             ("from-preset", Some((t, ..))) => t.preset_name = Some(need("a name")?.to_owned()),
             ("from-plot", Some((t, ..))) => t.plot_name = Some(need("a name")?.to_owned()),
             ("show-plot", Some((t, ..))) => t.plot_shown = true,
             ("name" | "front" | "show" | "check" | "signal", Some(_)) => {
                 return Err(err(n, format!("`{key}` is the window's: before the first `tab`")));
             }
-            ("file" | "merge" | "line" | "from-preset" | "from-plot" | "show-plot", None) => {
+            ("file" | "merge" | "line" | "at" | "from-preset" | "from-plot" | "show-plot", None) => {
                 return Err(err(n, format!("`{key}` is a tab's: after `tab`")));
             }
-            _ => return Err(err(n, format!("unknown item `{key}`"))),
+            _ => {
+                return Err(err(
+                    n,
+                    format!(
+                        "unknown item `{key}`: expected name, front, show, tab, file, merge, at, from-preset, \
+                         preset:, from-plot, plot:"
+                    ),
+                ));
+            }
         }
     }
     finish(&mut ws, tab.take())?;
@@ -326,7 +365,9 @@ pub fn keep_recent(dir: &Path, ws: &Workspace, replace: Option<&Path>) -> std::i
     }
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
     let path = dir.join(format!("{stamp:015}-{}.{EXTENSION}", std::process::id()));
-    ws.save(&path)?;
+    // Every log's path and filter: the user's only on Unix (R10).
+    crate::private_dir(dir)?;
+    crate::write_private(&path, ws.serialize())?;
     let files = ws.files();
     let (listed, _) = recent(dir);
     let mut kept = 0;
@@ -360,7 +401,8 @@ mod tests {
                 Tab {
                     files: vec![PathBuf::from("D:\\logs\\a b.dlt"), PathBuf::from("/x/c.dlt")],
                     merge: true,
-                    line: Some(1234),
+                    at: Some((1, 1234)),
+                    line: None,
                     preset: Some(preset),
                     preset_name: Some("triage".into()),
                     plot: Some(plot),
@@ -379,7 +421,10 @@ mod tests {
         let ws = sample();
         let text = ws.serialize();
         assert!(text.starts_with("nerka-session 1\n"), "{text}");
-        assert!(text.contains("\nline 1235\n") && text.contains("\nfront 2\n"), "{text}");
+        assert!(text.contains("\nat 2 1235\n") && text.contains("\nfront 2\n"), "{text}");
+        // A session kept before 2026-12-01: its view row still reads.
+        let old = parse("s", "nerka-session 1\ntab\nfile a\nline 7\n").unwrap();
+        assert_eq!((old.tabs[0].line, old.tabs[0].at), (Some(6), None));
         assert!(text.contains("file D:\\logs\\a b.dlt\n"), "a path with a space, as it is: {text}");
         assert!(text.contains("preset: filter auto level >= ERROR\n") && text.contains("plot: lane speed events\n"));
         let back = parse("t", &text).unwrap();
@@ -404,23 +449,24 @@ mod tests {
         let e = bad("");
         assert!(e.msg.contains("not a session"), "{e}");
         let e = bad("preset x\n");
-        assert!(e.msg.contains("nerka-session VERSION") && e.pos == Some((1, 1)), "{e}");
+        assert!(e.msg.contains("nerka-session VERSION") && e.pos == Some((0, 0)), "{e}");
         let e = bad("nerka-session 2\n");
         assert!(e.msg.contains("newer nerka"), "{e}");
         let e = bad("nerka-session 1\nfile a.log\n");
-        assert!(e.msg.contains("a tab's") && e.pos == Some((2, 1)), "{e}");
+        assert!(e.msg.contains("a tab's") && e.pos == Some((1, 0)), "{e}");
         let e = bad("nerka-session 1\ntab\nfile a.log\nname x\n");
-        assert!(e.msg.contains("the window's") && e.pos == Some((4, 1)), "{e}");
+        assert!(e.msg.contains("the window's") && e.pos == Some((3, 0)), "{e}");
         let e = bad("nerka-session 1\ntab\nline 0\n");
         assert!(e.msg.contains("from 1"), "{e}");
         let e = bad("nerka-session 1\ntab\nfile a.log\npreset: preset x\npreset: bogus line\n");
-        assert!(e.msg.starts_with("its preset") && e.pos == Some((4, 1)), "{e}");
+        // At the bad embedded line itself (line 5), after `preset: `.
+        assert!(e.msg.starts_with("its preset") && e.pos.map(|p| p.0) == Some(4), "{e}");
         // A definition written before 2026-11-29 is skipped (names only).
         let old =
             parse("s", "nerka-session 1\ncheck a: lines x; exists\nsignal v=/v=(?<v>\\d+)/\ntab\nfile a\n").unwrap();
         assert_eq!(old.tabs.len(), 1);
         let e = bad("nerka-session 1\nwhatever\n");
-        assert!(e.msg.contains("unknown item"), "{e}");
+        assert!(e.msg.contains("unknown item") && e.msg.contains("expected name, front"), "{e}");
         let e = bad("nerka-session 1\npreset: preset x\n");
         assert!(e.msg.contains("before `tab`"), "{e}");
         // A front beyond the tabs is the first.
@@ -430,7 +476,6 @@ mod tests {
     /// Review 2026-11-29 (human, correctness): an error names its line as
     /// shown; a window name holding a line break still reads back.
     #[test]
-    #[ignore = "open: review 2026-11-29 R13, R18"]
     fn a_session_error_is_at_its_line_and_odd_names_read_back() {
         let e = parse("s", "nerka-session 1\ntab\nfile a.log\nline 0\n").unwrap_err();
         assert!(e.to_string().starts_with("s:4:1:"), "{e}");
@@ -446,7 +491,6 @@ mod tests {
     /// and filter: the user's only on Unix.
     #[cfg(unix)]
     #[test]
-    #[ignore = "open: review 2026-11-29 R10"]
     fn recent_sessions_are_the_users_only() {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("nerka-recent-mode-{}", std::process::id())).join("recent");
