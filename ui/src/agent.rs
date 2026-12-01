@@ -358,7 +358,7 @@ fn read(tool: &str, args: &Value, s: &Snap) -> Result<Value, String> {
                 v.push("name", name)
                     .push("note", note)
                     .push("author", s.bookmarks.author(l))
-                    .push("raw", s.source.line_text(l).map(|t| t.into_owned()));
+                    .push("raw", nerka_core::agent::raw_text(&*s.source, l));
                 v
             });
             Ok(Value::object([("bookmarks", Value::Array(list.collect()))]))
@@ -799,7 +799,7 @@ impl App {
                 let files: Vec<String> = t.paths.iter().map(|p| p.display().to_string()).collect();
                 let row = t.current_line().min(f.line_count().saturating_sub(1));
                 let mut cur = View { source: &**f, files: &files, compact: false, width: 0, matches: None }.place(row);
-                cur.push("raw", f.line_text(row).map(|x| x.into_owned()));
+                cur.push("raw", nerka_core::agent::raw_text(&**f, row));
                 v.push("selected", cur);
             }
             v

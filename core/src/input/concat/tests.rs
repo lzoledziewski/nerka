@@ -587,7 +587,6 @@ fn a_bookmark_inside_a_record_stays_in_its_file_in_a_view_of_several() {
 /// Review 2026-11-29 (correctness): formats.md: a text line beside a DLT
 /// has its line as the payload, and `raw` is its line, as alone.
 #[test]
-#[ignore = "open: review 2026-11-29 R6"]
 fn a_text_line_beside_a_dlt_is_its_payload() {
     use crate::input::profile::{Profile, Why};
     let log = "2025-10-18 10:00:01.000 WARN cache miss for key user1\n2025-10-18 10:00:02.000 INFO ok\n";

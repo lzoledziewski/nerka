@@ -72,6 +72,12 @@ pub fn field_value(v: FieldValue<'_>) -> Value {
     }
 }
 
+/// A row's `raw` as queries see it ([`LogSource::raw_bytes`]): a text
+/// line beside a DLT is its own line, not the row the view draws (R6).
+pub fn raw_text(source: &dyn LogSource, row: LineNo) -> Option<String> {
+    source.raw_bytes(row).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
 /// Row `row` of `source` as `{"file", "line", "time", "level", "raw"}`
 /// and, when asked for, `"fields": {…}`. `file` and `line` are where the
 /// row is: its own file and its line there (0-based here, from 1 in the
@@ -86,7 +92,7 @@ pub fn line(source: &dyn LogSource, row: LineNo, file: &str, line: LineNo, field
     }
     v.push("time", source.time(row).map(time_text))
         .push("level", Event::from_source(source, row).level().map(Level::as_str))
-        .push("raw", source.line_text(row).map(|t| t.into_owned()));
+        .push("raw", raw_text(source, row));
     if !fields.0.is_empty() {
         let f =
             fields.0.iter().map(|(name, id)| (name.clone(), source.field(row, *id).map_or(Value::Null, field_value)));
@@ -251,7 +257,7 @@ pub fn locator(source: &dyn LogSource) -> impl Fn(LineNo) -> (usize, LineNo) + '
 /// How many lines record `row` holds, if it is a record of several.
 pub fn lines_in_record(source: &dyn LogSource, row: LineNo) -> Option<u64> {
     record_first_line(source, row)?;
-    let n = source.line_bytes(row)?.iter().filter(|&&b| b == b'\n').count() as u64 + 1;
+    let n = source.raw_bytes(row)?.iter().filter(|&&b| b == b'\n').count() as u64 + 1;
     (n > 1).then_some(n)
 }
 
@@ -267,7 +273,7 @@ pub fn row_of_file_line(source: &dyn LogSource, k: usize, line: LineNo) -> std::
     let first_of = |i: LineNo| inner.file_line(start + i).unwrap_or(i);
     let lines = match count.checked_sub(1) {
         Some(last) => {
-            let more = inner.line_bytes(start + last).map_or(0, |b| b.iter().filter(|&&c| c == b'\n').count());
+            let more = inner.raw_bytes(start + last).map_or(0, |b| b.iter().filter(|&&c| c == b'\n').count());
             first_of(last) + more as u64 + 1
         }
         None => 0,
@@ -289,7 +295,7 @@ pub fn row_of_file_line(source: &dyn LogSource, k: usize, line: LineNo) -> std::
 /// the first such line in the file (0-based) and how many lines match.
 pub fn record_matches(source: &dyn LogSource, row: LineNo, h: &crate::Highlighter) -> Option<(LineNo, usize)> {
     let first = record_first_line(source, row)?.checked_sub(1)?;
-    let bytes = source.line_bytes(row)?;
+    let bytes = source.raw_bytes(row)?;
     if !bytes.contains(&b'\n') {
         return None;
     }

@@ -275,7 +275,7 @@ mod tests {
         let mut hits = SearchHits::new(set.include.len());
         let mut mask = vec![0u64; hits.words];
         for &l in within {
-            let raw = source.line_bytes(l).unwrap();
+            let raw = source.raw_bytes(l).unwrap();
             if let Some(m) = eval(&mut Event::with_raw(source, l, &raw), &set, &mut mask) {
                 hits.push(l, m);
             }

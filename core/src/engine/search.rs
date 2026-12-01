@@ -336,7 +336,7 @@ fn scan_buffer(
                     break;
                 }
                 let line = source.line_of_offset(m.start() as u64);
-                let content = source.line_bytes(line).unwrap_or_default();
+                let content = source.raw_bytes(line).unwrap_or_default();
                 let content_end = source.line_start(line) as usize + content.len();
                 // `a\s+b` or `\n` can reach into the terminator or next line;
                 // such a hit only counts if the line matches on its own. So
@@ -479,7 +479,7 @@ pub(crate) mod tests {
         let f = f.bind(source.schema()).unwrap().prepare(source, &Progress::new()).unwrap();
         (0..source.line_count())
             .filter(|&l| {
-                let raw = source.line_bytes(l).unwrap();
+                let raw = source.raw_bytes(l).unwrap();
                 f.matches(&mut Event::with_raw(source, l, &raw))
             })
             .collect()

@@ -1282,7 +1282,7 @@ impl SignalDef {
             || only.map(|(re, _)| re.capture_locations()),
             |locs, &r| match (only, locs) {
                 (Some((re, group)), Some(locs)) => {
-                    let line = source.line_bytes(r)?;
+                    let line = source.raw_bytes(r)?;
                     re.captures_read(locs, &line)?;
                     let (s, e) = locs.get(group?)?;
                     def.read(&line[s..e]).map(|v| (r, v))

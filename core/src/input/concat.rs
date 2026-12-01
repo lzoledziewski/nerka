@@ -244,6 +244,13 @@ impl Concat {
         Some(Cow::Owned(out))
     }
 
+    /// Part `k`'s line `l` as queries see `raw`: a text part's own line
+    /// (owner, 2026-12-01, R6: the same alone and beside a DLT); another
+    /// kind's row as the whole shows it, as alone it is its row as shown.
+    fn part_raw(&self, k: usize, l: LineNo) -> Option<Cow<'_, [u8]>> {
+        if self.text[k] { self.parts[k].raw_bytes(l) } else { self.part_bytes(k, l) }
+    }
+
     /// Part `k`'s detailed line, in the mixed layout when it needs one.
     fn part_detail(&self, k: usize, l: LineNo) -> Option<Vec<String>> {
         let mut cells = self.parts[k].line_detail(l)?;
@@ -294,6 +301,10 @@ impl Concat {
         if self.text[k] && self.mixed && id == 0 {
             // `proto` comes first in the mixed layout.
             return Some(FieldValue::Str(TEXT_PROTO.as_bytes().into()));
+        }
+        if self.text[k] && self.mixed && self.schema.get(id).is_some_and(|d| d.name == "payload") {
+            // The payload column shows the line: so does `payload` (R6).
+            return self.parts[k].raw_bytes(l).map(FieldValue::Str);
         }
         if !self.mapped {
             // One kind: the parts' fields are the whole's.
@@ -368,6 +379,11 @@ impl LogSource for Concat {
     fn line_bytes(&self, line: LineNo) -> Option<Cow<'_, [u8]>> {
         let (k, l) = self.locate(line)?;
         self.part_bytes(k, l)
+    }
+
+    fn raw_bytes(&self, line: LineNo) -> Option<Cow<'_, [u8]>> {
+        let (k, l) = self.locate(line)?;
+        self.part_raw(k, l)
     }
 
     fn line_detail(&self, line: LineNo) -> Option<Vec<String>> {
@@ -505,6 +521,10 @@ impl LogSource for View<'_> {
         self.whole.part_bytes(self.k, line)
     }
 
+    fn raw_bytes(&self, line: LineNo) -> Option<Cow<'_, [u8]>> {
+        self.whole.part_raw(self.k, line)
+    }
+
     fn line_detail(&self, line: LineNo) -> Option<Vec<String>> {
         self.whole.part_detail(self.k, line)
     }
@@ -553,9 +573,9 @@ impl LogSource for View<'_> {
         self.part().uptime(line)
     }
 
+    // A text part's `raw` is its own bytes in the mixed layout too (R6).
     fn contiguous(&self) -> Option<&[u8]> {
-        // A text part in the mixed layout: its rows aren't its bytes.
-        if self.whole.text[self.k] { None } else { self.part().contiguous() }
+        self.part().contiguous()
     }
 
     fn line_of_offset(&self, offset: u64) -> LineNo {

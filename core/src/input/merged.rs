@@ -137,6 +137,10 @@ impl LogSource for Merged {
         self.inner.line_bytes(self.line(row)?)
     }
 
+    fn raw_bytes(&self, row: LineNo) -> Option<Cow<'_, [u8]>> {
+        self.inner.raw_bytes(self.line(row)?)
+    }
+
     fn line_detail(&self, row: LineNo) -> Option<Vec<String>> {
         self.inner.line_detail(self.line(row)?)
     }

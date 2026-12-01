@@ -152,7 +152,9 @@ fn timed_text_joins_dlt_in_the_mixed_layout() {
     assert_eq!(run_on(&m, &q("level >= ERROR")), [3]);
     assert_eq!(run_on(&m, &q("level == WARN")), [2, 6, 7]);
     assert_eq!(run_on(&m, &q("file == app.log AND /frame/")), [4, 5]);
-    assert_eq!(run_on(&m, &q("raw ~ /^\\tat/")), Vec::<LineNo>::new());
+    // `raw` is a text line as in its file (R6): its carried lines start
+    // with their own tab, not the layout's.
+    assert_eq!(run_on(&m, &q("raw ~ /^\\tat/")), [4, 5]);
     let re = Filter::Regex(Matcher::new("ERROR", MatcherOptions::default()).unwrap());
     assert_eq!(run_on(&m, &re), [3, 6]);
     // `@time` on every row, the text's carried ones too.

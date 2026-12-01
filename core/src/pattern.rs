@@ -4664,9 +4664,9 @@ mod tests {
     }
 
     /// A text log in a view with a DLT (every text line was in one
-    /// empty pattern): the text lines have no
-    /// `payload`, so their whole line is grouped, as alone; their queries
-    /// match `raw`, the DLT's `payload`.
+    /// empty pattern): a text line's `payload` is its own line (R6), so it
+    /// is grouped as alone, without the view's columns, and its queries
+    /// match `payload` as the DLT's do.
     #[test]
     fn a_text_log_beside_a_dlt_is_grouped_by_its_lines() {
         use crate::input::dlt::writer::{Arg, Msg, Value};
@@ -4701,14 +4701,11 @@ mod tests {
         let mut found = templates(&ps);
         found.sort();
         assert_eq!(found.len(), 5, "{found:?}");
-        assert!(found.iter().any(|t| t.ends_with("WARN cache miss for key <*>")), "{found:?}");
+        assert!(found.iter().any(|t| t == "<*> <*> WARN cache miss for key <*>"), "as alone: {found:?}");
         assert!(found.iter().any(|t| t.contains("ERROR db reset after <*> retries")), "{found:?}");
         assert!(found.contains(&"speed <*> km/h".to_owned()), "{found:?}");
         for p in &ps.patterns {
-            let text_lines = p.first() < 30;
-            assert_eq!(p.whole_line, text_lines, "{}", p.template());
-            let q = ps.query(p);
-            assert!(q.contains(if text_lines { "raw ~ /" } else { "payload ~ /" }), "{q}");
+            assert!(!p.whole_line && ps.query(p).contains("payload ~ /"), "{}", ps.query(p));
         }
     }
 
