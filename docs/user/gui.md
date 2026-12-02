@@ -62,7 +62,10 @@ words.
 
 `m` toggles a bookmark on the current line; `b` / `B` go to the next /
 previous one. The 🔖 Bookmarks panel lists them with their names (`B1`,
-`B2`, … renamable) and **notes**; notes can show in the views (on a line of
+`B2`, … renamable) and **notes**. With text selected on the line, a new
+bookmark is named after it (up to 40 characters; `timeout 2` when
+`timeout` is taken), in either view and from the right-click menu too;
+notes can show in the views (on a line of
 their own above the line, or at its end). Bookmarks are saved next to the
 log as `<log>.nerka-marks` and are anchored to their lines' content, so
 they find their lines again in a changed file (one that can't is marked

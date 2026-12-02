@@ -2677,16 +2677,36 @@ impl Tab {
         }
     }
 
+    /// `m`: the main view's current line; a new bookmark is named after
+    /// text selected on it.
     fn toggle_bookmark(&mut self) {
-        self.toggle_bookmark_at(self.current_line());
+        let line = self.current_line();
+        let text = self.main_view.sel_text.clone().filter(|(r, _)| self.line_of_row(*r) == line).map(|(_, t)| t);
+        self.toggle_bookmark_named(line, text.as_deref());
     }
 
+    #[cfg(test)]
     fn toggle_bookmark_at(&mut self, line: LineNo) {
+        self.toggle_bookmark_named(line, None);
+    }
+
+    /// Add or remove the bookmark on `line`; one added is named after
+    /// `selected` (text selected on the line; owner, 2026-12-02), else
+    /// `B<n>`.
+    fn toggle_bookmark_named(&mut self, line: LineNo, selected: Option<&str>) {
         if self.file.is_none() {
             return;
         }
+        let name = selected.and_then(|t| self.bookmarks.name_from_selection(t));
         let on = self.bookmarks.toggle(line);
-        self.status = format!("Bookmark {} line {}", if on { "added on" } else { "removed from" }, line + 1);
+        if let (true, Some(n)) = (on, &name) {
+            self.bookmarks.set_name(line, n.clone());
+        }
+        self.status = match (on, name) {
+            (true, Some(n)) => format!("Bookmark '{n}' added on line {}", line + 1),
+            (true, None) => format!("Bookmark added on line {}", line + 1),
+            (false, _) => format!("Bookmark removed from line {}", line + 1),
+        };
         self.save_bookmarks();
     }
 
@@ -2887,7 +2907,10 @@ impl Tab {
             };
         }
         if let Some(row) = out.toggle_bookmark {
-            self.toggle_bookmark_at(line_of_row(row));
+            // Text selected on that row of that view names a new bookmark.
+            let view = if hits { &self.hits_view } else { &self.main_view };
+            let text = view.sel_text.clone().filter(|(r, _)| *r == row).map(|(_, t)| t);
+            self.toggle_bookmark_named(line_of_row(row), text.as_deref());
         }
         if let Some(row) = out.detail
             && let Some(file) = &self.file
@@ -9586,6 +9609,40 @@ v=60
         let t = bookmark_text(&long);
         assert_eq!(t.chars().count(), BOOKMARK_CHARS + 1);
         assert!(t.ends_with('…'));
+    }
+
+    /// `m` with text selected on the current line names the new bookmark
+    /// after it; selected on another line, or none, it is `B<n>` (owner,
+    /// 2026-12-02).
+    #[test]
+    fn a_bookmark_is_named_after_the_selected_text() {
+        let dir = std::env::temp_dir().join(format!("nerka-gui-bm-name-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("one.log");
+        std::fs::write(&log, LOG).unwrap();
+        let ctx = egui::Context::default();
+        let mut t = Tab::open(&ctx, log, &SearchPrefs::default());
+        settle(&mut t, &ctx);
+        t.main_view.selected = Some(2);
+        t.main_view.sel_text = Some((2, " net down ".into()));
+        t.toggle_bookmark();
+        assert_eq!(t.bookmarks.name(2), Some("net down"), "{}", t.status);
+        assert!(t.status.contains("'net down'"), "{}", t.status);
+        // The same text on another line: made unique.
+        t.main_view.selected = Some(4);
+        t.main_view.sel_text = Some((4, "net down".into()));
+        t.toggle_bookmark();
+        assert_eq!(t.bookmarks.name(4), Some("net down 2"));
+        // Selected on another line than the one bookmarked: B<n>.
+        t.main_view.selected = Some(1);
+        t.main_view.sel_text = Some((3, "elsewhere".into()));
+        t.toggle_bookmark();
+        assert_eq!(t.bookmarks.name(1), Some("B1"));
+        // `m` again removes it, whatever is selected.
+        t.main_view.sel_text = Some((1, "x".into()));
+        t.toggle_bookmark();
+        assert!(!t.bookmarks.contains(1));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A preset names the checks and lifecycles on in its tab
