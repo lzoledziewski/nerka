@@ -7,7 +7,8 @@ primary := "(" expr ")"
          | STRING                     -- shorthand for  raw contains STRING
          | FIELD OP VALUE
          | SIGNAL OP VALUE
-         | "bookmark" [ OP VALUE ]    -- the line's bookmark
+         | "bookmark" [ OP VALUE ]    -- the line's bookmark (filters only: not
+                                      --   in a check, lifecycle or signal)
          | "outside"                  -- a row outside every record (records
                                          with start= / end=: NOT outside)
          | WINDOW "(" DUR "," [ DUR "," ] expr ")"

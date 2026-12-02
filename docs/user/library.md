@@ -96,8 +96,10 @@ and [signals](signals.md) were on in the tab, by name (their definitions
 stay in your saved checks and signals). Choosing one replaces the tab's
 selection, runs both boxes, and switches those checks, lifecycles and
 signals on in the tab and the others off; one no longer saved is named in
-the status line. A preset saved before nerka kept these leaves them as
-they are.
+the status line. Ones given on the command line (`--check`, `--lifecycle`,
+`--signal`) aren't named in a preset and stay as they are when one is
+used. A kind you have none saved of isn't kept, so a preset leaves it as
+it is, as does one saved before nerka kept these.
 
 The bar above the Selection pane: **New from this tab…** → **Keep** (this
 session, marked `•`) or **Save**; **Update 'name' from this tab**; **Save to

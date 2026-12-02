@@ -472,9 +472,12 @@ over **Load at start**, `--utc` / `--local-time` and `--merge` /
 `--keep-order` over the viewer's choices, and a `--signal`, `--lifecycle` or `--check` over
 the saved one of its name. `nerka open` lists the signals, lifecycles and
 checks a command uses (`from`: `saved`, `agent` or `given`); a saved item
-that can't be read is named on stderr and left out. `--no-saved` leaves all
-of it out, for a run that depends on its command line only (a script, a
-bug report).
+that can't be read, or can't run on the file (a lifecycle using a field
+it lacks, a check `per` a lifecycle that's gone), is named on stderr and
+left out; named with `-n`, it is an error. `--no-saved` leaves all of it
+out, for a run that depends on its command line only (a script, a bug
+report); add `--utc` for times that don't depend on the computer's zone
+either.
 
 ## Exit status
 

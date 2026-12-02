@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 impl App {
     /// This window as a session.
     pub(crate) fn workspace(&self) -> Workspace {
+        // A tab's preset names the saved ones only (not `--check` and such).
+        let saved = (self.checks_to_save(), self.signals_to_save());
         let tabs = self
             .tabs
             .iter()
@@ -30,7 +32,7 @@ impl App {
                     merge: t.merge,
                     at,
                     line: if at.is_none() && t.file.is_none() { t.reopen_at } else { None },
-                    preset: Some(t.to_preset("tab", &self.saved_checks, &self.saved_signals)),
+                    preset: Some(t.to_preset("tab", &saved.0, &saved.1)),
                     preset_name: t.preset.clone(),
                     plot: (!p.plotted.is_empty()).then(|| p.layout(p.name.as_deref().unwrap_or("tab"))),
                     plot_name: p.name.clone(),
@@ -97,9 +99,10 @@ impl App {
             if self.tabs.len() == before {
                 continue;
             }
+            let given = self.given_names();
             let Some(tab) = self.tabs.get_mut(self.active) else { continue };
             if let Some(p) = &t.preset {
-                tab.use_preset(ctx, &self.library, p, &self.saved_checks, &self.saved_signals);
+                tab.use_preset(ctx, &self.library, p, &self.saved_checks, &self.saved_signals, &given);
             }
             tab.preset = t.preset_name.filter(|n| self.presets.find(n).is_some());
             {
@@ -152,19 +155,34 @@ impl App {
         self.recent = workspace::recent_dir().map(|d| workspace::recent(&d).0).unwrap_or_default();
     }
 
-    /// `--restore`: the newest recent session.
-    pub(crate) fn restore_last(&mut self, ctx: &egui::Context) {
+    /// `--restore`: the newest recent session. What went wrong, also for
+    /// the terminal (review 2026-11-29 R14: said in the window only).
+    pub(crate) fn restore_last(&mut self, ctx: &egui::Context) -> Result<(), String> {
         match self.recent.first().cloned() {
-            Some(r) => self.restore(ctx, r.workspace, Some(r.path)),
-            None => self.status = "No recent session to restore: a window is kept when it closes".into(),
+            Some(r) => {
+                self.restore(ctx, r.workspace, Some(r.path));
+                Ok(())
+            }
+            None => {
+                self.status = "No recent session to restore: a window is kept when it closes".into();
+                Err(self.status.clone())
+            }
         }
     }
 
-    /// `--session FILE`, or a recent session picked here.
-    pub(crate) fn restore_file(&mut self, ctx: &egui::Context, path: PathBuf) {
+    /// `--session FILE`, or a recent session picked here; what went wrong
+    /// as [`Self::restore_last`].
+    pub(crate) fn restore_file(&mut self, ctx: &egui::Context, path: PathBuf) -> Result<(), String> {
         match Workspace::load(&path) {
-            Ok(ws) => self.restore(ctx, ws, Some(path)),
-            Err(e) => self.open_errors.push(format!("Session {e}")),
+            Ok(ws) => {
+                self.restore(ctx, ws, Some(path));
+                Ok(())
+            }
+            Err(e) => {
+                let e = format!("Session {e}");
+                self.open_errors.push(e.clone());
+                Err(e)
+            }
         }
     }
 
@@ -172,7 +190,8 @@ impl App {
     /// window (one session per window).
     pub(crate) fn open_recent(&mut self, ctx: &egui::Context, path: PathBuf) {
         if self.tabs.is_empty() {
-            self.restore_file(ctx, path);
+            // Said in the window.
+            let _ = self.restore_file(ctx, path);
             return;
         }
         let started = std::env::current_exe().and_then(|exe| {
@@ -315,12 +334,9 @@ mod tests {
         one.active = 1;
         let ws = one.workspace();
         let text = ws.serialize();
-        // Names only (owner, 2026-11-29): no definition, the session's own
-        // `--check` / `--signal` included.
-        assert!(
-            !text.contains("\ncheck ") && !text.contains("\nsignal ") && text.contains("checks warns mine"),
-            "{text}"
-        );
+        // Names only (owner, 2026-11-29): no definition; the saved ones'
+        // only, not the command line's `--check` / `--signal` (R9).
+        assert!(!text.contains("\ncheck ") && !text.contains("\nsignal ") && text.contains("checks warns\n"), "{text}");
         assert!(text.contains("show checks") && text.contains("front 2"), "{text}");
 
         std::fs::remove_file(&gone).unwrap();
@@ -415,7 +431,6 @@ mod tests {
     /// A preset's checks in the window as in `summary --preset`: a
     /// `--check` stays on (features.md, "A preset's checks and lifecycles").
     #[test]
-    #[ignore = "open: review 2026-11-29 R9"]
     fn a_preset_leaves_a_check_of_the_command_line_on() {
         let dir = std::env::temp_dir().join(format!("nerka-gui-preset-cli-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -443,10 +458,19 @@ lifecycles
         )
         .unwrap();
         let (lib, checks, sigs) = (app.library.clone(), app.saved_checks.clone(), app.saved_signals.clone());
-        app.tabs[0].use_preset(&ctx, &lib, &p, &checks, &sigs);
+        let given = app.given_names();
+        app.tabs[0].use_preset(&ctx, &lib, &p, &checks, &sigs, &given);
         let on = app.tabs[0].checks_on.clone().unwrap();
         println!("on in the tab: {on:?}");
         assert!(on.contains("mine"), "a --check stays, as in summary --preset");
+        // A preset made here names the saved ones only, and has no line
+        // for a kind with nothing saved (0.3.1 can't read one; an empty
+        // one switched off whatever was made later).
+        let p = app.tabs[0].to_preset("made", &app.checks_to_save(), &app.signals_to_save());
+        assert_eq!(p.checks, Some(vec!["errs".to_owned()]));
+        assert_eq!((&p.lifecycles, &p.signals), (&None, &None));
+        let text = p.serialize();
+        assert!(!text.contains("lifecycles") && !text.contains("signals"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

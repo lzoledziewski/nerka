@@ -305,12 +305,22 @@ pub fn find(name_or_path: &str, dir: Option<&Path>) -> Result<Preset, String> {
     let Some(dir) = dir else {
         return Err(format!("no preset file {name_or_path} (saved presets are left out)"));
     };
-    let (ok, _) = load_dir(dir);
+    let (ok, bad) = load_dir(dir);
     if let Some((_, p)) = ok.iter().find(|(_, p)| p.name.eq_ignore_ascii_case(name_or_path)) {
         return Ok(p.clone());
     }
+    // A saved file of that name that can't be read: its error, not "none
+    // saved" (review 2026-11-28 R8).
+    let stem = |e: &PackError| Path::new(&e.file).file_stem().map(|s| s.to_string_lossy().into_owned());
+    if let Some(e) = bad.iter().find(|e| stem(e).is_some_and(|s| s.eq_ignore_ascii_case(name_or_path))) {
+        return Err(format!("preset '{name_or_path}' can't be read: {e}"));
+    }
     let names: Vec<&str> = ok.iter().map(|(_, p)| p.name.as_str()).collect();
-    let known = if names.is_empty() { "none saved".to_owned() } else { format!("saved: {}", names.join(", ")) };
+    let mut known = if names.is_empty() { "none saved".to_owned() } else { format!("saved: {}", names.join(", ")) };
+    if !bad.is_empty() {
+        let files: Vec<String> = bad.iter().map(|e| e.file.clone()).collect();
+        known += &format!("; can't be read: {}", files.join(", "));
+    }
     Err(format!("no preset '{name_or_path}' ({known}; or give a .{PRESET_EXTENSION} file)"))
 }
 
@@ -712,6 +722,13 @@ mod tests {
         assert_eq!(find(&d.join("p.nerka-preset").display().to_string(), None).unwrap().name, "p");
         assert!(find("q", Some(&d)).unwrap_err().contains("saved: p"));
         assert!(find("p", None).is_err(), "saved ones left out: a file only");
+        // A saved file that can't be read is named with its error, not
+        // "none saved" (review 2026-11-28 R8).
+        std::fs::write(d.join("triage.nerka-preset"), "garbage\n").unwrap();
+        let e = find("triage", Some(&d)).unwrap_err();
+        assert!(e.contains("can't be read") && e.contains("triage.nerka-preset") && e.contains("expected"), "{e}");
+        let e = find("other", Some(&d)).unwrap_err();
+        assert!(e.contains("saved: p") && e.contains("can't be read:") && e.contains("triage.nerka-preset"), "{e}");
         let _ = std::fs::remove_dir_all(&d);
     }
 

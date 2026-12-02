@@ -688,7 +688,12 @@ impl SignalDef {
             return Err(SignalError::Name(format!("'{name}' isn't a name (letters, digits and _, not first a digit)")));
         }
         let group = group.map(str::trim).filter(|g| !g.is_empty()).unwrap_or(name);
+        let text = query;
         let query = Query::compile(query).map_err(SignalError::Query)?;
+        if query.uses_bookmarks() {
+            let pos = text.to_ascii_lowercase().find("bookmark").unwrap_or(0);
+            return Err(SignalError::Query(DslError { msg: crate::lifecycle::NO_BOOKMARKS.into(), pos }));
+        }
         if uses_signals(query.expr()) {
             return Err(SignalError::Query(DslError { msg: "a signal can't use other signals".into(), pos: 0 }));
         }

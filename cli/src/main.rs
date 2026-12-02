@@ -677,6 +677,12 @@ impl PickArgs {
     }
 }
 
+/// Whether `name` was given on this command line (`--check`,
+/// `--lifecycle`, `--signal`), not only saved.
+fn given_here(name: &str) -> bool {
+    GIVEN.get().is_some_and(|g| g.iter().any(|n| n.eq_ignore_ascii_case(name)))
+}
+
 /// The per-user pack directory (if it exists) plus every `--pack`.
 fn library(extra: &[PathBuf]) -> Result<Library> {
     let mut lib = Library::new();
@@ -1108,7 +1114,17 @@ fn lifecycles(
     }
     for def in defs {
         let t = Instant::now();
-        let l = def.lifecycles(&*f, &Progress::new())?;
+        let l = match def.lifecycles(&*f, &Progress::new()) {
+            Ok(l) => l,
+            // A saved one that can't run on this file is left out, said, as
+            // `summary` does; one named or given here is an error (review
+            // 2026-11-28 R13).
+            Err(e) if name.is_none() && !given_here(def.name()) => {
+                eprintln!("nerka: warning: lifecycle '{}': {e} (left out)", def.name());
+                continue;
+            }
+            Err(e) => anyhow::bail!("lifecycle '{}': {e}", def.name()),
+        };
         let took = t.elapsed();
         // Lines per lifecycle matching `count`.
         let counts: Option<Vec<u64>> = hits.as_ref().map(|hits| {
@@ -1269,7 +1285,15 @@ fn checks(
         if name.is_some_and(|want| !n.eq_ignore_ascii_case(want)) {
             continue;
         }
-        let r = r.map_err(|e| anyhow::anyhow!(e))?;
+        let r = match r {
+            Ok(r) => r,
+            // As a lifecycle above (review 2026-11-28 R13).
+            Err(e) if name.is_none() && !given_here(&n) => {
+                eprintln!("nerka: warning: {e} (left out)");
+                continue;
+            }
+            Err(e) => anyhow::bail!(e),
+        };
         if let Some(note) = &r.signal_note {
             eprintln!("check '{}': {note}", r.name);
         }
@@ -1776,6 +1800,11 @@ fn run() -> Result<()> {
     }
     let cli = Cli::parse();
     NO_SAVED.set(cli.no_saved).expect("set once");
+    // Packs are read only by the commands that use them: a typo in a path
+    // would otherwise look like a query that isn't there (review 2026-11-29 R8).
+    if let Some(p) = cli.pack.iter().find(|p| !p.exists()) {
+        anyhow::bail!("--pack {}: no such file or folder", p.display());
+    }
     // A config folder written by an earlier nerka: to this one's formats.
     if let Some(m) = nerka_core::bundle::Store::user().filter(|_| use_saved()).and_then(|s| s.upgrade().message()) {
         eprintln!("nerka: {m}");

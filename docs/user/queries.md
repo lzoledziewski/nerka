@@ -92,6 +92,10 @@ bookmark == B2               # the bookmark's name
 bookmark ~ /fan/             # its name or note
 ```
 
+`bookmark` is for filters and searches: a [check](checks.md),
+[lifecycle](lifecycles.md) or [signal](signals.md) is worked out from the
+file, not from a view's bookmarks, and refuses it.
+
 `@name` is a signal of the tab or command ([Signals](signals.md)); an
 unknown one is an error. `@time` is the line's time where the file knows it
 (DLT, captures): compare it with a quoted date-time, or a time of day

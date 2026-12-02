@@ -127,7 +127,7 @@ const ARGS: &[(&str, &[&str])] = &[
     ("set_filter", &["tab", "query"]),
     ("set_search", &["tab", "query"]),
     ("set_records", &["tab", "records"]),
-    ("bookmark", &["tab", "file", "line", "note", "name", "by"]),
+    ("bookmark", &["tab", "file", "line", "note", "name"]),
     ("add_signal", &["tab", "signal"]),
     ("remove_signal", &["tab", "name"]),
     ("plot", &["tab", "signals", "only"]),
@@ -575,9 +575,7 @@ impl App {
         let view = snap.view();
         let want = str_arg(args, "name");
         // As the tab has them, else as saved (a tab takes the saved flags at first).
-        let on = |c: &nerka_core::check::CheckDef| {
-            t.checks_on.as_ref().map_or(c.is_on(), |on| on.contains(&c.name().to_lowercase()))
-        };
+        let on = |c: &nerka_core::check::CheckDef| t.check_on(c);
         let checks: Vec<Value> = self
             .saved_checks
             .iter()
@@ -860,8 +858,9 @@ impl App {
             "bookmark" => {
                 let row = snap.row(args, "line")?;
                 // The user's own bookmark stays as it is (review 2026-11-29,
-                // R1): an agent's note would read as theirs.
-                if t.bookmarks.contains(row) && t.bookmarks.author(row).is_none() && str_arg(args, "by") != Some("") {
+                // R1): an agent's note would read as theirs. An agent's is
+                // always its own: no `by` (review 2026-11-28 R24).
+                if t.bookmarks.contains(row) && t.bookmarks.author(row).is_none() {
                     let name = t.bookmarks.name(row).unwrap_or_default();
                     return Err(format!(
                         "line {} has the user's bookmark {name}, left as it is: bookmark another line",
@@ -877,7 +876,7 @@ impl App {
                 });
                 if !t.bookmarks.contains(row) {
                     t.bookmarks.toggle(row);
-                    t.bookmarks.set_author(row, str_arg(args, "by").unwrap_or("ai"));
+                    t.bookmarks.set_author(row, "ai");
                 }
                 if let Some(n) = str_arg(args, "note") {
                     t.bookmarks.set_note(row, n);

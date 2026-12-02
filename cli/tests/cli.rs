@@ -653,6 +653,39 @@ fn a_saved_lifecycle_without_its_pack_is_left_out() {
     assert!(err(&o).contains("saved lifecycle 'nav'") && err(&o).contains("(left out)"), "{}", err(&o));
 }
 
+/// A saved lifecycle or check that can't run on this file is left out,
+/// said, as `summary` does; named with `-n`, it is an error (review
+/// 2026-11-28 R13).
+#[test]
+fn a_saved_item_that_cant_run_here_is_left_out() {
+    let d = dir("saved-cant-run");
+    let f = dlt_file(&d);
+    let home = d.join("home");
+    let cfg = home.join("nerka");
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::write(
+        cfg.join("signals"),
+        "lifecycle nav: lines apid == NAV; start payload ~ /route ok/\nlifecycle odd: lines nofield == 1; reset uptime\n",
+    )
+    .unwrap();
+    std::fs::write(
+        cfg.join("checks"),
+        "errs: lines level >= ERROR; exists\norphan: lines level >= ERROR; exists; per gone\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| nerka_at(&home, args);
+    let o = run(&["lifecycles", s(&f)]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(out(&o).contains("nav\t1"), "{}", out(&o));
+    assert!(err(&o).contains("'odd'") && err(&o).contains("(left out)"), "{}", err(&o));
+    assert_eq!(run(&["lifecycles", "-n", "odd", s(&f)]).status.code(), Some(2));
+    let o = run(&["check", s(&f)]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(out(&o).contains("errs\t"), "{}", out(&o));
+    assert!(err(&o).contains("'orphan'") && err(&o).contains("(left out)"), "{}", err(&o));
+    assert_eq!(run(&["check", "-n", "orphan", s(&f)]).status.code(), Some(2));
+}
+
 #[test]
 fn how_the_user_reads_captures_is_used() {
     // Settings → Captures (ports, rules, protocols off) and the protocol
@@ -1285,15 +1318,35 @@ fn marks_add_keeps_the_users_note() {
     assert!(listed.contains("\"note\":\"mine\""), "the user's note is kept: {listed}");
 }
 
-// Review 2026-11-29 (correctness): `bookmark` in a check finds the
-// bookmarks, as in a filter.
+// Review 2026-11-29 R8: a `--pack` path that isn't there is an error, not
+// a library without it.
 #[test]
-#[ignore = "open: review 2026-11-29 R5"]
-fn a_check_on_bookmarks_finds_them() {
+fn a_pack_path_that_isnt_there_is_said() {
+    let d = dir("pack-missing");
+    let f = dlt_file(&d);
+    let o = nerka(&["--pack", s(&d.join("nopack")), "filter", "-c", "raw ~ /x/", s(&f)]);
+    assert_eq!(o.status.code(), Some(2));
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert!(e.contains("--pack") && e.contains("nopack") && e.contains("no such file"), "{e}");
+}
+
+// Review 2026-11-29 R5: `bookmark` in a check, a lifecycle or a signal was
+// accepted and never matched (they are worked out from the file, without
+// the view's bookmarks): refused, saying so; a filter still finds them.
+#[test]
+fn bookmark_in_a_check_lifecycle_or_signal_is_refused() {
     let d = dir("check-bookmark");
     let f = dlt_file(&d);
     assert!(nerka(&["marks", "--add", "2", "--note", "x", s(&f)]).status.success());
     assert_eq!(out(&nerka(&["filter", "-c", "bookmark", s(&f)])).trim(), "1");
-    let o = nerka(&["--check", "b: lines bookmark; exists", "check", s(&f)]);
-    assert!(out(&o).contains("1x"), "{}", out(&o));
+    for args in [
+        &["--check", "b: lines bookmark; exists", "check"][..],
+        &["--lifecycle", "b: lines bookmark; reset uptime", "lifecycles"][..],
+        &["--signal", "b=bookmark AND /(?<b>\\w+)/", "filter", "-c", "@b == x"][..],
+    ] {
+        let o = nerka(&[args, &[s(&f)]].concat());
+        let e = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {e}");
+        assert!(e.contains("'bookmark' can't be used here, only in a filter"), "{args:?}: {e}");
+    }
 }
