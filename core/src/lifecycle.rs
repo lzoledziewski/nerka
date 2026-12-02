@@ -99,12 +99,7 @@ impl Rule {
         let t = text.trim();
         let lead = text.len() - text.trim_start().len();
         let Some(inner) = t.strip_prefix('{') else {
-            let q = Query::compile(t).map_err(|e| DslError { pos: e.pos + lead, ..e })?;
-            if q.uses_bookmarks() {
-                let at = t.to_ascii_lowercase().find("bookmark").unwrap_or(0);
-                return Err(DslError { msg: NO_BOOKMARKS.into(), pos: lead + at });
-            }
-            return Ok(Rule::Nfd(q));
+            return Query::compile(t).map(Rule::Nfd).map_err(|e| DslError { pos: e.pos + lead, ..e });
         };
         let Some(inner) = inner.strip_suffix('}') else {
             return Err(DslError { msg: "expected '}' after the library query".into(), pos: lead + t.len() });
@@ -195,16 +190,15 @@ impl Rule {
             params.iter().map(|(k, v)| (k.clone(), ParamValue { value: v.clone(), raw: false })).collect();
         let e = crate::pack::expand(&sel, lib, &values).map_err(|e| e.to_string())?;
         let q = Query::compile(&e.nfd).map_err(|e| format!("{id}: {}", e.msg))?;
-        if q.uses_bookmarks() {
-            return Err(format!("{id}: {NO_BOOKMARKS}"));
-        }
         Ok(Rule::Library { id: id.clone(), params: params.clone(), query: Some(q) })
     }
 }
 
 /// Why a check's, lifecycle's or signal's query can't use `bookmark`: they
 /// are worked out from the file, the bookmarks are a view's (review
-/// 2026-11-29 R5: it was accepted and never matched).
+/// 2026-11-29 R5: it was accepted and never matched). Said when one runs,
+/// not when it is read: a saved one written before stays in its file
+/// (review 2026-12-03: refused when read, the GUI's next save dropped it).
 pub(crate) const NO_BOOKMARKS: &str = "'bookmark' can't be used here, only in a filter (checks, lifecycles and signals are worked out from the file, without the bookmarks)";
 
 /// A spec's clauses: its text split at each `;` that isn't inside a library
@@ -782,6 +776,7 @@ impl LifecycleDef {
 
     fn hits(&self, q: &Option<Rule>, source: &dyn LogSource, progress: &Progress) -> crate::Result<Vec<LineNo>> {
         match q.as_ref().and_then(Rule::query) {
+            Some(q) if q.uses_bookmarks() => Err(crate::Error::Format(NO_BOOKMARKS.into())),
             Some(q) => {
                 let q = q.clone().bind(source.schema())?;
                 // Windows (`before(30s, …)`) are found before the scan.

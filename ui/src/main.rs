@@ -3682,6 +3682,10 @@ fn term_lines(terms: &[Term]) -> Vec<ChipLine<'_>> {
 fn keep_agent_signal(tab: &mut Tab, saved: &mut Signals, log: &mut [agent::Activity], name: &str) -> bool {
     let Some(k) = tab.agent_signals.iter().position(|d| d.name() == name) else { return false };
     saved.set(tab.agent_signals.remove(k));
+    // On in its tab, where it was (review 2026-12-03).
+    if let Some(on) = &mut tab.signals_on {
+        on.insert(name.to_lowercase());
+    }
     tab.remember_agent_signals();
     for a in log {
         if matches!(&a.undo, Some(agent::Undo::Signal { name: n, paths }) if n == name && *paths == tab.paths) {
@@ -6482,6 +6486,8 @@ impl App {
         let mut save_checks = false;
         // A check renamed or removed: every tab's set follows.
         let mut checks_renamed: Option<(String, Option<String>)> = None;
+        // A signal renamed: likewise.
+        let mut signal_renamed: Option<(String, String)> = None;
         let mut fibex_action = None;
         let show_bookmarks = self.show_bookmarks;
         let mut focus_search = std::mem::take(&mut self.focus_search);
@@ -6679,6 +6685,18 @@ impl App {
             }
             if let Some(name) = &out.adopted {
                 self.session_signals.adopt(name);
+                // A new one is on in this tab, as a new check is; a renamed
+                // one keeps its place in every tab (review 2026-12-03: off
+                // in a tab that had chosen its signals).
+                match &out.was {
+                    None => {
+                        if let Some(on) = &mut tab.signals_on {
+                            on.insert(name.to_lowercase());
+                        }
+                    }
+                    Some(old) if !old.eq_ignore_ascii_case(name) => signal_renamed = Some((old.clone(), name.clone())),
+                    Some(_) => {}
+                }
             }
             // An agent's signal kept (owner, 2026-11-26): a saved one, the
             // user's; or taken off the tab.
@@ -6957,6 +6975,15 @@ impl App {
             // Every tab's queries take the pack's new signals: line.
             for t in &mut self.tabs {
                 t.picks.refresh(&self.library);
+            }
+        }
+        if let Some((old, new)) = signal_renamed {
+            for t in &mut self.tabs {
+                if let Some(on) = &mut t.signals_on
+                    && on.remove(&old.to_lowercase())
+                {
+                    on.insert(new.to_lowercase());
+                }
             }
         }
         if let Some((old, new)) = checks_renamed {
@@ -9684,6 +9711,40 @@ v=60
         t.toggle_bookmark();
         assert!(!t.bookmarks.contains(1));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review 2026-12-03 (correctness): a tab with its own choice of
+    /// signals (a box switched, a preset used) had an agent's signal the
+    /// user kept off; a new one from the panel is put on there the same
+    /// way (`out.adopted`).
+    #[test]
+    fn a_signal_kept_after_the_tab_chose_is_on_there() {
+        let dir = std::env::temp_dir().join(format!("nerka-gui-kept-on-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("one.log");
+        std::fs::write(&log, LOG).unwrap();
+        let ctx = egui::Context::default();
+        let (mut saved, _) = Signals::parse_text("err=/(?<err>ERROR)/");
+        let mut one = Tab::open(&ctx, log, &SearchPrefs::default());
+        settle(&mut one, &ctx);
+        one.switch_signal(&saved, "err", false);
+        one.agent_signals.push(nerka_core::SignalDef::parse_spec("warn=/(?<warn>WARN)/").unwrap());
+        assert!(keep_agent_signal(&mut one, &mut saved, &mut [], "warn"));
+        assert!(one.signal_on(saved.get("warn").unwrap()), "{:?}", one.signals_on);
+        assert!(!one.signal_on(saved.get("err").unwrap()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review 2026-12-03 (correctness): `bookmark` refused when read made
+    /// the GUI's next save drop the line; it is refused when it runs, and
+    /// stays in the file.
+    #[test]
+    fn a_saved_definition_using_bookmark_survives_a_save() {
+        let mut app = App::default();
+        let text = "lifecycle marked: lines bookmark; reset uptime\nv=/user(?<v>[0-9]+)/\n";
+        assert_eq!(app.take_signals_text(text), None);
+        let written = app.signals_text_to_write(text);
+        assert!(written.contains("lifecycle marked") && written.contains("bookmark"), "{written}");
     }
 
     /// A preset names the checks and lifecycles on in its tab

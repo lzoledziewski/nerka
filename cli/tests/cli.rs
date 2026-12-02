@@ -1342,7 +1342,7 @@ fn bookmark_in_a_check_lifecycle_or_signal_is_refused() {
     for args in [
         &["--check", "b: lines bookmark; exists", "check"][..],
         &["--lifecycle", "b: lines bookmark; reset uptime", "lifecycles"][..],
-        &["--signal", "b=bookmark AND /(?<b>\\w+)/", "filter", "-c", "@b == x"][..],
+        &["--signal", "b=bookmark AND /(?<b>\\d+)/", "filter", "-c", "@b > 0"][..],
     ] {
         let o = nerka(&[args, &[s(&f)]].concat());
         let e = String::from_utf8_lossy(&o.stderr);

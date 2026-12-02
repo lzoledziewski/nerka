@@ -640,6 +640,9 @@ impl CheckDef {
         let Some(q) = rule.query() else {
             return Err(self.fail(format!("library query {} isn't loaded (load its pack)", rule.text())));
         };
+        if q.uses_bookmarks() {
+            return Err(self.fail(crate::lifecycle::NO_BOOKMARKS.into()));
+        }
         let q = q.clone().with_signals(signals).and_then(|q| q.bind(source.schema())).map_err(|e| self.fail(e.msg))?;
         let filter = Filter::Query(q).prepare(source, progress)?;
         scan(source, &filter, progress)

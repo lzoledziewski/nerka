@@ -226,6 +226,9 @@ pub struct Output {
     pub saved_changed: bool,
     /// The signal the form added or updated (by name).
     pub adopted: Option<String>,
+    /// With `adopted`: the name the signal had before an edit (`None`: a
+    /// new one), so the tabs' choices follow it.
+    pub was: Option<String>,
     /// Show this check in the Checks pane (a check's signal was clicked).
     pub open_check: Option<String>,
     /// A profile's signal was clicked: open Settings → Profiles….
@@ -874,6 +877,7 @@ pub fn signals_panel(ui: &mut egui::Ui, st: &mut SignalsUi, input: Input<'_>) ->
                                     let scope = old.map(|o| o.scope()).unwrap_or_default();
                                     let on = old.is_none_or(|o| o.is_on());
                                     let def = def.with_on(on);
+                                    out.was = st.editing.clone();
                                     if let Some(old) = st.editing.take()
                                         && old != def.name()
                                     {

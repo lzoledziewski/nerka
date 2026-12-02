@@ -2,6 +2,26 @@
 
 The dated log of the project, newest first; append-only: add an entry at the top when `status.md` changes. Moved from `status.md` on 2026-11-10, word for word: its "Last update" line (each update with the ones before it) and its "Next steps" as they stood then, which tell what was built when and why. Where the moved text says "above", "below" or "this file", it means the old `status.md`: its sections are now `status.md` (state, pending decisions, limitations, licensing), `gui-decisions.md`, `features.md` and `history.md`.
 
+## 2026-12-03
+
+Before the release: the owner chose which open findings to fix and
+accepted the other S2s for it (`review/2026-11-29-findings.md` →
+"Before the release"). Fixed: a missing `--pack`, an unreadable preset,
+saved items that can't run, `bookmark` in checks, lifecycles and signals
+(refused when they run), presets naming saved items only (and no line
+for a kind with nothing saved), errors of `--session` / `--restore` on
+stderr, no `by` for an agent's bookmark. A short correctness and
+architecture review of the commits since the last one: the signal and
+session fixes it found are in; a DLT row's `raw` beside a text log is a
+question for the owner. Sessions: the presets and plots inside are of a
+stated format, upgraded before they are read; a relative path is the
+session file's folder's. Benchmark baseline `bench-2026-12-02.tsv`.
+
+## 2026-12-02
+
+A new bookmark is named after the text selected on its line; a Δt too
+long for its span goes on a row below (owner; `gui-decisions.md`).
+
 ## 2026-12-01
 
 After review 2026-11-29: R6 decided (owner: option A) and built, a text

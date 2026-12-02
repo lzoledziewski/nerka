@@ -247,7 +247,9 @@ rest of the session opens. `nerka-gui --restore` opens the newest one.
 
 They are kept for this computer only: `%LOCALAPPDATA%\nerka\recent` on
 Windows, `$XDG_STATE_HOME/nerka/recent` (`~/.local/state/nerka/recent`)
-elsewhere, a `*.nerka-session` text file each; `--session FILE` opens one.
+elsewhere, a `*.nerka-session` text file each; `--session FILE` opens one
+(a file path in it that isn't absolute is read from the session file's
+folder; what can't be opened is said in the window and on the terminal).
 
 ## Keys
 

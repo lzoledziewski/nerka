@@ -59,7 +59,15 @@
 //! line of its file, as the gutter numbers it, so it holds when a file is
 //! gone or the files come in another order (review 2026-11-29, R4). A
 //! `check` or `signal` line (written before 2026-11-29: a definition of
-//! the session only) is skipped.
+//! the session only) is skipped. A relative PATH is relative to the
+//! session file's folder.
+//!
+//! **Formats inside:** a session of format 1 holds presets of format 1 and
+//! plots of format 1 ([`embedded_formats`]); they are brought to the
+//! current formats with [`crate::bundle::upgrade`] before they are read.
+//! A migration step for presets or plots (`bundle::STEPS`) therefore needs
+//! a new session format too, written with the new formats inside (a test
+//! fails until it has one).
 
 use crate::LineNo;
 use crate::pack::PackError;
@@ -71,6 +79,16 @@ use std::path::{Path, PathBuf};
 pub const EXTENSION: &str = "nerka-session";
 /// The format written; a file of a newer one is refused.
 pub const VERSION: u32 = 1;
+
+/// The formats of the presets and plots inside a session of format
+/// `version` (review 2026-12-03: without, a later preset or plot format
+/// couldn't read the ones kept in sessions).
+pub fn embedded_formats(version: u32) -> (u32, u32) {
+    // A row per session format, from 1.
+    const FORMATS: [(u32, u32); VERSION as usize] = [(1, 1)];
+    FORMATS[(version.clamp(1, VERSION) - 1) as usize]
+}
+
 /// How many recent sessions are kept.
 pub const RECENT_MAX: usize = 15;
 
@@ -166,7 +184,7 @@ impl Workspace {
         self.tabs.iter().map(|t| t.files.clone()).collect()
     }
 
-    /// Read `path`.
+    /// Read `path`; a relative file path is relative to its folder.
     pub fn load(path: &Path) -> Result<Workspace, PackError> {
         let file = path.display().to_string();
         let text = std::fs::read_to_string(path).map_err(|e| PackError {
@@ -174,7 +192,13 @@ impl Workspace {
             pos: None,
             msg: e.to_string(),
         })?;
-        parse(&file, &text)
+        let mut ws = parse(&file, &text)?;
+        if let Some(dir) = path.parent() {
+            for f in ws.tabs.iter_mut().flat_map(|t| t.files.iter_mut()).filter(|f| f.is_relative()) {
+                *f = dir.join(&*f);
+            }
+        }
+        Ok(ws)
     }
 
     /// Write to `path` (directories are created).
@@ -229,10 +253,17 @@ pub fn parse(file: &str, text: &str) -> Result<Workspace, PackError> {
             let (l, c) = e.pos.unwrap_or((0, 0));
             err_at(n - 1 + l, c + tag.len() + 1, format!("its {what}: {}", e.msg))
         };
+        // In the current formats first (a no-op while they are those).
+        let (preset_format, plot_format) = embedded_formats(version);
+        let upgraded = |kind, from, n: usize, text: &str| {
+            crate::bundle::upgrade(kind, from, text).map_err(|e| err(n, format!("its {kind}: {e}")))
+        };
         if let Some((n, text)) = preset {
+            let text = upgraded(crate::bundle::Kind::Preset, preset_format, n, &text)?;
             t.preset = Some(parse_preset(file, &text).map_err(|e| inside(n, "preset:", "preset", e))?);
         }
         if let Some((n, text)) = plot {
+            let text = upgraded(crate::bundle::Kind::Plot, plot_format, n, &text)?;
             t.plot = Some(parse_plot(file, &text).map_err(|e| inside(n, "plot:", "plot", e))?);
         }
         ws.tabs.push(t);
@@ -285,9 +316,10 @@ pub fn parse(file: &str, text: &str) -> Result<Workspace, PackError> {
             ("merge", Some((t, ..))) => t.merge = true,
             ("line", Some((t, ..))) => t.line = Some(number("a line number")? - 1),
             ("at", Some((t, ..))) => {
-                let nums: Vec<u64> =
-                    value.split_whitespace().filter_map(|w| w.parse().ok()).filter(|v| *v > 0).collect();
-                let [k, l] = nums[..] else {
+                // Exactly two numbers, both from 1 (`at 0 2 7` isn't file 2).
+                let nums: Option<Vec<u64>> =
+                    value.split_whitespace().map(|w| w.parse().ok().filter(|v: &u64| *v > 0)).collect();
+                let Some(&[k, l]) = nums.as_deref() else {
                     return Err(err(n, "`at` needs a file number and its line, both from 1".into()));
                 };
                 t.at = Some((k as usize - 1, l - 1));
@@ -389,6 +421,40 @@ pub fn keep_recent(dir: &Path, ws: &Workspace, replace: Option<&Path>) -> std::i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A preset or plot migration step needs a session format whose
+    /// presets and plots are the new ones (review 2026-12-03).
+    #[test]
+    fn a_session_holds_presets_and_plots_of_the_current_formats() {
+        use crate::bundle::Kind;
+        assert_eq!(embedded_formats(VERSION), (Kind::Preset.format(), Kind::Plot.format()));
+    }
+
+    /// Review 2026-12-03 (correctness): `at` takes two numbers from 1, no
+    /// more, none dropped.
+    #[test]
+    fn at_with_a_zero_or_a_third_number_is_an_error() {
+        for bad in ["at 0 2 7", "at 1 2 3", "at 0 5", "at x 5"] {
+            let r = parse("s", &format!("nerka-session 1\ntab\nfile a\nfile b\n{bad}\n"));
+            assert!(r.is_err(), "{bad}: {:?}", r.map(|w| w.tabs[0].at));
+        }
+        let ws = parse("s", "nerka-session 1\ntab\nfile a\nfile b\nat 2 7\n").unwrap();
+        assert_eq!(ws.tabs[0].at, Some((1, 6)));
+    }
+
+    /// A relative path is the session file's folder's: a session handed
+    /// over with its logs beside it opens them.
+    #[test]
+    fn a_relative_path_is_relative_to_the_session_file() {
+        let dir = std::env::temp_dir().join(format!("nerka-session-rel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = dir.join("ticket.nerka-session");
+        let abs = if cfg!(windows) { r"C:\logs\b.log" } else { "/logs/b.log" };
+        std::fs::write(&s, format!("nerka-session 1\ntab\nfile logs/a.log\nfile {abs}\n")).unwrap();
+        let ws = Workspace::load(&s).unwrap();
+        assert_eq!(ws.tabs[0].files, [dir.join("logs/a.log"), PathBuf::from(abs)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn sample() -> Workspace {
         let preset =
@@ -506,7 +572,9 @@ mod tests {
     fn recent_sessions_keep_the_newest_once_per_files() {
         let dir = std::env::temp_dir().join(format!("nerka-recent-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let tab = |f: &str| Tab { files: vec![PathBuf::from(f)], ..Tab::default() };
+        // Absolute, as the window writes them (a relative one is the
+        // session file's folder's).
+        let tab = |f: &str| Tab { files: vec![std::env::temp_dir().join(f)], ..Tab::default() };
         let ws = |f: &str| Workspace { tabs: vec![tab(f)], ..Workspace::default() };
         let pause = || std::thread::sleep(std::time::Duration::from_millis(20));
         assert_eq!(keep_recent(&dir, &Workspace::default(), None).unwrap(), None, "no tabs: not kept");
@@ -521,7 +589,10 @@ mod tests {
         assert!(!a.exists());
         let (list, errors) = recent(&dir);
         assert!(errors.is_empty(), "{errors:?}");
-        let names: Vec<_> = list.iter().map(|r| r.workspace.tabs[0].files[0].display().to_string()).collect();
+        let names: Vec<_> = list
+            .iter()
+            .map(|r| r.workspace.tabs[0].files[0].file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
         assert_eq!(names, ["a.log", "b.log"], "newest first");
         assert_eq!(list[0].workspace.tabs[0].line, Some(7));
         // Restored from b and changed: in its place.
@@ -536,7 +607,7 @@ mod tests {
         }
         let (list, _) = recent(&dir);
         assert_eq!(list.len(), RECENT_MAX);
-        assert_eq!(list[0].workspace.tabs[0].files[0], PathBuf::from(format!("{}.log", RECENT_MAX + 2)));
+        assert_eq!(list[0].workspace.tabs[0].files[0], std::env::temp_dir().join(format!("{}.log", RECENT_MAX + 2)));
         // A file that doesn't read is said, the others listed.
         std::fs::write(dir.join(format!("0-0.{EXTENSION}")), "junk\n").unwrap();
         let (list, errors) = recent(&dir);
