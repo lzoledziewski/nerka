@@ -2,6 +2,20 @@
 
 The dated log of the project, newest first; append-only: add an entry at the top when `status.md` changes. Moved from `status.md` on 2026-11-10, word for word: its "Last update" line (each update with the ones before it) and its "Next steps" as they stood then, which tell what was built when and why. Where the moved text says "above", "below" or "this file", it means the old `status.md`: its sections are now `status.md` (state, pending decisions, limitations, licensing), `gui-decisions.md`, `features.md` and `history.md`.
 
+## 2026-12-01
+
+After review 2026-11-29: R6 decided (owner: option A) and built, a text
+line beside a DLT is its own line to queries (`raw`, `payload`), in JSON
+`raw` and to patterns; recent sessions fixed before the format ships
+(R4: a tab's line as its file's line, a sorted one-file tab sorted again;
+R10: private on Unix; R13, R18: error positions, line breaks in names).
+`status.md`'s "Last update" holds the latest update only (11-28 R31).
+
+## 2026-11-30
+
+The plot is shown or hidden for the window, each tab keeping its lanes
+(owner; `gui-decisions.md`).
+
 ## 2026-11-29
 
 Plain signals are switched per tab, as lifecycles and checks are, and a

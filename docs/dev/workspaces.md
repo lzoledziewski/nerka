@@ -79,9 +79,15 @@ built (2026-11-29, below); named ones and the CLI are not.
   `--screenshot`, not without tabs; a killed process keeps nothing);
   **🕘 Recent** next to 📂 Open… and in a window without tabs (one picked
   opens here without tabs, else in a new window with `--session FILE`);
-  `nerka-gui --restore`, `--session FILE`. A restored tab's line is its
-  current line again (`Tab::reopen_select`), so keeping it again keeps
-  the same line.
+  `nerka-gui --restore`, `--session FILE`.
+- **Since (2026-11-29 to 12-01):** a tab is an anonymous preset and plot,
+  checks, lifecycles and signals by name only (above); the plot shown is
+  the window's (`show plot`; owner, 2026-11-30); a tab's line is saved as
+  its file and that file's own line (`at K N`), found by path once the
+  files are read and centred (review R4); a one-file tab sorted by time is
+  sorted again; the recent folder is private on Unix (R10); errors at
+  their line (R13). Older files still read (`line N`, `show-plot`,
+  `check` / `signal` skipped).
 - **Open, to confirm:** the UI says *session* (the
   owner's word) and **🕘 Recent**; every tab reopens at once; the window's
   name is kept (`name`), used when the window has none; columns and the
