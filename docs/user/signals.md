@@ -142,7 +142,9 @@ which no zoom shows apart, are *4 changes at the same time*.
   can't be told apart any closer: a few tenths of a millisecond across
   the plot for dated times (a DLT trace, a dated log), 1 ns for times from 0.
 - **Time cursors:** right-click → place cursor A, B, …; Δt between them is
-  shown (like a logic analyser). Drag a cursor to move it. Clicked near a
+  shown (like a logic analyser); one too long for the space between two
+  close cursors or bookmarks goes on a row below, with a tick up to its
+  span, and every span shows its Δt on hover. Drag a cursor to move it. Clicked near a
   change of a signal (the lane under the pointer first, else any lane),
   the menu also offers **Place cursor C at the change of @gear**: exactly
   where the value changed.
