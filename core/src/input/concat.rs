@@ -191,7 +191,11 @@ impl Concat {
         let map = SchemaMap::new(&lead, &schemas, &[]);
         let fields = parts.iter().zip(&quals).map(|(p, q)| map.ids(q, p.schema())).collect();
         let mut schema = map.schema;
-        let convert = parts.iter().map(|p| mixed && p.columns() != MIXED_COLUMNS).collect();
+        // In the mixed layout already (a capture of several protocols): by
+        // the columns' names, whatever their widths.
+        let laid_out =
+            |p: &dyn LogSource| p.columns().iter().map(|c| &c.name).eq(MIXED_COLUMNS.iter().map(|c| &c.name));
+        let convert = parts.iter().map(|p| mixed && !laid_out(p.as_ref())).collect();
         let text: Vec<bool> = parts.iter().map(|p| mixed && is_text(p.as_ref())).collect();
         let columns = if mixed { MIXED_COLUMNS.to_vec() } else { first.columns().to_vec() };
         schema.push(FieldDef::new(FILE_FIELD, FieldKind::Str, false));
@@ -203,7 +207,59 @@ impl Concat {
         let files = short_names(&parts.iter().map(|p| p.name()).collect::<Vec<_>>());
         let name = parts.iter().map(|p| p.name()).collect::<Vec<_>>().join(" + ");
         let data_id = super::new_data_id();
-        Ok(Concat { name, parts, starts, files, total, schema, mixed, mapped, columns, fields, convert, text, data_id })
+        let mut whole = Concat {
+            name,
+            parts,
+            starts,
+            files,
+            total,
+            schema,
+            mixed,
+            mapped,
+            columns,
+            fields,
+            convert,
+            text,
+            data_id,
+        };
+        whole.size_info();
+        Ok(whole)
+    }
+
+    /// The mixed layout's `info` as wide as its rows need (2026-12-03: it
+    /// was 46 characters beside a DLT's ~25, empty for text): the
+    /// widest in a sample of each converted part's rows, at most
+    /// [`MIXED_COLUMNS`]' (room for any protocol), which a part mixed
+    /// already keeps; a text part has none.
+    fn size_info(&mut self) {
+        /// Rows sampled per part, spread over it.
+        const SAMPLE: u64 = 256;
+        if !self.mixed {
+            return;
+        }
+        let most = MIXED_COLUMNS[2].width;
+        let mut w = MIXED_COLUMNS[2].name.len() as u16;
+        for k in 0..self.parts.len() {
+            if !self.convert[k] {
+                w = most;
+            }
+            if w >= most {
+                break;
+            }
+            if self.text[k] {
+                continue;
+            }
+            let n = self.parts[k].line_count();
+            let step = (n / SAMPLE).max(1);
+            for l in (0..n).step_by(step as usize).take(SAMPLE as usize) {
+                if let Some(row) = self.part_bytes(k, l) {
+                    let row = String::from_utf8_lossy(&row);
+                    let info = row.split('\t').nth(2).unwrap_or_default().chars().count();
+                    w = w.max(info.min(most as usize) as u16);
+                }
+            }
+        }
+        self.columns[2].width = w;
     }
 
     /// Whether parts of different protocols share the mixed layout.

@@ -614,4 +614,8 @@ fn a_text_line_beside_a_dlt_is_its_payload() {
     let nav = q(r"raw ~ /\tNAV\t/");
     let shifted: Vec<LineNo> = run_on(&alone, &nav).iter().map(|r| r + 2).collect();
     assert_eq!((run_on(&both, &nav), shifted.len()), (shifted, 1));
+    // `info` as wide as the DLT rows' (owner, 2026-12-03: 46 was wide).
+    let info = both.line_text(2).unwrap().split('\t').nth(2).unwrap().chars().count();
+    assert_eq!(info, "0.0000 ECU1 NAV CTX warn".len(), "{:?}", both.line_text(2));
+    assert_eq!(both.columns()[2].width as usize, info);
 }
