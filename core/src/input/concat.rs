@@ -244,11 +244,12 @@ impl Concat {
         Some(Cow::Owned(out))
     }
 
-    /// Part `k`'s line `l` as queries see `raw`: a text part's own line
-    /// (owner, 2026-12-01, R6: the same alone and beside a DLT); another
-    /// kind's row as the whole shows it, as alone it is its row as shown.
+    /// Part `k`'s line `l` as queries see `raw`: the part's own, whatever
+    /// its kind, so a file's line is the same alone and in any view (owner,
+    /// 2026-12-01, R6, for text; 2026-12-03, for every kind: a DLT row was
+    /// the mixed row beside a text log). The mixed row is for display.
     fn part_raw(&self, k: usize, l: LineNo) -> Option<Cow<'_, [u8]>> {
-        if self.text[k] { self.parts[k].raw_bytes(l) } else { self.part_bytes(k, l) }
+        self.parts[k].raw_bytes(l)
     }
 
     /// Part `k`'s detailed line, in the mixed layout when it needs one.
@@ -573,7 +574,8 @@ impl LogSource for View<'_> {
         self.part().uptime(line)
     }
 
-    // A text part's `raw` is its own bytes in the mixed layout too (R6).
+    // A part's `raw` is its own bytes in the mixed layout too (R6), so its
+    // bytes are what the fast path scans.
     fn contiguous(&self) -> Option<&[u8]> {
         self.part().contiguous()
     }

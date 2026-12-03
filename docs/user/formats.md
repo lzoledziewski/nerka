@@ -192,8 +192,10 @@ nerka-gui ecu1.dlt ecu2.dlt bus.pcap
   [profile](#profiles)) joins DLT files and captures: its rows show its own
   time, `TEXT` as their `proto` (`proto == TEXT`) and the line as the
   payload; its level is read from the line as usual. Queries see each line
-  as in its own file: `payload` and `raw` are the line itself, so a query
-  finds the same text lines alone and beside a DLT. Text without a time
+  as in its own file: a text line's `payload` and `raw` are the line
+  itself, and a DLT or capture row's `raw` is its row as that file shows
+  it alone, so a query finds the same lines of a file alone and beside
+  others (the view's shared columns are for display). Text without a time
   doesn't mix with them; the GUI opens such files as separate tabs and
   says why.
 - **Sort by time** puts the lines of all a view's files in the order of

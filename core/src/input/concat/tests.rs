@@ -370,9 +370,13 @@ fn messages_of_different_protocols_share_the_mixed_layout() {
     // The captures' `net.*` fields; the `.dlt` file has none.
     assert_eq!(run_on(&all, &q("net.port == 41000")), [2, 3, 5, 6]);
     assert_eq!(run_on(&all, &q("net.src == 10.0.0.1")), [2, 3, 4, 5, 6]);
-    // `raw` is the line as shown, on both paths.
-    assert_eq!(run_on(&all, &re("\tSENS\t150\t")), [2, 5]);
-    assert_eq!(run_on(&all, &q(r#"raw ~ /^\S+ \S+\tDLT\t/"#)), [0, 1, 4]);
+    // `raw` is each file's own row, as alone (owner, 2026-12-03): the
+    // mixed row only where the file is mixed alone (the capture of both),
+    // on both paths.
+    assert_eq!(run_on(&all, &re("\tSENS\t150\t")), [5]);
+    assert_eq!(run_on(&all, &re("\t150\thot")), [2, 5]);
+    assert_eq!(run_on(&all, &q(r#"raw ~ /^\S+ \S+\tDLT\t/"#)), [4]);
+    assert_eq!(run_on(&all, &q(r"raw ~ /\tNAV\t/")), [0]);
 
     // Interleaved by time, too.
     let merged = crate::input::merged::Merged::new(all, &crate::Progress::new()).unwrap();
@@ -602,4 +606,12 @@ fn a_text_line_beside_a_dlt_is_its_payload() {
     assert_eq!(run_on(&both, &q("proto == TEXT")), [0, 1]);
     assert_eq!(run_on(&both, &q("payload ~ /cache miss/")), [0], "the payload column shows it");
     assert_eq!(run_on(&both, &q(r"raw ~ /^\d{4}-\d\d-\d\d \S+ WARN/")), [0], "raw as alone");
+    // A DLT row's `raw` is its own too, not the mixed row the view draws
+    // (owner, 2026-12-03); a query finds the same DLT rows alone and here.
+    let alone = DltFile::from_bytes("a.dlt", dlt_bytes(&["NAV"]));
+    assert_eq!(both.raw_bytes(2), alone.raw_bytes(0));
+    assert_ne!(both.raw_bytes(2), both.line_bytes(2), "the view draws the mixed row");
+    let nav = q(r"raw ~ /\tNAV\t/");
+    let shifted: Vec<LineNo> = run_on(&alone, &nav).iter().map(|r| r + 2).collect();
+    assert_eq!((run_on(&both, &nav), shifted.len()), (shifted, 1));
 }
