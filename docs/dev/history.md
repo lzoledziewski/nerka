@@ -4,6 +4,21 @@ The dated log of the project, newest first; append-only: add an entry at the top
 
 ## 2026-12-03
 
+0.4.0 prepared (a release; PR, merge and tag `v0.4.0` once CI is green):
+the CLI using nerka-gui's saved settings and `nerka summary`, presets
+naming their tab's checks, lifecycles and signals (switched per tab),
+recent sessions (`nerka-gui --restore`, `--session`; format
+`nerka-session 1`), the plot shown per window, a text log beside a DLT
+read as its own lines, bookmarks named after the selected text, Δt
+labels that don't fit on rows below, local time by default in the CLI;
+the review 2026-11-29's fixes. A minor version (owner): presets saved
+now aren't read by 0.3.1, the CLI's time default changed, an agent can't
+change the user's bookmarks.
+
+A DLT or capture row's `raw` in a view of several files is its file's
+own, as alone (owner: each file's own row; the mixed row is for
+display), as a text line's is since 12-01.
+
 Before the release: the owner chose which open findings to fix and
 accepted the other S2s for it (`review/2026-11-29-findings.md` →
 "Before the release"). Fixed: a missing `--pack`, an unreadable preset,
@@ -12,8 +27,7 @@ saved items that can't run, `bookmark` in checks, lifecycles and signals
 for a kind with nothing saved), errors of `--session` / `--restore` on
 stderr, no `by` for an agent's bookmark. A short correctness and
 architecture review of the commits since the last one: the signal and
-session fixes it found are in; a DLT row's `raw` beside a text log is a
-question for the owner. Sessions: the presets and plots inside are of a
+session fixes it found are in. Sessions: the presets and plots inside are of a
 stated format, upgraded before they are read; a relative path is the
 session file's folder's. Benchmark baseline `bench-2026-12-02.tsv`.
 
