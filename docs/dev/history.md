@@ -13,7 +13,10 @@ read as its own lines, bookmarks named after the selected text, Δt
 labels that don't fit on rows below, local time by default in the CLI;
 the review 2026-11-29's fixes. A minor version (owner): presets saved
 now aren't read by 0.3.1, the CLI's time default changed, an agent can't
-change the user's bookmarks.
+change the user's bookmarks. Verified: the review gate `--full` on
+Windows, fmt, clippy and the tests in the Linux VM (also after the
+mixed view's `info` column was sized to its rows), the release build
+started.
 
 A DLT or capture row's `raw` in a view of several files is its file's
 own, as alone (owner: each file's own row; the mixed row is for
@@ -100,6 +103,8 @@ they start, as the GUI does. Verified: the workspace's tests, clippy and
 the review gate on Windows.
 
 ## 2026-11-27
+
+0.3.1 released: merged into `main`, tagged `v0.3.1`.
 
 0.3.1 prepared (a release; PR, merge and tag `v0.3.1` once CI is green):
 what 2026-11-26 lists after 0.3.0. Verified: the review gate `--full`
