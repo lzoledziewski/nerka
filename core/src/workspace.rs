@@ -395,8 +395,13 @@ pub fn keep_recent(dir: &Path, ws: &Workspace, replace: Option<&Path>) -> std::i
     if ws.tabs.is_empty() {
         return Ok(None);
     }
+    // A name of its own: the time, the process, and a count within it, so
+    // two kept in one millisecond don't write over each other (a test
+    // keeping 18 in a row lost some on a fast machine).
+    static KEPT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = KEPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
-    let path = dir.join(format!("{stamp:015}-{}.{EXTENSION}", std::process::id()));
+    let path = dir.join(format!("{stamp:015}-{}-{n:06}.{EXTENSION}", std::process::id()));
     // Every log's path and filter: the user's only on Unix (R10).
     crate::private_dir(dir)?;
     crate::write_private(&path, ws.serialize())?;
@@ -566,6 +571,29 @@ mod tests {
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!((mode(&dir), mode(&f)), (0o700, 0o600));
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Two sessions kept in one millisecond are both kept (0.4.0's release
+    /// run lost some on Linux: one name for both).
+    #[test]
+    fn sessions_kept_at_once_are_all_kept() {
+        let dir = std::env::temp_dir().join(format!("nerka-recent-burst-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for i in 0..5 {
+            let ws = Workspace {
+                tabs: vec![Tab { files: vec![std::env::temp_dir().join(format!("{i}.log"))], ..Tab::default() }],
+                ..Workspace::default()
+            };
+            keep_recent(&dir, &ws, None).unwrap();
+        }
+        let (list, errors) = recent(&dir);
+        assert!(errors.is_empty(), "{errors:?}");
+        let names: Vec<_> = list
+            .iter()
+            .map(|r| r.workspace.tabs[0].files[0].file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["4.log", "3.log", "2.log", "1.log", "0.log"], "every one, newest first");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
