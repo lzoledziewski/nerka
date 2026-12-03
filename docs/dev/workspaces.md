@@ -1,7 +1,7 @@
 # Saved sessions (workspaces) — step 1 built
 
 A window that comes back as it was: closed and reopened, or kept under a
-name for a ticket and handed over with its logs. Brainstormed with the
+name for a ticket and handed over with its logs. Settled with the
 owner on 2026-11-29; the shape below is settled, the open
 points at the end are not. In the code it is a **workspace**
 (`core::session` is the query engine's). Step 1, recent sessions, is

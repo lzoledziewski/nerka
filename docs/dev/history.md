@@ -14,39 +14,22 @@ labels that don't fit on rows below, local time by default in the CLI;
 the review 2026-11-29's fixes. A minor version (owner): presets saved
 now aren't read by 0.3.1, the CLI's time default changed, an agent can't
 change the user's bookmarks. Verified: the review gate `--full` on
-Windows, fmt, clippy and the tests in the Linux VM (also after the
-mixed view's `info` column was sized to its rows), the release build
-started.
+Windows, fmt, clippy and the tests in the Linux VM.
 
 A DLT or capture row's `raw` in a view of several files is its file's
 own, as alone (owner: each file's own row; the mixed row is for
 display), as a text line's is since 12-01.
 
-Before the release: the owner chose which open findings to fix and
-accepted the other S2s for it (`review/2026-11-29-findings.md` →
-"Before the release"). Fixed: a missing `--pack`, an unreadable preset,
-saved items that can't run, `bookmark` in checks, lifecycles and signals
-(refused when they run), presets naming saved items only (and no line
-for a kind with nothing saved), errors of `--session` / `--restore` on
-stderr, no `by` for an agent's bookmark. A short correctness and
-architecture review of the commits since the last one: the signal and
-session fixes it found are in. Sessions: the presets and plots inside are of a
-stated format, upgraded before they are read; a relative path is the
-session file's folder's. Benchmark baseline `bench-2026-12-02.tsv`.
-
-## 2026-12-02
-
-A new bookmark is named after the text selected on its line; a Δt too
-long for its span goes on a row below (owner; `gui-decisions.md`).
+Before the release the owner chose which open findings to fix and
+accepted the other S2s for it; a short review of the commits since the
+last one followed (`review/2026-11-29-findings.md` → "Before the
+release"). Benchmark baseline `bench-2026-12-02.tsv`.
 
 ## 2026-12-01
 
 After review 2026-11-29: R6 decided (owner: option A) and built, a text
 line beside a DLT is its own line to queries (`raw`, `payload`), in JSON
-`raw` and to patterns; recent sessions fixed before the format ships
-(R4: a tab's line as its file's line, a sorted one-file tab sorted again;
-R10: private on Unix; R13, R18: error positions, line breaks in names).
-`status.md`'s "Last update" holds the latest update only (11-28 R31).
+`raw` and to patterns.
 
 ## 2026-11-30
 
