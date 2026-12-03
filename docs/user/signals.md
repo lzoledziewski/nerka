@@ -34,7 +34,9 @@ defaults to the signal's name. Parts:
 **Where signals come from:**
 
 - signals you define: the 📈 **Signals** panel's form (saved for every tab
-  in `%APPDATA%\nerka\signals`), `--signal SPEC` (CLI; GUI: for the session);
+  in `%APPDATA%\nerka\signals`, and used by the
+  [command line](cli.md#what-you-saved) too), `--signal SPEC` (CLI; GUI:
+  for the session);
 - the **named groups of the queries in the selection** (Include or Signal
   role, [the Library](library.md)): their kind is guessed from the first
   values; the pack can give them options (`signals: t:time,
@@ -79,8 +81,10 @@ zones (`Z`, `UTC`, `+02:00`) and plain numbers (seconds since 1970, or ms,
 📈 **Signals** lists the tab's signals with their kind and their state on
 the current line: `• event` when the line itself carries it, else `↑ N`
 (the line of the event that set it; click to go there). ✎ edits, − removes,
-the checkbox switches a saved signal on or off, **New signal or lifecycle**
-adds one. The line window (`Enter`) lists the line's own signals, a
+the checkbox switches a saved signal or lifecycle on or off in this tab
+only, as checks are: other tabs keep theirs, new tabs start as it is
+saved, and a [preset](library.md#presets) can say which. **New signal or
+lifecycle** adds one. The line window (`Enter`) lists the line's own signals, a
 value that changed what was held before coloured (`was 10`), and below,
 folded, the others' states held from earlier lines.
 
@@ -116,7 +120,9 @@ after its name; the hover says what it hides.
 ![the plot in its own window: speed, temperature with a throttling threshold, gear and update state as coloured bands, battery voltage; three boots of ECU1 marked, two time cursors with Δt, bookmarks with notes](img/plot.png)
 
 Tick a signal's plot box (or `--plot NAME`) to plot it under the main view:
-one **lane** per signal on the time axis. A number is a step line, an enum
+one **lane** per signal on the time axis. Each tab has its own lanes; the
+plot itself is shown or hidden for the whole window (📈 Plot), so it stays
+open when you switch tabs. A number is a step line, an enum
 coloured bands, and an **events** box ticks where values arrived. The
 current line is a cursor. A lane shows the state as the panel does: before
 a signal's first event in each file (or lifecycle, with `per`), its
@@ -136,7 +142,9 @@ which no zoom shows apart, are *4 changes at the same time*.
   can't be told apart any closer: a few tenths of a millisecond across
   the plot for dated times (a DLT trace, a dated log), 1 ns for times from 0.
 - **Time cursors:** right-click → place cursor A, B, …; Δt between them is
-  shown (like a logic analyser). Drag a cursor to move it. Clicked near a
+  shown (like a logic analyser); one too long for the space between two
+  close cursors or bookmarks goes on a row below, with a tick up to its
+  span, and every span shows its Δt on hover. Drag a cursor to move it. Clicked near a
   change of a signal (the lane under the pointer first, else any lane),
   the menu also offers **Place cursor C at the change of @gear**: exactly
   where the value changed.

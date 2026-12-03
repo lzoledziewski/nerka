@@ -7,7 +7,8 @@ filters them with NFD queries. Several files given together are one view
 - **Exit status:** 0 lines found (or done), 1 nothing found, 2 an error (the
   reason on stderr, a query error with a caret under its place).
 - **Lines** count from 1, in their own file. **Times** in JSON are UTC
-  (RFC 3339).
+  (RFC 3339); in text output (and a DLT line's `raw`) they are shown as
+  the user's window shows them (`--utc`: UTC).
 - **Quote queries** in single quotes: `'level >= ERROR AND raw ~ /x/'`.
 - **Results can be huge** (millions of lines): count first (`-c`), then read
   in pages (`-m N`, `--skip N`).
@@ -15,7 +16,8 @@ filters them with NFD queries. Several files given together are one view
 ## 1. What the file is
 
     nerka open --json FILE         format, lines, fields (name, kind, costly),
-                                   first and last time, lines per level, notes
+                                   first and last time, lines per level, notes,
+                                   the user's signals, lifecycles and checks
     nerka help fields FILE         the fields a query can use on it
     nerka help nfd                 the query language, with examples
 
@@ -103,10 +105,20 @@ an argument into a Windows path.
     nerka --signal 'speed=/speed=(?<speed>\d+)/' filter -c '@speed > 100' FILE
     nerka --check 'storm: lines level >= ERROR; rate 25 per 1s' check --json -e 3 FILE
     nerka --check 'lost: lines /timeout/; missing /connected/ within 200ms' check --json -e 3 FILE
+    nerka check --json -e 3 FILE        the user's saved checks, those on (-n NAME: one)
+    nerka summary --json FILE           the file, each lifecycle run by run, the checks' results
 
 A lifecycle is one entity's run (an ECU's boot to its reset); a signal is a
 value lines carry (`@speed`); a check tests a condition (a rate, a gap, a
 missing answer) overall and per lifecycle, with evidence lines.
+
+The user's own signals, lifecycles and checks, saved in nerka-gui, are part
+of every command, as in their window: `nerka open` lists them (`defined`),
+and the end of this guide shows each one's definition. Run their checks
+before writing your own. A `--signal`, `--lifecycle` or `--check` of the same
+name replaces theirs for your command. Files and captures are read as their
+window reads them too (ports, protocol definitions, records, FIBEX).
+`--no-saved` leaves out everything saved (their packs too).
 
 A signal's regex reads the whole line as `raw` does (in DLT, the time and
 IDs come first: anchor on the payload's words, not `^`), and its value
@@ -125,6 +137,8 @@ in nerka-gui as your annotations (🤖) until they accept them as their own;
 a window that has the file open takes them in when it gets the focus back. Bookmark the few lines that explain the
 problem (the first error, the cause, the change), each with a note that
 stands on its own. `bookmark` in a query finds them: `filter 'bookmark'`.
+A line the user bookmarked keeps their bookmark: `--add` on it is an
+error; bookmark another line, or say it in your answer.
 
 ## 7. Show it in a plot
 

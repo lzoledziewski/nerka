@@ -39,7 +39,7 @@ ignore case; values don't (except `proto`).
 
 | Source | Fields |
 |---|---|
-| Every line | `raw` (the line as shown), `level` (compares by severity: `TRACE < DEBUG < INFO < NOTICE < WARN < ERROR < FATAL`), `bookmark` |
+| Every line | `raw` (the line as its file shows it alone: a text line as it is, a DLT row its columns joined by tabs; the same in a view of several files, [formats](formats.md#several-files-as-one-view)), `level` (compares by severity: `TRACE < DEBUG < INFO < NOTICE < WARN < ERROR < FATAL`), `bookmark` |
 | DLT | `ecu apid ctid type mcnt tmsp seid mid mode payload` |
 | SOME/IP | `service method client session iface type rc len payload` |
 | syslog | `facility host app pid msgid stamp payload` |
@@ -91,6 +91,10 @@ so is a `profile` no file here is read with.
 bookmark == B2               # the bookmark's name
 bookmark ~ /fan/             # its name or note
 ```
+
+`bookmark` is for filters and searches: a [check](checks.md),
+[lifecycle](lifecycles.md) or [signal](signals.md) is worked out from the
+file, not from a view's bookmarks, and refuses it.
 
 `@name` is a signal of the tab or command ([Signals](signals.md)); an
 unknown one is an error. `@time` is the line's time where the file knows it

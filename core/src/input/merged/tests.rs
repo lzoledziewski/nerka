@@ -188,3 +188,25 @@ fn sorting_a_file_without_times_leaves_it_as_it_is() {
     let d = crate::sort_by_time(dlt("d.dlt", &[(9, "D", "d0"), (3, "D", "d1")]), &Progress::new()).unwrap();
     assert_eq!(texts(&*d), ["d1", "d0"]);
 }
+
+/// Records sorted by time answer `file_line` as their file does (11-28 R6):
+/// the GUI asks `file_line(0).is_some()` whether a tab reads records.
+#[test]
+fn records_sorted_by_time_answer_their_file_lines() {
+    use crate::input::profile::{Profile, Why};
+    use crate::input::records::{RecordFile, RecordSplit};
+    use crate::input::timed::Timed;
+    let rec = |name: &str, text: &str| -> Box<dyn LogSource> {
+        let r = RecordFile::from_bytes(name, text.as_bytes().to_vec(), RecordSplit::parse(r"start=/^\d{4}-/").unwrap());
+        Box::new(Timed::text(Box::new(r), &Profile::builtin(), Why::Default, 0.0, &Progress::new()).unwrap())
+    };
+    let a = rec("a.log", "2026-01-01 10:00:01 [INFO] a1\n  more\n2026-01-01 10:00:03 [INFO] a2\n  more\n");
+    let b = rec("b.log", "2026-01-01 10:00:02 [WARN] b1\n  more\n");
+    let c = Concat::new(vec![a, b]).unwrap();
+    let concat: Vec<_> = (0..c.line_count()).map(|r| c.file_line(r)).collect();
+    let m = Merged::new(c, &Progress::new()).unwrap();
+    let merged: Vec<_> = (0..m.line_count()).map(|r| m.file_line(r)).collect();
+    println!("concat {concat:?} merged {merged:?}");
+    assert_eq!(concat, [Some(0), Some(2), Some(0)]);
+    assert_eq!(merged, [Some(0), Some(0), Some(2)], "a1, b1, a2");
+}

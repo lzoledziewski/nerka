@@ -20,6 +20,9 @@
 //! param cam += CAM2
 //! filter selection
 //! search auto timeout AND level >= WARN
+//! checks storm "lost link"
+//! lifecycles ecu1
+//! signals speed temp
 //!
 //! pack _preset
 //! query n1
@@ -31,6 +34,7 @@
 //! line   := "node" ("include" | "require" | "exclude" | "signal") flag* source
 //!         | "param" NAME ["raw"] ("=" | "+=") VALUE         -- VALUE: rest of the line; += another value
 //!         | ("filter" | "search") ("selection" | TAG TEXT)    -- TAG: auto, text, regex, query
+//!         | ("checks" | "lifecycles" | "signals") NAME*       -- the saved ones on (none: all off)
 //! flag   := "lit" | "detached"
 //! source := "query" ID                                        -- a library query (pack.query)
 //!         | "local" ID ["from" ID] ["name" NAME]              -- a query of the _preset pack
@@ -39,6 +43,14 @@
 //! IDs and NAMEs are quoted (`"…"`, with `\"` and `\\`) when they hold
 //! spaces or quotes. `filter selection` means the Filter box held the
 //! selection's expansion, which is expanded again when the preset is used.
+//!
+//! `checks`, `lifecycles` and `signals` name the saved checks,
+//! lifecycles and (plain) signals a tab had on (references, not their
+//! definitions; signals: owner, 2026-11-29): using the preset switches
+//! those on and the others off, in its tab only. A preset without the line
+//! leaves them as they are (an older preset); a name no longer saved is
+//! left out. An older nerka refuses a preset with these lines, as it does
+//! one with `param … +=`.
 
 use crate::pack::{Pack, PackError, PackQuery, Role, format_query, parse_pack};
 use std::path::{Path, PathBuf};
@@ -62,6 +74,12 @@ pub struct Preset {
     pub search: Option<BoxText>,
     /// Copies of the queries that aren't (as they are) in a pack.
     pub locals: Vec<PackQuery>,
+    /// The saved checks on, by name (`None`: not said, left as they are).
+    pub checks: Option<Vec<String>>,
+    /// The saved lifecycles on, by name (`None`: not said).
+    pub lifecycles: Option<Vec<String>>,
+    /// The saved signals (not lifecycles) on, by name (`None`: not said).
+    pub signals: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,6 +218,16 @@ impl Preset {
                 None => {}
             }
         }
+        for (key, names) in [("checks", &self.checks), ("lifecycles", &self.lifecycles), ("signals", &self.signals)] {
+            if let Some(names) = names {
+                out += key;
+                for n in names {
+                    out.push(' ');
+                    out += &quote(n);
+                }
+                out.push('\n');
+            }
+        }
         if !self.locals.is_empty() {
             out += &format!("\npack {LOCAL_PACK}\n");
             for q in &self.locals {
@@ -263,6 +291,136 @@ pub fn load_dir(dir: &Path) -> (Vec<(PathBuf, Preset)>, Vec<PackError>) {
         }
     }
     (ok, bad)
+}
+
+/// A preset by name (one saved in `dir`, case doesn't matter) or by its
+/// file's path. `dir`: `None` when saved presets don't count (the CLI's
+/// `--no-saved`): only a path then.
+pub fn find(name_or_path: &str, dir: Option<&Path>) -> Result<Preset, String> {
+    let path = Path::new(name_or_path);
+    if path.is_file() {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        return parse_preset(&path.display().to_string(), &text).map_err(|e| e.to_string());
+    }
+    let Some(dir) = dir else {
+        return Err(format!("no preset file {name_or_path} (saved presets are left out)"));
+    };
+    let (ok, bad) = load_dir(dir);
+    if let Some((_, p)) = ok.iter().find(|(_, p)| p.name.eq_ignore_ascii_case(name_or_path)) {
+        return Ok(p.clone());
+    }
+    // A saved file of that name that can't be read: its error, not "none
+    // saved" (review 2026-11-28 R8).
+    let stem = |e: &PackError| Path::new(&e.file).file_stem().map(|s| s.to_string_lossy().into_owned());
+    if let Some(e) = bad.iter().find(|e| stem(e).is_some_and(|s| s.eq_ignore_ascii_case(name_or_path))) {
+        return Err(format!("preset '{name_or_path}' can't be read: {e}"));
+    }
+    let names: Vec<&str> = ok.iter().map(|(_, p)| p.name.as_str()).collect();
+    let mut known = if names.is_empty() { "none saved".to_owned() } else { format!("saved: {}", names.join(", ")) };
+    if !bad.is_empty() {
+        let files: Vec<String> = bad.iter().map(|e| e.file.clone()).collect();
+        known += &format!("; can't be read: {}", files.join(", "));
+    }
+    Err(format!("no preset '{name_or_path}' ({known}; or give a .{PRESET_EXTENSION} file)"))
+}
+
+/// What a preset selects, ready to expand ([`crate::pack::expand_values`]):
+/// the selection, the library with the preset's own queries added (pack
+/// `_preset`; a node without its parents is a copy without them) and the
+/// parameter values; as nerka-gui's Library uses a preset. Library queries
+/// that aren't loaded are left out and named in `missing`.
+pub struct Selected {
+    pub selection: crate::pack::Selection,
+    pub library: crate::pack::Library,
+    pub values: crate::pack::ParamValues,
+    pub missing: Vec<String>,
+}
+
+impl Preset {
+    /// [`Selected`] for this preset with `lib`.
+    pub fn selected(&self, lib: &crate::pack::Library) -> Result<Selected, String> {
+        use crate::pack::{ParamValue, Pick, Selection};
+        let (mut sel, mut locals, mut missing) = (Selection::default(), Vec::new(), Vec::new());
+        for (i, n) in self.nodes.iter().enumerate() {
+            // The query the node stands for, and its id once in the library.
+            let (q, id) = match &n.source {
+                NodeSource::Library(id) => match lib.get(id) {
+                    Some((_, q)) if n.detached => (Some(q.clone()), None),
+                    Some(_) => (None, Some(id.clone())),
+                    None => {
+                        missing.push(id.clone());
+                        continue;
+                    }
+                },
+                NodeSource::Local { id, .. } => {
+                    let q = self.local(id).ok_or_else(|| format!("preset '{}': no local query {id}", self.name))?;
+                    (Some(q.clone()), None)
+                }
+            };
+            let id = match (q, id) {
+                (_, Some(id)) => id,
+                (Some(mut q), None) => {
+                    q.id = format!("n{i}");
+                    if n.detached {
+                        q.parent = None;
+                    }
+                    locals.push(q);
+                    format!("{LOCAL_PACK}.n{i}")
+                }
+                (None, None) => unreachable!("a node is a library query or a copy"),
+            };
+            let list = match n.role {
+                Role::Include => &mut sel.include,
+                Role::Require => &mut sel.require,
+                Role::Exclude => &mut sel.exclude,
+                Role::Signal => &mut sel.signal,
+            };
+            list.push(Pick::Query(id));
+        }
+        let mut library = lib.clone();
+        if !locals.is_empty() {
+            let mut text = format!("pack {LOCAL_PACK}\n");
+            for q in &locals {
+                text += &format_query(q);
+                text.push('\n');
+            }
+            let pack = parse_pack(&format!("preset {}", self.name), &text).map_err(|e| e.to_string())?;
+            library.add(pack).map_err(|e| e.to_string())?;
+        }
+        let mut values = crate::pack::ParamValues::new();
+        for p in &self.params {
+            values.entry(p.name.clone()).or_default().push(ParamValue { value: p.value.clone(), raw: p.raw });
+        }
+        Ok(Selected { selection: sel, library, values, missing })
+    }
+}
+
+/// A Filter or Search box's typed text as a filter, read as its tag says
+/// (`query`: NFD; `regex`; `text`: literal; `auto`: as the Auto mode reads
+/// it, phrases literal), for a source of `schema` with `signals`.
+pub fn box_filter(
+    tag: &str,
+    text: &str,
+    schema: &[crate::event::FieldDef],
+    signals: &crate::signal::Signals,
+) -> Result<crate::Filter, String> {
+    use crate::dsl::{AutoRead, read_auto_in};
+    use crate::{Filter, Matcher, MatcherOptions, Query};
+    let literal = |t: &str, fixed: bool| {
+        Matcher::new(t, MatcherOptions { fixed_string: fixed, ..Default::default() })
+            .map(Filter::Regex)
+            .map_err(|e| format!("{t}: {e}"))
+    };
+    let query = |t: &str| Query::compile_in(t, schema, signals).map(Filter::Query).map_err(|e| e.at(t));
+    match tag {
+        "query" => query(text),
+        "regex" => literal(text, false),
+        "text" => literal(text, true),
+        _ => match read_auto_in(text, &MatcherOptions { fixed_string: true, ..Default::default() }, schema, signals) {
+            AutoRead::Query { query, .. } => Ok(Filter::Query(query)),
+            AutoRead::Text(t) | AutoRead::NotQuery { text: t, .. } => literal(&t, true),
+        },
+    }
 }
 
 pub(crate) fn quote(s: &str) -> String {
@@ -400,12 +558,29 @@ pub fn parse_preset(file: &str, text: &str) -> Result<Preset, PackError> {
                     }
                 });
             }
+            "checks" | "lifecycles" | "signals" => {
+                let slot = match key {
+                    "checks" => &mut p.checks,
+                    "lifecycles" => &mut p.lifecycles,
+                    _ => &mut p.signals,
+                };
+                if slot.is_some() {
+                    return Err(err(ln, w[0].1, format!("'{key}' is given twice")));
+                }
+                *slot = Some(w[1..].iter().map(|(n, _)| n.clone()).collect());
+            }
             "pack" => {
                 pack_at = Some(ln);
                 break;
             }
             w0 => {
-                return Err(err(ln, w[0].1, format!("expected node, param, filter, search or pack but found '{w0}'")));
+                return Err(err(
+                    ln,
+                    w[0].1,
+                    format!(
+                        "expected node, param, filter, search, checks, lifecycles, signals or pack but found '{w0}'"
+                    ),
+                ));
             }
         }
     }
@@ -494,6 +669,69 @@ mod tests {
     use super::*;
     use crate::pack::params_in;
 
+    /// A preset names the checks and lifecycles its tab had on, as written;
+    /// without the lines it says nothing about them (an older preset).
+    #[test]
+    fn checks_and_lifecycles_by_name() {
+        let p = Preset {
+            name: "triage".into(),
+            checks: Some(vec!["storm".into(), "lost link".into()]),
+            lifecycles: Some(vec![]),
+            signals: Some(vec!["speed".into()]),
+            ..Default::default()
+        };
+        let text = p.serialize();
+        assert!(text.contains("checks storm \"lost link\"\nlifecycles\nsignals speed\n"), "{text}");
+        let back = parse_preset("p", &text).unwrap();
+        assert_eq!((back.checks, back.lifecycles, back.signals), (p.checks, p.lifecycles, p.signals));
+        let old = parse_preset("p", "preset old\nfilter query level >= WARN\n").unwrap();
+        assert_eq!((old.checks, old.lifecycles, old.signals), (None, None, None));
+        let e = parse_preset("p", "preset x\nsignals a\nsignals b\n").unwrap_err();
+        assert!(e.to_string().contains("'signals' is given twice"), "{e}");
+        let e = parse_preset("p", "preset x\nchecks a\nchecks b\n").unwrap_err();
+        assert!(e.to_string().contains("'checks' is given twice"), "{e}");
+    }
+
+    /// A preset's selection expands as the GUI's Library expands it: library
+    /// queries with their parents, a detached one without, its own queries,
+    /// its parameter values; a query that isn't loaded is named.
+    #[test]
+    fn a_preset_selects_what_the_library_would() {
+        let mut lib = crate::pack::Library::new();
+        let pack = "pack v\n\nquery cam(cam)\n    apid == $cam\n\nquery drops  parent: cam\n    /drop/\n";
+        lib.add(parse_pack("v", pack).unwrap()).unwrap();
+        let text = "preset p\nnode include query v.drops\nnode include detached query v.drops\nnode exclude local n1\n\
+                    node require query v.gone\nparam cam = CAM1\nfilter selection\n\npack _preset\nquery n1\n    /noise/\n";
+        let p = parse_preset("p", text).unwrap();
+        let s = p.selected(&lib).unwrap();
+        assert_eq!(s.missing, ["v.gone"]);
+        let exp = crate::pack::expand_values(&s.selection, &s.library, &s.values).unwrap();
+        assert!(
+            exp.nfd.contains("apid == \"CAM1\"") && exp.nfd.contains("/drop/") && exp.nfd.contains("/noise/"),
+            "{}",
+            exp.nfd
+        );
+        // The detached copy is /drop/ alone, not under its parent.
+        assert_eq!(s.selection.include.len(), 2);
+        assert!(s.library.get("_preset.n1").is_some_and(|(_, q)| q.parent.is_none()), "{:?}", s.selection);
+        // Found by name, case aside, or by its file; else the saved names.
+        let d = std::env::temp_dir().join(format!("nerka-preset-find-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("p.nerka-preset"), text).unwrap();
+        assert_eq!(find("P", Some(&d)).unwrap().name, "p");
+        assert_eq!(find(&d.join("p.nerka-preset").display().to_string(), None).unwrap().name, "p");
+        assert!(find("q", Some(&d)).unwrap_err().contains("saved: p"));
+        assert!(find("p", None).is_err(), "saved ones left out: a file only");
+        // A saved file that can't be read is named with its error, not
+        // "none saved" (review 2026-11-28 R8).
+        std::fs::write(d.join("triage.nerka-preset"), "garbage\n").unwrap();
+        let e = find("triage", Some(&d)).unwrap_err();
+        assert!(e.contains("can't be read") && e.contains("triage.nerka-preset") && e.contains("expected"), "{e}");
+        let e = find("other", Some(&d)).unwrap_err();
+        assert!(e.contains("saved: p") && e.contains("can't be read:") && e.contains("triage.nerka-preset"), "{e}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     fn local(id: &str, text: &str) -> PackQuery {
         PackQuery {
             id: id.into(),
@@ -557,6 +795,9 @@ mod tests {
             filter: Some(BoxText::Selection),
             search: Some(BoxText::Typed { tag: "auto".into(), text: "timeout AND level >= WARN".into() }),
             locals: vec![local("n1", "/timeout/ AND\n  level >= ERROR"), local("n2", "/$cam/")],
+            checks: Some(vec!["storm".into()]),
+            lifecycles: None,
+            signals: None,
         }
     }
 

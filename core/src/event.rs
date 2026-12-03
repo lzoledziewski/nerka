@@ -186,7 +186,7 @@ impl<'a> Event<'a> {
 
     pub fn raw(&mut self) -> &[u8] {
         let (source, line) = (self.source, self.line);
-        self.raw.get_or_insert_with(|| source.and_then(|s| s.line_bytes(line)).unwrap_or_default())
+        self.raw.get_or_insert_with(|| source.and_then(|s| s.raw_bytes(line)).unwrap_or_default())
     }
 
     pub fn level(&mut self) -> Option<Level> {

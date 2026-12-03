@@ -289,27 +289,7 @@ fn parse_theme(s: &str) -> Option<egui::ThemePreference> {
         .find(|&t| theme_key(t) == s)
 }
 
-/// Ports as typed: numbers separated by spaces or commas; at least one,
-/// none zero.
-pub fn parse_ports(s: &str) -> Option<Vec<u16>> {
-    let mut v = Vec::new();
-    for w in s.split([' ', ',']).filter(|w| !w.is_empty()) {
-        match w.parse::<u16>() {
-            Ok(p) if p != 0 => {
-                if !v.contains(&p) {
-                    v.push(p);
-                }
-            }
-            _ => return None,
-        }
-    }
-    (!v.is_empty()).then_some(v)
-}
-
-/// A size limit as typed, in GiB: a whole number from 1 to 1024.
-pub fn parse_gib(s: &str) -> Option<u64> {
-    s.trim().parse().ok().filter(|n| (1..=1024).contains(n))
-}
+pub use nerka_core::saved::{parse_gib, parse_ports};
 
 pub fn ports_text(ports: &[u16]) -> String {
     ports.iter().map(u16::to_string).collect::<Vec<_>>().join(" ")
@@ -318,6 +298,36 @@ pub fn ports_text(ports: &[u16]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The command line reads how files are read from this file
+    /// (`nerka_core::saved::Reading`): what Settings saves, it finds.
+    #[test]
+    fn the_command_line_reads_what_settings_saves() {
+        let p = SearchPrefs {
+            dlt_ports: vec![3490, 40000],
+            someip_ports: vec![30501],
+            syslog_ports: vec![1514],
+            routes: vec!["DLT:port=3492,src=10.0.0.0/8".into()],
+            disabled_protocols: vec!["syslog".into()],
+            mf4_local_time: false,
+            unpack_limit_gib: 3,
+            fibex_autoload: true,
+            fibex_files: vec!["ecu1.xml".into()],
+            ..SearchPrefs::default()
+        };
+        let r = nerka_core::saved::Reading::parse(&p.serialize());
+        assert_eq!(r.dlt_ports.as_ref(), Some(&p.dlt_ports));
+        assert_eq!(r.someip_ports.as_ref(), Some(&p.someip_ports));
+        assert_eq!(r.syslog_ports.as_ref(), Some(&p.syslog_ports));
+        assert_eq!(r.routes.len(), 1);
+        assert_eq!(r.disabled, p.disabled_protocols);
+        assert_eq!((r.mf4_local_time, r.unpack_limit), (Some(false), Some(3 << 30)));
+        assert_eq!(r.fibex, [std::path::PathBuf::from("ecu1.xml")]);
+        assert_eq!((r.local_time, r.merge_by_time), (Some(p.local_time), Some(p.merge_by_time)));
+        let other = SearchPrefs { local_time: false, merge_by_time: true, ..SearchPrefs::default() };
+        let r = nerka_core::saved::Reading::parse(&other.serialize());
+        assert_eq!((r.local_time, r.merge_by_time), (Some(false), Some(true)));
+    }
 
     #[test]
     fn round_trip() {

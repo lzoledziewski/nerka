@@ -29,6 +29,8 @@
 //!   presets and plots.
 //! * [`pack`] — query packs (the search manager's library) and their
 //!   expansion into plain NFD.
+//! * [`saved`] — what the user saved in the GUI (checks, signals,
+//!   lifecycles, how captures and files are read), read by every front end.
 //! * [`atomic`] — [`write_atomic`] for every file nerka saves.
 //! * [`bundle`] — settings bundles: export, import and upgrades of the
 //!   analysis setup (packs, presets, plots, checks, signals).
@@ -52,11 +54,13 @@ pub mod pack;
 pub mod pattern;
 pub mod plot;
 pub mod preset;
+pub mod saved;
 pub mod session;
 pub mod signal;
 pub mod time;
+pub mod workspace;
 
-pub use atomic::write_atomic;
+pub use atomic::{private_dir, write_atomic, write_new_private, write_private};
 pub use bookmarks::Bookmarks;
 pub use dsl::{DslError, Query};
 pub use engine::index::LineIndex;
@@ -150,6 +154,21 @@ pub fn cache_dir() -> Option<std::path::PathBuf> {
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
             .map(|b| b.join("nerka"))
     }
+}
+
+/// Per-user state directory for nerka (`%LOCALAPPDATA%\nerka`, or
+/// `$XDG_STATE_HOME/nerka`, `~/.local/state/nerka`), if one can be
+/// determined: what nerka keeps for this machine only (recent sessions).
+pub fn state_dir() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let base = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_STATE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("state")))
+    };
+    base.map(|b| b.join("nerka"))
 }
 
 /// Shared progress / cancellation handle for long operations

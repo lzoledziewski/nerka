@@ -191,7 +191,11 @@ impl Concat {
         let map = SchemaMap::new(&lead, &schemas, &[]);
         let fields = parts.iter().zip(&quals).map(|(p, q)| map.ids(q, p.schema())).collect();
         let mut schema = map.schema;
-        let convert = parts.iter().map(|p| mixed && p.columns() != MIXED_COLUMNS).collect();
+        // In the mixed layout already (a capture of several protocols): by
+        // the columns' names, whatever their widths.
+        let laid_out =
+            |p: &dyn LogSource| p.columns().iter().map(|c| &c.name).eq(MIXED_COLUMNS.iter().map(|c| &c.name));
+        let convert = parts.iter().map(|p| mixed && !laid_out(p.as_ref())).collect();
         let text: Vec<bool> = parts.iter().map(|p| mixed && is_text(p.as_ref())).collect();
         let columns = if mixed { MIXED_COLUMNS.to_vec() } else { first.columns().to_vec() };
         schema.push(FieldDef::new(FILE_FIELD, FieldKind::Str, false));
@@ -203,7 +207,59 @@ impl Concat {
         let files = short_names(&parts.iter().map(|p| p.name()).collect::<Vec<_>>());
         let name = parts.iter().map(|p| p.name()).collect::<Vec<_>>().join(" + ");
         let data_id = super::new_data_id();
-        Ok(Concat { name, parts, starts, files, total, schema, mixed, mapped, columns, fields, convert, text, data_id })
+        let mut whole = Concat {
+            name,
+            parts,
+            starts,
+            files,
+            total,
+            schema,
+            mixed,
+            mapped,
+            columns,
+            fields,
+            convert,
+            text,
+            data_id,
+        };
+        whole.size_info();
+        Ok(whole)
+    }
+
+    /// The mixed layout's `info` as wide as its rows need (2026-12-03: it
+    /// was 46 characters beside a DLT's ~25, empty for text): the
+    /// widest in a sample of each converted part's rows, at most
+    /// [`MIXED_COLUMNS`]' (room for any protocol), which a part mixed
+    /// already keeps; a text part has none.
+    fn size_info(&mut self) {
+        /// Rows sampled per part, spread over it.
+        const SAMPLE: u64 = 256;
+        if !self.mixed {
+            return;
+        }
+        let most = MIXED_COLUMNS[2].width;
+        let mut w = MIXED_COLUMNS[2].name.len() as u16;
+        for k in 0..self.parts.len() {
+            if !self.convert[k] {
+                w = most;
+            }
+            if w >= most {
+                break;
+            }
+            if self.text[k] {
+                continue;
+            }
+            let n = self.parts[k].line_count();
+            let step = (n / SAMPLE).max(1);
+            for l in (0..n).step_by(step as usize).take(SAMPLE as usize) {
+                if let Some(row) = self.part_bytes(k, l) {
+                    let row = String::from_utf8_lossy(&row);
+                    let info = row.split('\t').nth(2).unwrap_or_default().chars().count();
+                    w = w.max(info.min(most as usize) as u16);
+                }
+            }
+        }
+        self.columns[2].width = w;
     }
 
     /// Whether parts of different protocols share the mixed layout.
@@ -242,6 +298,14 @@ impl Concat {
         out.push(b'\t');
         out.extend_from_slice(payload.as_bytes());
         Some(Cow::Owned(out))
+    }
+
+    /// Part `k`'s line `l` as queries see `raw`: the part's own, whatever
+    /// its kind, so a file's line is the same alone and in any view (owner,
+    /// 2026-12-01, R6, for text; 2026-12-03, for every kind: a DLT row was
+    /// the mixed row beside a text log). The mixed row is for display.
+    fn part_raw(&self, k: usize, l: LineNo) -> Option<Cow<'_, [u8]>> {
+        self.parts[k].raw_bytes(l)
     }
 
     /// Part `k`'s detailed line, in the mixed layout when it needs one.
@@ -294,6 +358,10 @@ impl Concat {
         if self.text[k] && self.mixed && id == 0 {
             // `proto` comes first in the mixed layout.
             return Some(FieldValue::Str(TEXT_PROTO.as_bytes().into()));
+        }
+        if self.text[k] && self.mixed && self.schema.get(id).is_some_and(|d| d.name == "payload") {
+            // The payload column shows the line: so does `payload` (R6).
+            return self.parts[k].raw_bytes(l).map(FieldValue::Str);
         }
         if !self.mapped {
             // One kind: the parts' fields are the whole's.
@@ -368,6 +436,11 @@ impl LogSource for Concat {
     fn line_bytes(&self, line: LineNo) -> Option<Cow<'_, [u8]>> {
         let (k, l) = self.locate(line)?;
         self.part_bytes(k, l)
+    }
+
+    fn raw_bytes(&self, line: LineNo) -> Option<Cow<'_, [u8]>> {
+        let (k, l) = self.locate(line)?;
+        self.part_raw(k, l)
     }
 
     fn line_detail(&self, line: LineNo) -> Option<Vec<String>> {
@@ -495,8 +568,18 @@ impl LogSource for View<'_> {
         self.part().lines_at(offsets)
     }
 
+    // A bookmark made while the file was read as lines finds its record
+    // (review 2026-11-29, R2: lost, it landed in the next file).
+    fn line_holding(&self, anchor: &super::Anchor) -> Option<LineNo> {
+        self.part().line_holding(anchor)
+    }
+
     fn line_bytes(&self, line: LineNo) -> Option<Cow<'_, [u8]>> {
         self.whole.part_bytes(self.k, line)
+    }
+
+    fn raw_bytes(&self, line: LineNo) -> Option<Cow<'_, [u8]>> {
+        self.whole.part_raw(self.k, line)
     }
 
     fn line_detail(&self, line: LineNo) -> Option<Vec<String>> {
@@ -547,9 +630,10 @@ impl LogSource for View<'_> {
         self.part().uptime(line)
     }
 
+    // A part's `raw` is its own bytes in the mixed layout too (R6), so its
+    // bytes are what the fast path scans.
     fn contiguous(&self) -> Option<&[u8]> {
-        // A text part in the mixed layout: its rows aren't its bytes.
-        if self.whole.text[self.k] { None } else { self.part().contiguous() }
+        self.part().contiguous()
     }
 
     fn line_of_offset(&self, offset: u64) -> LineNo {

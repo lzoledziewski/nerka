@@ -1078,7 +1078,13 @@ impl SignalDef {
     }
 
     /// The definition with its query bound to `schema` (see [`Query::bind`]).
+    /// `bookmark` is refused here, when the signal is used, not when it is
+    /// read (`lifecycle::NO_BOOKMARKS`).
     pub fn bind(&self, schema: &[FieldDef]) -> Result<SignalDef, DslError> {
+        if self.query.uses_bookmarks() {
+            let pos = self.query.source().to_ascii_lowercase().find("bookmark").unwrap_or(0);
+            return Err(DslError { msg: crate::lifecycle::NO_BOOKMARKS.into(), pos });
+        }
         Ok(SignalDef { query: self.query.clone().bind(schema)?, ..self.clone() })
     }
 
@@ -1282,7 +1288,7 @@ impl SignalDef {
             || only.map(|(re, _)| re.capture_locations()),
             |locs, &r| match (only, locs) {
                 (Some((re, group)), Some(locs)) => {
-                    let line = source.line_bytes(r)?;
+                    let line = source.raw_bytes(r)?;
                     re.captures_read(locs, &line)?;
                     let (s, e) = locs.get(group?)?;
                     def.read(&line[s..e]).map(|v| (r, v))

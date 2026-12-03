@@ -28,8 +28,9 @@ files.
 | `marks FILE` | list the bookmarks saved for a file; `--add LINE --note TEXT` adds one (an [agent's](agents.md) finding), `--remove LINE` removes one |
 | `expand` | turn [Library](library.md) picks into plain NFD |
 | `packs` | list the loaded packs and their queries |
-| `check FILE…` | run the [checks](checks.md) (`--check`): issues and facts |
-| `lifecycles FILE…` | print the [lifecycles](lifecycles.md) (`--lifecycle`) and their findings |
+| `check FILE…` | run the [checks](checks.md) (your saved ones that are on, and `--check`): issues and facts |
+| `lifecycles FILE…` | print the [lifecycles](lifecycles.md) (your saved ones, and `--lifecycle`) and their findings |
+| `summary FILE…` | [one report](#summary): what the file is, its lifecycles run by run and its checks' results, with a [preset's](library.md#presets) lines (`--preset`) |
 | `patterns FILE…` | group lines into message patterns (experimental), each with its count and a query |
 | `compare A B` | what differs between two files, or two filters' lines (experimental): patterns and values new, gone, more or less often |
 | `anonymize -o OUT FILE…` | the lines with every word made up, to share a trace: same structure, same patterns |
@@ -63,11 +64,12 @@ commands that print lines, and one object for the others:
 |---|---|
 | `filter`, `search`, `lines` | a line each: `{"file", "line", "time", "level", "raw"}`; `filter --before / --after` adds `"match"` (false: a line around a match), pack picks add `"queries"` |
 | `filter -c`, `search -c` | `{"count": N}` (pack picks: and `"queries": {"pack.q": N}`) |
-| `open` | the files, format, size, lines, index, columns, fields (`name`, `kind`, `costly`), protocols, first and last time, lines per level, how each file was read, notes |
+| `open` | the files, format, size, lines, index, columns, fields (`name`, `kind`, `costly`), protocols, first and last time, lines per level, how each file was read, notes, and `defined`: the signals, lifecycles and checks a command here uses (`name`, `spec`, `on`, `from`: `saved` or `given`) |
 | `marks` | a bookmark each: `{"file", "line", "name", "note", "author", "unsure", "raw"}` (`author`: `ai`, or null for yours) |
 | `patterns` | `{"total", "patterns": […], "more"}`, each pattern with what `--values`, `--queries`, `--lines` add |
 | `compare` | `{"a", "b", "min_score", "show", "rows", "differences": […], "more"}`; a difference's `change` is `new`, `gone`, `changed` or `same` |
 | `check`, `lifecycles` | [their results](checks.md) |
+| `summary` | `{"files", "format", "lines", "time", "levels", "preset", "lifecycles", "checks", "issues"}`: each lifecycle's `runs` (with `preset_lines` and the checks' `issues` in each) and `findings`; the checks' rows as `check --json` gives them, overall and where a run found something |
 
 - `line` counts from 1, in the line's own file (a record: its first line;
   `"lines"`: how many it holds; with a query, `"match_line"`: its first
@@ -142,7 +144,7 @@ nerka filter --before 30s --after 2s 'payload ~ /watchdog reset/' trace.dlt
 |---|---|
 | `--add LINE` | bookmark the line (from 1), or change the bookmark there; prints it |
 | `--note TEXT`, `--name NAME` | with `--add`: its note, its name (default: the first free of `B1`, `B2`…) |
-| `--by WHO` | with `--add`: who made it; a new one is `ai`'s by default, `--by ''` makes it yours |
+| `--by WHO` | with `--add`: who made it; a new one is `ai`'s by default, `--by ''` makes it yours; a line you bookmarked can only be changed with `--by ''` |
 | `--remove LINE` | remove the bookmark on the line |
 | `--json` | JSON Lines |
 
@@ -155,11 +157,33 @@ nerka marks trace.dlt
 
 | Option | |
 |---|---|
-| `-n, --name NAME` | only this check / lifecycle |
+| `-n, --name NAME` | only this check (on or off) / lifecycle |
 | `--json` | JSON output |
 | `--strict` | exit status 1 when an issue (or a finding) shows up |
 | `check -e, --evidence N` | print up to N places per result, with their lines |
 | `lifecycles --count QUERY` | count a query's lines per lifecycle |
+
+## `summary`
+
+```
+nerka summary trace.dlt
+nerka summary --preset 'cam triage' -e 2 trace.dlt
+nerka summary --json --strict trace.dlt
+```
+
+One report of a file (or several as one view): what it is (format, lines,
+time span, lines per level), each lifecycle's runs (start, end, duration,
+how it ended, its lines, the issues checks found in it) and its findings,
+and each check's result overall and in the runs where it found something,
+with evidence. The lifecycles and checks are your saved ones and the
+command line's (`--lifecycle`, `--check`), as for `lifecycles` and `check`.
+
+| Option | |
+|---|---|
+| `--preset NAME\|FILE` | a [preset](library.md#presets) (saved, by name, or a `.nerka-preset` file): how many lines its filter keeps, overall and per run (the lines from a run's start to the next one's), the signals its queries give, for the checks, and the checks, lifecycles and signals it names: those run (a saved one switched off too), the others don't (a `--check`, `--lifecycle` or `--signal` still does) |
+| `-e, --evidence N` | places per check result, with their lines (default 1) |
+| `--json` | JSON output |
+| `--strict` | exit status 1 when a check finds an issue |
 
 ## `patterns` (experimental)
 
@@ -399,7 +423,8 @@ These apply to every command:
 
 | Option | |
 |---|---|
-| `--merge` | several files: their lines sorted by time (files that know their times: DLT, captures, text with a time; ties in the order given); else one after another |
+| `--merge` | several files: their lines sorted by time (files that know their times: DLT, captures, text with a time; ties in the order given); else one after another, in the order they start when every file knows its times, else in the order given. Without it: as your viewer's tabs last did (**Sort by time**) |
+| `--keep-order` | several files one after another, not merged, whatever your viewer's tabs last did |
 | `--records SPEC` | read text as records: `start=/REGEX/`, `blank`, `sep=/REGEX/`, `json`, `lines` or `auto` ([Files and formats](formats.md)) |
 | `--profile NAME` | read every text file with this [profile](formats.md#profiles) (a saved one, or `default`) |
 | `--profile 'NAME: CLAUSES'` | define a profile for the run, chosen by its rules before the saved ones (repeatable); one with neither `name` nor `first` is forced on every text file, as `--profile NAME` would |
@@ -411,12 +436,48 @@ These apply to every command:
 | `--disable-protocol NAME` | don't read this protocol in captures |
 | `--fibex FILE` | FIBEX file for DLT non-verbose messages |
 | `--unpack-dir DIR` | where compressed MF4 data is unpacked (default: the per-user cache) |
-| `--local-time` | show and read times in this computer's zone (default: UTC) |
+| `--local-time` | show and read times in this computer's zone (default: as your viewer shows them, Settings → Times; nothing saved: local, as the viewer) |
+| `--utc` | show and read times in UTC, whatever your viewer shows |
 | `--mf4-utc` | read an MF4 start time marked as local time as UTC |
 | `--pack DIR\|FILE` | load query packs besides your own |
-| `--signal SPEC` | define a [signal](signals.md) |
-| `--lifecycle SPEC` | define a [lifecycle](lifecycles.md) |
-| `--check SPEC` | define a [check](checks.md) |
+| `--signal SPEC` | define a [signal](signals.md) (one named like a saved signal replaces it) |
+| `--lifecycle SPEC` | define a [lifecycle](lifecycles.md) (likewise) |
+| `--check SPEC` | define a [check](checks.md) (likewise) |
+| `--no-saved` | leave out what is [saved](#what-you-saved): only the command line counts |
+
+## What you saved
+
+Every command uses what you saved in nerka-gui, as a window does, so the
+command line (and an [agent](agents.md) using it) finds what you find:
+
+- your packs, your signals and lifecycles and your checks (those switched
+  on), [profiles](formats.md#profiles) and the
+  [pattern configuration](#the-pattern-configuration);
+- how captures are read (Settings → Captures: the protocols' ports and
+  rules, protocols turned off, the protocol definitions loaded there), the
+  MF4 time setting, the unpack cache's limit, and the FIBEX files of
+  **Load at start**;
+- local time or UTC (Settings → Times → Show), and whether several files
+  are merged by time (a tab's **Sort by time**, the last choice); JSON's
+  `time` is UTC either way, while a DLT line's `raw` is its text as shown;
+- what a file's **Records…** and **Files** windows chose for it: how it is
+  split into records, a profile forced on it, its offset;
+- the signals an [agent](agents.md) defined on a file in your window.
+
+An option given on the command line wins over what is saved for the same
+thing: `--dlt-port` over the saved DLT ports, a `--route` over that
+protocol's saved rules (and it reads a protocol saved as off), `--records`,
+`--profile` and `--offset` over what a file's windows chose, `--fibex`
+over **Load at start**, `--utc` / `--local-time` and `--merge` /
+`--keep-order` over the viewer's choices, and a `--signal`, `--lifecycle` or `--check` over
+the saved one of its name. `nerka open` lists the signals, lifecycles and
+checks a command uses (`from`: `saved`, `agent` or `given`); a saved item
+that can't be read, or can't run on the file (a lifecycle using a field
+it lacks, a check `per` a lifecycle that's gone), is named on stderr and
+left out; named with `-n`, it is an error. `--no-saved` leaves all of it
+out, for a run that depends on its command line only (a script, a bug
+report); add `--utc` for times that don't depend on the computer's zone
+either.
 
 ## Exit status
 

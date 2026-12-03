@@ -226,6 +226,9 @@ pub struct Output {
     pub saved_changed: bool,
     /// The signal the form added or updated (by name).
     pub adopted: Option<String>,
+    /// With `adopted`: the name the signal had before an edit (`None`: a
+    /// new one), so the tabs' choices follow it.
+    pub was: Option<String>,
     /// Show this check in the Checks pane (a check's signal was clicked).
     pub open_check: Option<String>,
     /// A profile's signal was clicked: open Settings → Profiles….
@@ -246,6 +249,8 @@ pub struct Output {
     pub keep: Option<String>,
     /// An agent's signal taken off this tab.
     pub drop_agent: Option<String>,
+    /// A saved signal or lifecycle switched on or off in this tab.
+    pub signal_switch: Option<(String, bool)>,
     /// Go to this line (the event that set a state was clicked).
     pub goto: Option<LineNo>,
     /// Filter by this NFD (a lifecycle's "filter to it").
@@ -337,10 +342,14 @@ pub struct Input<'a> {
     /// Signals an agent defined on this tab (add_signal): kept or dropped
     /// here.
     pub agent: &'a [SignalDef],
+    /// Whether a saved signal or lifecycle is on in this tab (switched per
+    /// tab, as checks are: owner, 2026-11-28 lifecycles, 2026-11-29 signals).
+    pub signal_on: &'a dyn Fn(&SignalDef) -> bool,
 }
 
 pub fn signals_panel(ui: &mut egui::Ui, st: &mut SignalsUi, input: Input<'_>) -> Output {
     let Input {
+        signal_on,
         fibex_autoload,
         signals,
         generation,
@@ -592,7 +601,13 @@ pub fn signals_panel(ui: &mut egui::Ui, st: &mut SignalsUi, input: Input<'_>) ->
                             let mut on = true;
                             if ui
                                 .checkbox(&mut on, "")
-                                .on_hover_text("On: computed and usable in queries. Off: kept, not computed")
+                                .on_hover_text(if d.as_lifecycle().is_some() {
+                                    "On in this tab: computed, its runs shown. Off: not in this tab \
+                                     (other tabs keep theirs; new tabs start as saved)"
+                                } else {
+                                    "On in this tab: computed and usable in queries. Off: not in this tab \
+                                     (other tabs keep theirs; new tabs start as saved)"
+                                })
                                 .changed()
                             {
                                 switch = Some((d.name().to_owned(), on));
@@ -691,8 +706,10 @@ pub fn signals_panel(ui: &mut egui::Ui, st: &mut SignalsUi, input: Input<'_>) ->
                     }
                     ui.end_row();
                 }
-                // The saved ones switched off: listed, to switch on again.
-                for d in saved.iter().filter(|d| !d.is_on()) {
+                // The saved ones switched off in this tab: listed, to
+                // switch on again.
+                let off = |d: &SignalDef| !signal_on(d);
+                for d in saved.iter().filter(|d| off(d)) {
                     ui.label("");
                     let what = if d.as_lifecycle().is_some() { "lifecycle" } else { d.kind().as_str() };
                     ui.label(RichText::new(format!("@{}", d.name())).monospace().weak()).on_hover_text(format!(
@@ -721,9 +738,9 @@ pub fn signals_panel(ui: &mut egui::Ui, st: &mut SignalsUi, input: Input<'_>) ->
             if let Some((name, on)) = switch
                 && let Some(d) = saved.get(&name)
             {
-                let d = (**d).clone().with_on(on);
-                saved.set(d);
-                out.saved_changed = true;
+                // Per tab: the saved flag is what new tabs start with.
+                let _ = d;
+                out.signal_switch = Some((name, on));
             }
             if let Some(d) = edit {
                 st.draft = Draft::of(&d);
@@ -860,6 +877,7 @@ pub fn signals_panel(ui: &mut egui::Ui, st: &mut SignalsUi, input: Input<'_>) ->
                                     let scope = old.map(|o| o.scope()).unwrap_or_default();
                                     let on = old.is_none_or(|o| o.is_on());
                                     let def = def.with_on(on);
+                                    out.was = st.editing.clone();
                                     if let Some(old) = st.editing.take()
                                         && old != def.name()
                                     {

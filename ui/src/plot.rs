@@ -808,7 +808,7 @@ pub fn plot_panel(ui: &mut egui::Ui, state: &mut PlotState, src: Source<'_>) -> 
         out.plots = Some(a);
     }
     if state.plotted.is_empty() {
-        ui.weak("Nothing plotted yet: tick a signal in the Signals panel (📈 Signals).");
+        ui.weak("Nothing plotted in this tab yet: tick a signal in the Signals panel (📈 Signals).");
         return out;
     }
     // Lanes whose signal this tab doesn't have (a plot kept in another tab):
@@ -952,7 +952,17 @@ pub fn plot_panel(ui: &mut egui::Ui, state: &mut PlotState, src: Source<'_>) -> 
         });
         tag_rows_of(ui, &tags, MAX_TAG_ROWS).iter().max().map_or(1, |r| r + 1)
     };
-    let strip_h = MARK_ROW * (tag_rows + usize::from(tagged > 1)) as f32;
+    // The Δt row, and a row below for each label too long for its span.
+    let dt_rows = if tagged > 1 {
+        let (left, right) = (rect.min.x + gutter, rect.max.x - 8.0);
+        let (x0, x1) = state.range.unwrap_or(data.full);
+        let to_px = |x: f64| left + ((x - x0) / (x1 - x0) * (right - left) as f64) as f32;
+        let labels = dt_labels(ui, &placed_of(&state.cursors, &marks), (x0, x1), to_px, (left, right), data.is_time);
+        1 + labels.iter().filter_map(|l| l.row).max().unwrap_or(0)
+    } else {
+        0
+    };
+    let strip_h = MARK_ROW * (tag_rows + dt_rows) as f32;
     let plot = Rect::from_min_max(
         pos2(rect.min.x + gutter, rect.min.y + strip_h),
         pos2(rect.max.x - 8.0, rect.max.y - AXIS_H),
@@ -1405,9 +1415,7 @@ pub fn plot_panel(ui: &mut egui::Ui, state: &mut PlotState, src: Source<'_>) -> 
     for area in &band_areas {
         draw_verticals(&painter.with_clip_rect(*area), 0.45);
     }
-    let mut placed: Vec<(String, f64)> = state.cursors.iter().enumerate().map(|(i, &c)| (cursor_name(i), c)).collect();
-    placed.extend(marks.iter().map(|m| (m.name(), m.x)));
-    placed.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let placed = placed_of(&state.cursors, &marks);
     // Tags, left to right, in rows: one that would hide the name of the one
     // before it goes a row down (owner, 2026-11-02: two bookmarks on one x
     // are two). Each is cut where the next one in its row starts (hover:
@@ -1448,33 +1456,46 @@ pub fn plot_panel(ui: &mut egui::Ui, state: &mut PlotState, src: Source<'_>) -> 
             }
         }
     }
-    // Δt between neighbours, on the strip's second row, cut to its span.
+    // Δt between neighbours on the row below the tags; a label too long
+    // for its span goes on a row of its own below, centred on the span with
+    // a tick up to it (owner, 2026-12-02: close cursors' and bookmarks' Δt
+    // were cut to nothing). One with no row left shows on hover.
     let dt_y = strip.min.y + tag_rows as f32 * MARK_ROW + MARK_ROW / 2.0;
-    for pair in placed.windows(2) {
-        let ((ni, a), (nj, b)) = ((&pair[0].0, pair[0].1), (&pair[1].0, pair[1].1));
-        let (pa, pb) = (to_px(a, x0, x1).max(plot.min.x), to_px(b, x0, x1).min(plot.max.x));
-        if pb <= pa {
-            continue;
-        }
+    let labels = dt_labels(ui, &placed, (x0, x1), |x| to_px(x, x0, x1), (plot.min.x, plot.max.x), data.is_time);
+    if labels.iter().filter_map(|l| l.row).max().map_or(1, |r| r + 1) != dt_rows.max(1) && tagged > 1 {
+        // The strip has another height from the next frame on.
+        ui.ctx().request_repaint();
+    }
+    for (k, l) in labels.iter().enumerate() {
+        let (pa, pb) = (l.pa, l.pb);
         let stroke = Stroke::new(1.0, amber);
         painter.line_segment([pos2(pa, dt_y), pos2(pb, dt_y)], stroke);
         painter.line_segment([pos2(pa, dt_y - 4.0), pos2(pa, dt_y + 4.0)], stroke);
         painter.line_segment([pos2(pb, dt_y - 4.0), pos2(pb, dt_y + 4.0)], stroke);
-        // Just the time: the ends' names are on their tags; an end out of
-        // view is named (owner, 2026-10-25).
-        let dt = duration(b - a, data.is_time);
-        let text = match (a < x0, b > x1) {
-            (false, false) => dt,
-            (true, false) => format!("‹ {ni}  {dt}"),
-            (false, true) => format!("{dt}  {nj} ›"),
-            (true, true) => format!("‹ {ni}  {dt}  {nj} ›"),
-        };
-        let galley = painter.layout_no_wrap(text, font.clone(), amber);
-        let at = pos2(((pa + pb) / 2.0 - galley.size().x / 2.0).max(pa + 3.0), dt_y - galley.size().y / 2.0);
-        let span = Rect::from_min_max(pos2(pa + 3.0, dt_y - 8.0), pos2(pb - 3.0, dt_y + 8.0));
-        let clip = painter.with_clip_rect(span.intersect(rect));
-        clip.rect_filled(Rect::from_min_size(at, galley.size()).expand(1.0), 2.0, ui.visuals().panel_fill);
-        clip.galley(at, galley, amber);
+        let span = Rect::from_min_max(pos2(pa, dt_y - 8.0), pos2(pb, dt_y + 8.0));
+        let galley = painter.layout_no_wrap(l.text.clone(), font.clone(), amber);
+        match l.row {
+            Some(0) => {
+                let at = pos2(((pa + pb) / 2.0 - galley.size().x / 2.0).max(pa + 3.0), dt_y - galley.size().y / 2.0);
+                let clip = painter.with_clip_rect(span.shrink2(vec2(3.0, 0.0)).intersect(rect));
+                clip.rect_filled(Rect::from_min_size(at, galley.size()).expand(1.0), 2.0, ui.visuals().panel_fill);
+                clip.galley(at, galley, amber);
+            }
+            Some(r) if r < dt_rows => {
+                let c = (pa + pb) / 2.0;
+                let y = dt_y + r as f32 * MARK_ROW;
+                painter.line_segment([pos2(c, dt_y + 4.0), pos2(c, y - galley.size().y / 2.0)], stroke);
+                let at = pos2(
+                    (c - galley.size().x / 2.0).clamp(strip.min.x, (strip.max.x - galley.size().x).max(strip.min.x)),
+                    y - galley.size().y / 2.0,
+                );
+                let clip = painter.with_clip_rect(strip.intersect(rect));
+                clip.rect_filled(Rect::from_min_size(at, galley.size()).expand(1.0), 2.0, ui.visuals().panel_fill);
+                clip.galley(at, galley, amber);
+            }
+            _ => {}
+        }
+        ui.interact(span, ui.scope_id().with(("dt", k)), Sense::hover()).on_hover_text(&l.text);
     }
 
     // ----- lifecycles: a line where each starts (red after one that ended
@@ -1917,6 +1938,80 @@ fn stack_tags(spans: &[(f32, f32)], rows: usize) -> Vec<usize> {
             };
             ends[row] = px + w + 1.0;
             row
+        })
+        .collect()
+}
+
+/// The cursors' and bookmarks' places, by x: what the Δt are between.
+fn placed_of(cursors: &[f64], marks: &[BookmarkCursor]) -> Vec<(String, f64)> {
+    let mut placed: Vec<(String, f64)> = cursors.iter().enumerate().map(|(i, &c)| (cursor_name(i), c)).collect();
+    placed.extend(marks.iter().map(|m| (m.name(), m.x)));
+    placed.sort_by(|a, b| a.1.total_cmp(&b.1));
+    placed
+}
+
+/// Rows below the Δt row for labels too long for their span.
+const DT_SPILL_ROWS: usize = 2;
+
+/// A Δt between neighbours: its span in pixels, its text and the row of
+/// its label (0: in its span; 1…: a row below; `None`: no room, on hover).
+struct DtLabel {
+    pa: f32,
+    pb: f32,
+    text: String,
+    row: Option<usize>,
+}
+
+/// The Δt between neighbouring `placed` ones in view `x0..x1`, their
+/// spans clamped to `bounds`.
+fn dt_labels(
+    ui: &egui::Ui,
+    placed: &[(String, f64)],
+    (x0, x1): (f64, f64),
+    to_px: impl Fn(f64) -> f32,
+    bounds: (f32, f32),
+    is_time: bool,
+) -> Vec<DtLabel> {
+    let font = FontId::monospace(11.0);
+    let mut out: Vec<(DtLabel, f32)> = Vec::new();
+    for pair in placed.windows(2) {
+        let ((ni, a), (nj, b)) = ((&pair[0].0, pair[0].1), (&pair[1].0, pair[1].1));
+        let (pa, pb) = (to_px(a).max(bounds.0), to_px(b).min(bounds.1));
+        if pb <= pa {
+            continue;
+        }
+        // Just the time: the ends' names are on their tags; an end out of
+        // view is named (owner, 2026-10-25).
+        let dt = duration(b - a, is_time);
+        let text = match (a < x0, b > x1) {
+            (false, false) => dt,
+            (true, false) => format!("‹ {ni}  {dt}"),
+            (false, true) => format!("{dt}  {nj} ›"),
+            (true, true) => format!("‹ {ni}  {dt}  {nj} ›"),
+        };
+        let w = ui.painter().layout_no_wrap(text.clone(), font.clone(), Color32::WHITE).size().x;
+        out.push((DtLabel { pa, pb, text, row: None }, w));
+    }
+    let rows = dt_rows(&out.iter().map(|(l, w)| (l.pa, l.pb, *w)).collect::<Vec<_>>(), DT_SPILL_ROWS);
+    out.into_iter().zip(rows).map(|((l, _), row)| DtLabel { row, ..l }).collect()
+}
+
+/// The row of each Δt label `(span from, span to, width)`, left to right: 0
+/// when it fits in its span; else the first of `spill` rows below where,
+/// centred on its span, it runs into no label before it; `None` without.
+fn dt_rows(labels: &[(f32, f32, f32)], spill: usize) -> Vec<Option<usize>> {
+    let mut ends = vec![f32::MIN; spill];
+    labels
+        .iter()
+        .map(|&(pa, pb, w)| {
+            if w + 6.0 <= pb - pa {
+                return Some(0);
+            }
+            let c = (pa + pb) / 2.0;
+            let (from, to) = (c - w / 2.0 - 3.0, c + w / 2.0 + 3.0);
+            let r = ends.iter().position(|&end| from >= end)?;
+            ends[r] = to;
+            Some(r + 1)
         })
         .collect()
 }
@@ -3523,6 +3618,17 @@ mod tests {
         step(vec![], &mut st);
         step(vec![], &mut st);
         assert!(!drawn(50) && drawn(51), "bookmarks hidden");
+    }
+
+    #[test]
+    fn delta_labels_too_long_for_their_span_go_below() {
+        // Wide spans: in them. A narrow one: the row below; the next narrow
+        // one beside it there if it clears, else a row further; none left:
+        // no row.
+        assert_eq!(dt_rows(&[(0.0, 100.0, 40.0), (100.0, 200.0, 40.0)], 2), [Some(0), Some(0)]);
+        assert_eq!(dt_rows(&[(0.0, 10.0, 40.0), (200.0, 210.0, 40.0)], 2), [Some(1), Some(1)]);
+        assert_eq!(dt_rows(&[(0.0, 10.0, 40.0), (10.0, 20.0, 40.0), (20.0, 30.0, 40.0)], 2), [Some(1), Some(2), None]);
+        assert_eq!(dt_rows(&[(0.0, 10.0, 40.0), (10.0, 300.0, 40.0)], 2), [Some(1), Some(0)]);
     }
 
     #[test]

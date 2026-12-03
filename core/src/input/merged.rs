@@ -137,6 +137,10 @@ impl LogSource for Merged {
         self.inner.line_bytes(self.line(row)?)
     }
 
+    fn raw_bytes(&self, row: LineNo) -> Option<Cow<'_, [u8]>> {
+        self.inner.raw_bytes(self.line(row)?)
+    }
+
     fn line_detail(&self, row: LineNo) -> Option<Vec<String>> {
         self.inner.line_detail(self.line(row)?)
     }
@@ -209,6 +213,11 @@ impl LogSource for Merged {
 
     fn line_in_file(&self, line: LineNo) -> LineNo {
         self.line_of.get(line as usize).map_or(line, |&l| self.inner.line_in_file(l))
+    }
+
+    // Records sorted by time are still records (review 2026-11-29, R7).
+    fn file_line(&self, line: LineNo) -> Option<LineNo> {
+        self.inner.file_line(self.line(line)?)
     }
 
     fn data_id(&self) -> usize {

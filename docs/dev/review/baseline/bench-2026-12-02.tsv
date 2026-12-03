@@ -1,0 +1,20 @@
+query	median_ms	matches
+big.log search: ERROR	31.6	2002175
+big.log search-v: ERROR	101.7	10011703
+big.log filter: level >= ERROR	30.6	2002175
+big.log filter: level >= WARN AND raw ~ /timeout/	32.5	656099
+big.log filter: level == INFO OR raw ~ /disk/	75.2	6006428
+big.dlt filter: apid == NAV AND level >= WARN	28.3	684022
+big.dlt filter: ecu == ECU1	37.3	4170364
+big.dlt filter: level >= ERROR AND raw ~ /timeout/	61.2	348433
+big.dlt filter: raw ~ /timeout/	301.2	1982576
+big.pcap filter: apid == NAV AND level >= WARN	27.9	684022
+nv.pcap signals: open	215.9	21953737
+nv.pcap signals: 30 collected	349.8	22485794
+nv.pcap signals: plot lanes built	95.7	22485794
+nv.pcap signals: plot frame at full zoom	12.1	48000
+nv.pcap signals: peak heap MiB	1244	-
+nv.pcap gui: window frame, signals plotted	0.4	-
+nv.pcap gui: plot repaint at full zoom	10	-
+nv.pcap gui: plot repaint, signals bound to a lifecycle	14	-
+nv.pcap gui: signal added until plotted	56	-

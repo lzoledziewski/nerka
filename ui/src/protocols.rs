@@ -7,55 +7,16 @@
 use crate::prefs::SearchPrefs;
 use eframe::egui::{self, RichText};
 use nerka_core::input::capture::route::{Match, Route};
+use nerka_core::input::proto::Protocol;
 use nerka_core::input::proto::ksy::KsyProtocol;
-use nerka_core::input::proto::{LoadedProtocol, Protocol};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 /// The native protocols, as rules and the Off list name them.
 pub const NATIVE: [&str; 3] = ["DLT", "SOMEIP", "syslog"];
 
-/// Where definitions are kept.
-pub fn folder() -> Option<PathBuf> {
-    nerka_core::config_dir().map(|d| d.join("protocols"))
-}
-
-/// A definition file: read, or why not.
-pub struct DefFile {
-    pub path: PathBuf,
-    pub loaded: Result<LoadedProtocol, String>,
-}
-
-/// The `.ksy` files of `dir`, by file name. A definition named like one
-/// before it (or like a native protocol) is refused.
-pub fn load(dir: &Path) -> Vec<DefFile> {
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ksy")))
-                .collect()
-        })
-        .unwrap_or_default();
-    paths.sort();
-    let mut out: Vec<DefFile> = Vec::new();
-    for path in paths {
-        let loaded = KsyProtocol::load(&path).map_err(|e| short_error(&e.to_string(), &path)).and_then(|p| {
-            let taken =
-                out.iter().any(|d| d.loaded.as_ref().is_ok_and(|l| l.protocol.name().eq_ignore_ascii_case(p.name())));
-            if taken {
-                return Err(format!("a protocol named {} is loaded already", p.name()));
-            }
-            Ok(LoadedProtocol::new(Arc::new(p)))
-        });
-        out.push(DefFile { path, loaded });
-    }
-    out
-}
-
-/// An error without the file's path at its start (the row shows the file).
-fn short_error(e: &str, path: &Path) -> String {
-    e.strip_prefix(&format!("{}: ", path.display())).unwrap_or(e).to_owned()
-}
+// Where definitions are kept, and reading them: core's (the CLI reads them
+// too).
+pub use nerka_core::saved::{ProtocolFile as DefFile, load_protocols as load, protocols_dir as folder};
 
 /// Copy the definition `src` into `dir` (checked first). Its new path.
 pub fn add(src: &Path, dir: &Path, loaded: &[DefFile]) -> Result<PathBuf, String> {
@@ -408,6 +369,8 @@ pub fn is_capture(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nerka_core::input::proto::LoadedProtocol;
+    use std::sync::Arc;
 
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("nerka-protocols-{name}-{}", std::process::id()));

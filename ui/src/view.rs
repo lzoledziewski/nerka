@@ -102,6 +102,13 @@ pub struct ViewState {
     resizing: Option<usize>,
     /// Width of the widest line painted in the last frame, in pixels.
     content_w: f32,
+    /// Centred before the view was first drawn (a restored session's
+    /// line): its height unknown then, the selected row is centred once
+    /// it is.
+    center_later: bool,
+    /// The selected text when it lies in one row: its row and text, a new
+    /// bookmark's name there (owner, 2026-12-02).
+    pub sel_text: Option<(u64, String)>,
 }
 
 /// Column layout of a table view. A tab's views share one, so they stay
@@ -236,6 +243,7 @@ impl ViewState {
         self.selected = Some(row);
         self.sel = None;
         self.top = row.saturating_sub(self.page / 2).min(rows.saturating_sub(self.page.max(1)));
+        self.center_later = self.page == 0;
     }
 
     fn scroll_to(&mut self, row: u64) {
@@ -429,6 +437,12 @@ pub fn log_view(
         whole.into_iter().filter(|&r| last_whole(r)).count()
     };
     state.page = (fits(state.top, state.skipped(), &is_open(state)) as u64).max(1);
+    if std::mem::take(&mut state.center_later)
+        && let Some(row) = state.selected
+    {
+        state.top = row.saturating_sub(state.page / 2);
+        state.page = (fits(state.top, state.skipped(), &is_open(state)) as u64).max(1);
+    }
     // How far down the view scrolls: (top row, its slots skipped) with the
     // last row's last slot at the bottom. Not `rows - page`: a long last
     // record then fit "whole" only with rows past the end below it, and the
@@ -805,7 +819,11 @@ pub fn log_view(
             ui.close();
         }
         ui.separator();
-        if ui.add_enabled(state.selected.is_some(), egui::Button::new("Toggle bookmark  (m)")).clicked() {
+        if ui
+            .add_enabled(state.selected.is_some(), egui::Button::new("Toggle bookmark  (m)"))
+            .on_hover_text("With text selected on this line, a new bookmark is named after it")
+            .clicked()
+        {
             toggle_bookmark = state.selected;
             ui.close();
         }
@@ -862,6 +880,12 @@ pub fn log_view(
         ui.ctx().copy_text(out);
         copied = Some((last - start.row + 1, last < end.row));
     }
+    // A selection in one row: what a bookmark made there is named after.
+    state.sel_text = state.selection().filter(|(a, b)| a.row == b.row && a.row < rows).and_then(|(a, b)| {
+        let s = line_str(a.row);
+        let (x, y) = (col_to_byte(cells, &s, a.col), col_to_byte(cells, &s, b.col));
+        s.get(x..y.max(x)).map(|t| (a.row, t.to_owned()))
+    });
 
     // ----- scrollbar -----
     let bar = ui.interact(bar_rect, id.with("bar"), Sense::click_and_drag());
@@ -1703,6 +1727,42 @@ mod tests {
             step(vec![], &mut main, &mut filter);
         }
         assert_eq!(filter.top, 0);
+    }
+
+    /// A selection in one row is kept as text, a new bookmark's name; one
+    /// over two rows isn't.
+    #[test]
+    fn a_selection_in_one_row_is_kept_as_text() {
+        let text: String = (0..100).map(|i| format!("line {i} timeout\n")).collect();
+        let file = nerka_core::TextFile::from_bytes("t", text.into_bytes());
+        let ctx = egui::Context::default();
+        let (mut main, mut filter) = (ViewState::default(), ViewState::default());
+        main.sel = Some((TextPos { row: 5, col: 7 }, TextPos { row: 5, col: 14 }));
+        frame(&ctx, 0.0, vec![], &file, &mut main, &mut filter);
+        assert_eq!(main.sel_text, Some((5, "timeout".to_owned())));
+        main.sel = Some((TextPos { row: 5, col: 7 }, TextPos { row: 6, col: 3 }));
+        frame(&ctx, 1.0 / 60.0, vec![], &file, &mut main, &mut filter);
+        assert_eq!(main.sel_text, None);
+    }
+
+    /// A line centred before the view was ever drawn (a restored
+    /// session's) is in the middle once it is, not at the top.
+    #[test]
+    fn a_line_centred_before_the_first_frame_is_centred() {
+        let text: String = (0..1000).map(|i| format!("line {i}\n")).collect();
+        let file = nerka_core::TextFile::from_bytes("t", text.into_bytes());
+        let ctx = egui::Context::default();
+        let (mut main, mut filter) = (ViewState::default(), ViewState::default());
+        main.center_on(300, 1000);
+        assert_eq!(main.top, 300, "no height yet");
+        frame(&ctx, 0.0, vec![], &file, &mut main, &mut filter);
+        assert!(main.page > 4, "{}", main.page);
+        assert_eq!(main.top, 300 - main.page / 2, "page {}", main.page);
+        assert_eq!(main.selected, Some(300));
+        // Drawn again: it stays.
+        let top = main.top;
+        frame(&ctx, 1.0 / 60.0, vec![], &file, &mut main, &mut filter);
+        assert_eq!(main.top, top);
     }
 
     #[test]

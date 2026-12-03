@@ -62,7 +62,10 @@ words.
 
 `m` toggles a bookmark on the current line; `b` / `B` go to the next /
 previous one. The 🔖 Bookmarks panel lists them with their names (`B1`,
-`B2`, … renamable) and **notes**; notes can show in the views (on a line of
+`B2`, … renamable) and **notes**. With text selected on the line, a new
+bookmark is named after it (up to 40 characters; `timeout 2` when
+`timeout` is taken), in either view and from the right-click menu too;
+notes can show in the views (on a line of
 their own above the line, or at its end). Bookmarks are saved next to the
 log as `<log>.nerka-marks` and are anchored to their lines' content, so
 they find their lines again in a changed file (one that can't is marked
@@ -82,8 +85,9 @@ to the file meanwhile, and saving yours never writes over them.
 ## Several files
 
 Files opened together (multi-select in **Open…**, dropping several,
-`nerka-gui a.dlt b.pcap`) become **one tab**, one after another in the
-order given; each line is numbered in its own file (`@line` in queries). The tab's menu → **Files…** lists them: move, remove or add
+`nerka-gui a.dlt b.pcap`) become **one tab**, one after another: in the
+order they start when every file knows its times, else in the order given
+(the command line does the same); each line is numbered in its own file (`@line` in queries). The tab's menu → **Files…** lists them: move, remove or add
 files, turn protocols on or off per capture, pick a text file's
 [profile](formats.md#profiles), move a file's times by an
 [offset](formats.md#a-files-offset); below the list, how each file's time
@@ -107,7 +111,7 @@ the filter, search, selection and the line you are on.
 | 📈 Signals | signals and lifecycles of this tab ([Signals](signals.md), [Lifecycles](lifecycles.md)) |
 | ✔ Checks | checks and their results ([Checks](checks.md)) |
 | 🧩 Patterns | this tab's lines grouped by message, in a window of its own ([Patterns](#patterns)) |
-| 📈 Plot | the plot of this tab's signals |
+| 📈 Plot | the plot, shown or hidden for the window; each tab plots its own signals |
 | 📷 (`Ctrl+Shift+S`) | copies a screenshot of the window to the clipboard |
 | ⚠ after the file's size in the top bar | what wasn't read, one by one, with an export for a bug report ([What wasn't read](formats.md#what-wasnt-read)) |
 | ⚙ (`Ctrl+,`) | settings ([Settings](settings.md)) |
@@ -222,6 +226,31 @@ selection: to a **New window**, or to one of the other open windows, listed
 by name and active tab. Name windows (⚙ Settings → Name) to tell them
 apart.
 
+## Recent sessions
+
+A window you close is kept as a **recent session**: its tabs with their
+files (and whether they're sorted by time), the selection, the Filter and
+Search boxes, which checks and lifecycles are on, the plot, the current
+line and the panels shown. Each tab is kept as a preset and a plot of its
+own, so a preset or kept plot a tab used comes back as the tab showed it,
+with its name. Checks, lifecycles and signals are kept by name only: a
+session uses your saved ones as they are when you open it (one given for
+that window only, with `--check` or `--signal`, doesn't come back).
+Bookmarks are next to the files already.
+
+**🕘 Recent** in the top bar (and the window itself while no tab is open)
+lists the last 15, newest first; hover one for its files. Picking one opens
+it here when no tab is open, else in a new window. Closing that window
+again replaces its entry; the same files closed again replace the older
+entry. A file that is gone is named in the **Cannot open** window and the
+rest of the session opens. `nerka-gui --restore` opens the newest one.
+
+They are kept for this computer only: `%LOCALAPPDATA%\nerka\recent` on
+Windows, `$XDG_STATE_HOME/nerka/recent` (`~/.local/state/nerka/recent`)
+elsewhere, a `*.nerka-session` text file each; `--session FILE` opens one
+(a file path in it that isn't absolute is read from the session file's
+folder; what can't be opened is said in the window and on the terminal).
+
 ## Keys
 
 | Keys | |
@@ -261,6 +290,7 @@ nerka-gui [OPTIONS] [FILE]...
 | `--marker NAME=VALUE[:LABEL]`, `--cursor TIME` | a line in a plotted lane, a time cursor |
 | `--fibex FILE` | a FIBEX file for DLT non-verbose messages |
 | `--new-window`, `--name NAME` | a window of its own, its name |
+| `--restore`, `--session FILE` | open the newest [recent session](#recent-sessions), or a session file |
 | `--screenshot PATH` | once the files are loaded, the signals collected and the plot drawn, save the window as a PNG and close it (for checks without a person at the screen); a plot in its own window is saved too, as `PATH-plot.png` (`shot.png` → `shot-plot.png`), and the Patterns window as `PATH-patterns.png` |
 | `-h, --help`, `-V, --version` | |
 

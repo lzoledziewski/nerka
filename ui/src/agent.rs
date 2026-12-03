@@ -127,7 +127,7 @@ const ARGS: &[(&str, &[&str])] = &[
     ("set_filter", &["tab", "query"]),
     ("set_search", &["tab", "query"]),
     ("set_records", &["tab", "records"]),
-    ("bookmark", &["tab", "file", "line", "note", "name", "by"]),
+    ("bookmark", &["tab", "file", "line", "note", "name"]),
     ("add_signal", &["tab", "signal"]),
     ("remove_signal", &["tab", "name"]),
     ("plot", &["tab", "signals", "only"]),
@@ -358,7 +358,7 @@ fn read(tool: &str, args: &Value, s: &Snap) -> Result<Value, String> {
                 v.push("name", name)
                     .push("note", note)
                     .push("author", s.bookmarks.author(l))
-                    .push("raw", s.source.line_text(l).map(|t| t.into_owned()));
+                    .push("raw", nerka_core::agent::raw_text(&*s.source, l));
                 v
             });
             Ok(Value::object([("bookmarks", Value::Array(list.collect()))]))
@@ -493,7 +493,7 @@ fn memo_path() -> Option<PathBuf> {
     #[cfg(test)]
     return TEST_MEMO.with(|m| m.borrow().clone());
     #[cfg(not(test))]
-    nerka_core::config_dir().map(|d| d.join("agent-signals"))
+    nerka_core::saved::agent_signals_path()
 }
 
 #[cfg(test)]
@@ -502,36 +502,16 @@ thread_local! {
     pub(crate) static TEST_MEMO: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
-fn read_memo() -> Vec<(PathBuf, String)> {
-    let text = memo_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-    text.lines().filter_map(|l| l.split_once('\t')).map(|(spec, path)| (PathBuf::from(path), spec.to_owned())).collect()
-}
-
 /// The signals agents defined on `paths` (on any of them; one of a name).
 pub(crate) fn remembered_signals(paths: &[PathBuf]) -> Vec<nerka_core::SignalDef> {
-    let mut out: Vec<nerka_core::SignalDef> = Vec::new();
-    for (_, spec) in read_memo().into_iter().filter(|(p, _)| paths.contains(p)) {
-        if let Ok(d) = nerka_core::SignalDef::parse_spec(&spec)
-            && !out.iter().any(|o| o.name() == d.name())
-        {
-            out.push(d);
-        }
-    }
-    out
+    memo_path().map(|f| nerka_core::saved::agent_signals_in(&f, paths)).unwrap_or_default()
 }
 
 /// Remember `signals` as the agents' on each of `paths`, in place of what
 /// was remembered for them.
 pub(crate) fn remember_signals(paths: &[PathBuf], signals: &[nerka_core::SignalDef]) -> std::io::Result<()> {
     let Some(file) = memo_path() else { return Ok(()) };
-    let mut memo: Vec<(PathBuf, String)> = read_memo().into_iter().filter(|(p, _)| !paths.contains(p)).collect();
-    for p in paths {
-        memo.extend(signals.iter().map(|d| (p.clone(), d.spec())));
-    }
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    nerka_core::write_atomic(file, memo.iter().map(|(p, s)| format!("{s}\t{}\n", p.display())).collect::<String>())
+    nerka_core::saved::remember_agent_signals_in(&file, paths, signals)
 }
 
 /// `HH:MM:SS` now, for the activity list.
@@ -595,9 +575,7 @@ impl App {
         let view = snap.view();
         let want = str_arg(args, "name");
         // As the tab has them, else as saved (a tab takes the saved flags at first).
-        let on = |c: &nerka_core::check::CheckDef| {
-            t.checks_on.as_ref().map_or(c.is_on(), |on| on.contains(&c.name().to_lowercase()))
-        };
+        let on = |c: &nerka_core::check::CheckDef| t.check_on(c);
         let checks: Vec<Value> = self
             .saved_checks
             .iter()
@@ -819,7 +797,7 @@ impl App {
                 let files: Vec<String> = t.paths.iter().map(|p| p.display().to_string()).collect();
                 let row = t.current_line().min(f.line_count().saturating_sub(1));
                 let mut cur = View { source: &**f, files: &files, compact: false, width: 0, matches: None }.place(row);
-                cur.push("raw", f.line_text(row).map(|x| x.into_owned()));
+                cur.push("raw", nerka_core::agent::raw_text(&**f, row));
                 v.push("selected", cur);
             }
             v
@@ -879,6 +857,16 @@ impl App {
             }
             "bookmark" => {
                 let row = snap.row(args, "line")?;
+                // The user's own bookmark stays as it is (review 2026-11-29,
+                // R1): an agent's note would read as theirs. An agent's is
+                // always its own: no `by` (review 2026-11-28 R24).
+                if t.bookmarks.contains(row) && t.bookmarks.author(row).is_none() {
+                    let name = t.bookmarks.name(row).unwrap_or_default();
+                    return Err(format!(
+                        "line {} has the user's bookmark {name}, left as it is: bookmark another line",
+                        row_text(&snap.view().place(row))
+                    ));
+                }
                 let before = t.bookmarks.name(row).map(|n| {
                     (
                         n.to_owned(),
@@ -888,7 +876,7 @@ impl App {
                 });
                 if !t.bookmarks.contains(row) {
                     t.bookmarks.toggle(row);
-                    t.bookmarks.set_author(row, str_arg(args, "by").unwrap_or("ai"));
+                    t.bookmarks.set_author(row, "ai");
                 }
                 if let Some(n) = str_arg(args, "note") {
                     t.bookmarks.set_note(row, n);

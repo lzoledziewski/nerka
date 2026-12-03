@@ -9,81 +9,12 @@
 
 use eframe::egui;
 use nerka_core::input::records::{Outside, RecordSplit};
-use std::path::{Path, PathBuf};
 
-fn memo_path() -> Option<PathBuf> {
-    nerka_core::config_dir().map(|d| d.join("records"))
-}
-
-/// (path, spec) of every remembered file.
-fn read_memo() -> Vec<(PathBuf, String)> {
-    let text = memo_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-    text.lines().filter_map(|l| l.split_once('\t')).map(|(spec, path)| (PathBuf::from(path), spec.to_owned())).collect()
-}
-
-/// What a memo line remembers: `profile`, `offset`, or `records`.
-fn kind_of(spec: &str) -> &'static str {
-    if spec.starts_with("profile=") {
-        "profile"
-    } else if spec.starts_with("offset=") {
-        "offset"
-    } else {
-        "records"
-    }
-}
-
-/// The remembered `kind` of `path` (its spec, without `kind=` for a
-/// profile or an offset).
-fn recall(path: &Path, kind: &str) -> Option<String> {
-    let (_, spec) = read_memo().into_iter().find(|(p, s)| p == path && kind_of(s) == kind)?;
-    Some(spec.strip_prefix(&format!("{kind}=")).map_or(spec.clone(), str::to_owned))
-}
-
-/// Remember `spec` as `path`'s `kind` (`None`: forget it). Records lines
-/// come first, so an older nerka finds them.
-fn keep(path: &Path, kind: &str, spec: Option<String>) -> std::io::Result<()> {
-    let Some(file) = memo_path() else { return Ok(()) };
-    let mut memo: Vec<(PathBuf, String)> =
-        read_memo().into_iter().filter(|(p, s)| !(p == path && kind_of(s) == kind)).collect();
-    if let Some(spec) = spec {
-        memo.push((path.to_path_buf(), spec));
-    }
-    memo.sort_by_key(|(_, s)| kind_of(s) != "records");
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    nerka_core::write_atomic(file, memo.iter().map(|(p, s)| format!("{s}\t{}\n", p.display())).collect::<String>())
-}
-
-/// How `path` was last read: its remembered split; `None`: automatic.
-pub fn remembered(path: &Path) -> Option<RecordSplit> {
-    recall(path, "records").and_then(|spec| RecordSplit::parse(&spec).ok())
-}
-
-/// Remember how `path` is read (`None`, automatic: forget it).
-pub fn remember(path: &Path, split: Option<&RecordSplit>) -> std::io::Result<()> {
-    keep(path, "records", split.map(RecordSplit::spec))
-}
-
-/// The profile forced on `path` (`None`: chosen by its rules).
-pub fn remembered_profile(path: &Path) -> Option<String> {
-    recall(path, "profile").filter(|n| !n.is_empty())
-}
-
-/// Remember the profile forced on `path` (`None`: forget it).
-pub fn remember_profile(path: &Path, name: Option<&str>) -> std::io::Result<()> {
-    keep(path, "profile", name.map(|n| format!("profile={n}")))
-}
-
-/// The offset of `path`'s times, in seconds (0: none).
-pub fn remembered_offset(path: &Path) -> f64 {
-    recall(path, "offset").and_then(|o| nerka_core::time::parse_offset(&o)).unwrap_or(0.0)
-}
-
-/// Remember the offset of `path`'s times (0: forget it).
-pub fn remember_offset(path: &Path, offset: f64) -> std::io::Result<()> {
-    keep(path, "offset", (offset != 0.0).then(|| format!("offset={}", nerka_core::time::format_offset(offset))))
-}
+// The per-file memory is core's: the CLI reads it too.
+pub use nerka_core::saved::{
+    remember_offset, remember_profile, remember_split as remember, remembered_offset, remembered_profile,
+    remembered_split as remembered,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {

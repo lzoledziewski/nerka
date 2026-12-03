@@ -194,6 +194,13 @@ impl Rule {
     }
 }
 
+/// Why a check's, lifecycle's or signal's query can't use `bookmark`: they
+/// are worked out from the file, the bookmarks are a view's (review
+/// 2026-11-29 R5: it was accepted and never matched). Said when one runs,
+/// not when it is read: a saved one written before stays in its file
+/// (review 2026-12-03: refused when read, the GUI's next save dropped it).
+pub(crate) const NO_BOOKMARKS: &str = "'bookmark' can't be used here, only in a filter (checks, lifecycles and signals are worked out from the file, without the bookmarks)";
+
 /// A spec's clauses: its text split at each `;` that isn't inside a library
 /// query `{…}`, a string `"…"` or a regex `/…/` (a `;` in a regex or in a
 /// query's name cut the clause; checks use it too).
@@ -769,6 +776,7 @@ impl LifecycleDef {
 
     fn hits(&self, q: &Option<Rule>, source: &dyn LogSource, progress: &Progress) -> crate::Result<Vec<LineNo>> {
         match q.as_ref().and_then(Rule::query) {
+            Some(q) if q.uses_bookmarks() => Err(crate::Error::Format(NO_BOOKMARKS.into())),
             Some(q) => {
                 let q = q.clone().bind(source.schema())?;
                 // Windows (`before(30s, …)`) are found before the scan.

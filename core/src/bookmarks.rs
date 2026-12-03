@@ -199,9 +199,15 @@ impl Bookmarks {
                 None => lost.push((row, m)),
             }
         }
+        // Inside the source: a row past its end is another file's in a view
+        // of several (review 2026-11-29, R2).
         for (row, mut m) in lost {
             m.unsure = true;
-            let free = (row..).find(|l| !self.marks.contains_key(l)).expect("unbounded");
+            let start = row.min(n - 1);
+            let free = (start..n)
+                .chain((0..start).rev())
+                .find(|l| !self.marks.contains_key(l))
+                .unwrap_or_else(|| (n..).find(|l| !self.marks.contains_key(l)).expect("unbounded"));
             self.marks.insert(free, m);
         }
     }
@@ -278,6 +284,29 @@ impl Bookmarks {
         let m = self.marks.get_mut(&line).expect("just made");
         m.note = note.into();
         m.unsure = false;
+    }
+
+    /// A name made of text selected on a line, for a new bookmark (owner,
+    /// 2026-12-02): one line, trimmed, at most [`SELECTED_NAME_CHARS`]
+    /// characters (cut with `…`), and none of the others' (`timeout`, then
+    /// `timeout 2`). `None` for blank text.
+    pub fn name_from_selection(&self, text: &str) -> Option<String> {
+        let one: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if one.is_empty() {
+            return None;
+        }
+        let base = if one.chars().count() > SELECTED_NAME_CHARS {
+            let cut: String = one.chars().take(SELECTED_NAME_CHARS - 1).collect();
+            format!("{}…", cut.trim_end())
+        } else {
+            one
+        };
+        let taken = |n: &str| self.marks.values().any(|m| m.name.eq_ignore_ascii_case(n));
+        let name = (1..)
+            .map(|k| if k == 1 { base.clone() } else { format!("{base} {k}") })
+            .find(|n| !taken(n))
+            .expect("unbounded");
+        Some(name)
     }
 
     /// Rename a bookmark (an empty name gets a free one back). An unsure
@@ -435,6 +464,10 @@ fn free_name(marks: &BTreeMap<LineNo, Mark>) -> String {
     (1..).map(|n| format!("B{n}")).find(|c| !marks.values().any(|m| m.name == *c)).expect("unbounded")
 }
 
+/// The longest name a selection gives a bookmark, in characters: it shows
+/// in the plot's tags and the Bookmarks panel.
+pub const SELECTED_NAME_CHARS: usize = 40;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,6 +476,25 @@ mod tests {
     /// A text source of `n` lines `line 0`, `line 1`, …
     fn lines(n: usize) -> TextFile {
         TextFile::from_bytes("t", (0..n).map(|i| format!("line {i}\n")).collect::<String>().into_bytes())
+    }
+
+    /// A bookmark named after selected text: one line, at most 40
+    /// characters, unique (owner, 2026-12-02).
+    #[test]
+    fn a_selection_names_a_new_bookmark() {
+        let mut b = Bookmarks::default();
+        assert_eq!(b.name_from_selection("  \t "), None);
+        assert_eq!(b.name_from_selection("  timeout \t after\n200 ms ").as_deref(), Some("timeout after 200 ms"));
+        let long = "x".repeat(60);
+        let cut = b.name_from_selection(&long).unwrap();
+        assert_eq!(cut.chars().count(), SELECTED_NAME_CHARS);
+        assert!(cut.ends_with('…'), "{cut}");
+        b.toggle(3);
+        b.set_name(3, "timeout");
+        assert_eq!(b.name_from_selection("Timeout").as_deref(), Some("Timeout 2"), "unique, case aside");
+        b.toggle(5);
+        b.set_name(5, "Timeout 2");
+        assert_eq!(b.name_from_selection("timeout").as_deref(), Some("timeout 3"));
     }
 
     #[test]

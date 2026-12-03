@@ -48,8 +48,8 @@ fn dir() -> Option<PathBuf> {
     nerka_core::link::instances_dir()
 }
 
-/// A token that other users' processes can't guess (they can't read the
-/// per-user config folder).
+/// A token that other users' processes can't guess or read: the
+/// registration is its user's only ([`Server::start`]).
 fn new_token() -> String {
     use std::hash::{BuildHasher, Hasher};
     let mut out = String::new();
@@ -113,13 +113,15 @@ impl Server {
     /// repaint). `None` if this system has no config folder or no loopback.
     pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Option<Server> {
         let dir = dir()?;
-        std::fs::create_dir_all(&dir).ok()?;
+        // The token opens and reads files: only this user may see it (review
+        // 2026-11-28, S1), whatever the umask and the home folder's mode.
+        nerka_core::private_dir(&dir).ok()?;
         let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).ok()?;
         let port = listener.local_addr().ok()?.port();
         let token = new_token();
         let file = dir.join(std::process::id().to_string());
         let line = format!("{port} {token}\n");
-        nerka_core::write_atomic(&file, &line).ok()?;
+        nerka_core::write_private(&file, &line).ok()?;
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || listen(listener, token, tx, wake));
         Some(Server { rx, file, line, focused: true, label: String::new() })
@@ -129,7 +131,7 @@ impl Server {
     pub fn set_label(&mut self, label: &str) {
         let label: String = label.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
         if label != self.label {
-            let _ = nerka_core::write_atomic(label_file(&self.file), &label);
+            let _ = nerka_core::write_private(label_file(&self.file), &label);
             self.label = label;
         }
     }
@@ -143,7 +145,7 @@ impl Server {
     /// makes this the window that new files go to.
     pub fn set_focused(&mut self, focused: bool) {
         if focused && !self.focused {
-            let _ = nerka_core::write_atomic(&self.file, &self.line);
+            let _ = nerka_core::write_private(&self.file, &self.line);
         }
         self.focused = focused;
     }

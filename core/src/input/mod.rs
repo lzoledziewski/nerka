@@ -647,6 +647,15 @@ pub trait LogSource: Send + Sync {
     /// from the file; decoded formats render them.
     fn line_bytes(&self, line: LineNo) -> Option<Cow<'_, [u8]>>;
 
+    /// The line as queries see `raw`: as its own file has it. The same as
+    /// [`Self::line_bytes`] but in a view of several kinds of file, whose
+    /// rows are drawn in one layout for display (review 2026-11-29, R6:
+    /// a text line beside a DLT was `<time> TEXT <line>`, so a query found
+    /// other lines alone than beside it).
+    fn raw_bytes(&self, line: LineNo) -> Option<Cow<'_, [u8]>> {
+        self.line_bytes(line)
+    }
+
     /// Line as text; invalid UTF-8 is replaced with U+FFFD.
     fn line_text(&self, line: LineNo) -> Option<Cow<'_, str>> {
         self.line_bytes(line).map(|b| match b {

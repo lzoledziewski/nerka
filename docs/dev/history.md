@@ -2,7 +2,92 @@
 
 The dated log of the project, newest first; append-only: add an entry at the top when `status.md` changes. Moved from `status.md` on 2026-11-10, word for word: its "Last update" line (each update with the ones before it) and its "Next steps" as they stood then, which tell what was built when and why. Where the moved text says "above", "below" or "this file", it means the old `status.md`: its sections are now `status.md` (state, pending decisions, limitations, licensing), `gui-decisions.md`, `features.md` and `history.md`.
 
+## 2026-12-03
+
+0.4.0 prepared (a release; PR, merge and tag `v0.4.0` once CI is green):
+the CLI using nerka-gui's saved settings and `nerka summary`, presets
+naming their tab's checks, lifecycles and signals (switched per tab),
+recent sessions (`nerka-gui --restore`, `--session`; format
+`nerka-session 1`), the plot shown per window, a text log beside a DLT
+read as its own lines, bookmarks named after the selected text, Δt
+labels that don't fit on rows below, local time by default in the CLI;
+the review 2026-11-29's fixes. A minor version (owner): presets saved
+now aren't read by 0.3.1, the CLI's time default changed, an agent can't
+change the user's bookmarks. Verified: the review gate `--full` on
+Windows, fmt, clippy and the tests in the Linux VM.
+
+A DLT or capture row's `raw` in a view of several files is its file's
+own, as alone (owner: each file's own row; the mixed row is for
+display), as a text line's is since 12-01.
+
+Before the release the owner chose which open findings to fix and
+accepted the other S2s for it; a short review of the commits since the
+last one followed (`review/2026-11-29-findings.md` → "Before the
+release"). Benchmark baseline `bench-2026-12-02.tsv`.
+
+## 2026-12-01
+
+After review 2026-11-29: R6 decided (owner: option A) and built, a text
+line beside a DLT is its own line to queries (`raw`, `payload`), in JSON
+`raw` and to patterns.
+
+## 2026-11-30
+
+The plot is shown or hidden for the window, each tab keeping its lanes
+(owner; `gui-decisions.md`).
+
+## 2026-11-29
+
+Plain signals are switched per tab, as lifecycles and checks are, and a
+preset names the ones on (`signals NAME…`; owner); `summary --preset`
+runs them. A preset doesn't name a plot (not for now).
+
+A session is built on presets: per tab an anonymous preset and plot,
+checks, lifecycles and signals by name only (owner); a session no
+longer writes out a window's own `--check` / `--signal`.
+
+Review 2026-11-29 (`review/2026-11-29-findings.md`) of all unpushed
+work: the gate with the benchmark, Linux, nine reviewer agents; three
+S1s fixed on its branch (an agent's bookmark over the user's own, a
+bookmark inside a record landing in another file, a moved tab's file in
+a shared temp folder); 21 findings open.
+
+Recent sessions built (`workspaces.md`, step 1): a window is kept on
+close (`<state>/nerka/recent`, the last 15), **🕘 Recent** and
+`nerka-gui --restore` / `--session FILE` bring it back; open
+choices listed there. The CLI shows local time when nothing is saved,
+as nerka-gui does.
+
+Saved sessions designed, not built (`workspaces.md`):
+recent ones kept on close and named ones for a ticket, one format and
+one per window; tabs as embedded presets, the rest referenced; a file
+that is gone is an error (no Locate…).
+
+## 2026-11-28
+
+A preset names the checks and lifecycles on in its tab (references, not
+definitions); lifecycles are switched per tab, as checks are.
+Using a preset sets both in its tab; `summary --preset` runs them.
+
+Review 2026-11-28 (`review/2026-11-28-findings.md`): the gate with the
+benchmark, Linux, nine reviewer agents; three S1s fixed on its branch (a
+window's token file readable by others on Unix, `bookmark` in a view of
+several files, `nerka check`'s line numbers); 40 findings open. R12
+decided and built: the CLI shows and reads times as
+nerka-gui does and merges several files when its tabs last did
+(`--utc`, `--keep-order`; `--no-saved`: UTC, in order); JSON stays UTC.
+
+`nerka summary` built (core, CLI; `features.md` → "Summary of a file"):
+the file, its lifecycles run by run with the checks' issues in each, the
+checks' results, and with `--preset` the preset's filter's lines. The CLI
+now uses what nerka-gui saved (checks, signals, lifecycles, how captures
+and files are read; `--no-saved`) and opens several files in the order
+they start, as the GUI does. Verified: the workspace's tests, clippy and
+the review gate on Windows.
+
 ## 2026-11-27
+
+0.3.1 released: merged into `main`, tagged `v0.3.1`.
 
 0.3.1 prepared (a release; PR, merge and tag `v0.3.1` once CI is green):
 what 2026-11-26 lists after 0.3.0. Verified: the review gate `--full`

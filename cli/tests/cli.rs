@@ -143,6 +143,8 @@ fn json_lines(o: &Output) -> Vec<nerka_core::json::Value> {
 fn json_for_scripts_and_agents() {
     // Workflow A of docs/dev/ai.md: structured output, bounded.
     use nerka_core::json::Value;
+    // In UTC: a text log's times have no zone, and are read as local otherwise.
+    let nerka = |a: &[&str]| nerka(&[&["--utc"][..], a].concat());
     let d = dir("json");
     let f = log_file(&d);
     let get = |v: &Value, k: &str| v.get(k).cloned().unwrap_or(Value::Null);
@@ -301,13 +303,23 @@ fn words(line: &str) -> Vec<String> {
 #[test]
 fn every_command_of_the_agent_guide_runs() {
     // `nerka help agent` is what an agent learns nerka from: each of its
-    // `nerka` commands must run (exit 0 or 1, not an error).
+    // `nerka` commands must run (exit 0 or 1, not an error), with a user
+    // who saved a check and a signal in nerka-gui.
+    let d = dir("guide");
+    let home = d.join("home");
+    std::fs::create_dir_all(home.join("nerka")).unwrap();
+    std::fs::write(home.join("nerka/checks"), "errs: lines level >= ERROR; exists\n").unwrap();
+    std::fs::write(home.join("nerka/signals"), "gps:enum=payload ~ /gps (?<gps>[a-z]+)/\n").unwrap();
+    let nerka = |args: &[&str]| nerka_at(&home, args);
     let o = nerka(&["help", "agent"]);
     let guide = out(&o);
     assert!(guide.starts_with("# Analysing logs with nerka"), "{guide}");
+    assert!(
+        guide.contains("## The user's signals, lifecycles and checks") && guide.contains("- check errs\n"),
+        "{guide}"
+    );
     let skill = out(&nerka(&["help", "skill"]));
     assert!(skill.starts_with("---\nname: nerka\ndescription: ") && skill.ends_with(&guide));
-    let d = dir("guide");
     let dlt = dlt_file(&d);
     let log = log_file(&d);
     let mut ran = 0;
@@ -584,6 +596,397 @@ fn nerka_at(home: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
+fn what_the_user_saved_is_used() {
+    // nerka-gui's saved checks, signals and lifecycles count here as in the
+    // user's window (unless --no-saved), so an agent sees what they see.
+    let d = dir("saved");
+    let f = dlt_file(&d);
+    let home = d.join("home");
+    std::fs::create_dir_all(home.join("nerka")).unwrap();
+    let checks = "errs: lines level >= ERROR; exists\noff warns: lines level == WARN; exists\nnot a check\n";
+    std::fs::write(home.join("nerka/checks"), checks).unwrap();
+    let signals =
+        "gps:enum=payload ~ /gps (?<gps>[a-z]+)/\nlifecycle nav: lines apid == NAV; start payload ~ /route ok/\n";
+    std::fs::write(home.join("nerka/signals"), signals).unwrap();
+    let run = |args: &[&str]| nerka_at(&home, args);
+    // The checks that are on run; a line that isn't a check is said, not fatal.
+    let o = run(&["check", s(&f)]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(out(&o).contains("errs\t") && out(&o).contains("2x") && !out(&o).contains("warns"), "{}", out(&o));
+    assert!(err(&o).contains("line 3: ") && err(&o).contains("(left out)"), "{}", err(&o));
+    // One that is off runs when named.
+    let o = run(&["check", "-n", "warns", s(&f)]);
+    assert!(o.status.success() && out(&o).contains("warns\t") && out(&o).contains("2x"), "{}{}", out(&o), err(&o));
+    // A --check of the same name replaces the saved one.
+    let o = run(&["--check", "errs: lines apid == XYZ; exists", "check", "--strict", s(&f)]);
+    assert_eq!(o.status.code(), Some(0), "{}{}", out(&o), err(&o));
+    // Saved signals and lifecycles in queries and commands.
+    let o = run(&["filter", "-c", "@gps.event == lost", s(&f)]);
+    assert_eq!((o.status.code(), out(&o).as_str()), (Some(0), "1\n"), "{}", err(&o));
+    let o = run(&["lifecycles", "--json", s(&f)]);
+    assert!(o.status.success() && out(&o).contains("nav"), "{}{}", out(&o), err(&o));
+    // nerka open lists them, and says which are the command line's.
+    let o = run(&["--check", "mine: lines level >= WARN; exists", "open", "--json", s(&f)]);
+    let v = out(&o);
+    assert!(v.contains("\"defined\"") && v.contains("\"gps\"") && v.contains("\"nav\""), "{v}");
+    assert!(v.contains("\"mine\"") && v.contains("\"given\"") && v.contains("\"saved\""), "{v}");
+    let o = run(&["open", s(&f)]);
+    assert!(out(&o).contains("checks:      errs (saved), warns (saved, off)"), "{}", out(&o));
+    // --no-saved: only the command line.
+    let o = run(&["--no-saved", "check", s(&f)]);
+    assert_eq!(o.status.code(), Some(2), "{}", out(&o));
+    let o = run(&["--no-saved", "filter", "-c", "@gps.event == lost", s(&f)]);
+    assert_eq!(o.status.code(), Some(2), "{}", out(&o));
+}
+
+/// A saved lifecycle whose library query isn't loaded is left out, said;
+/// the command goes on.
+#[test]
+fn a_saved_lifecycle_without_its_pack_is_left_out() {
+    let d = dir("saved-life");
+    let f = dlt_file(&d);
+    let home = d.join("home");
+    std::fs::create_dir_all(home.join("nerka")).unwrap();
+    std::fs::write(home.join("nerka/signals"), "lifecycle nav: lines apid == NAV; start {nope.boot}\n").unwrap();
+    let o = nerka_at(&home, &["filter", "-c", "apid == NAV", s(&f)]);
+    assert_eq!((o.status.code(), out(&o).as_str()), (Some(0), "3\n"), "{}", err(&o));
+    assert!(err(&o).contains("saved lifecycle 'nav'") && err(&o).contains("(left out)"), "{}", err(&o));
+}
+
+/// A saved lifecycle or check that can't run on this file is left out,
+/// said, as `summary` does; named with `-n`, it is an error (review
+/// 2026-11-28 R13).
+#[test]
+fn a_saved_item_that_cant_run_here_is_left_out() {
+    let d = dir("saved-cant-run");
+    let f = dlt_file(&d);
+    let home = d.join("home");
+    let cfg = home.join("nerka");
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::write(
+        cfg.join("signals"),
+        "lifecycle nav: lines apid == NAV; start payload ~ /route ok/\nlifecycle odd: lines nofield == 1; reset uptime\n",
+    )
+    .unwrap();
+    std::fs::write(
+        cfg.join("checks"),
+        "errs: lines level >= ERROR; exists\norphan: lines level >= ERROR; exists; per gone\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| nerka_at(&home, args);
+    let o = run(&["lifecycles", s(&f)]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(out(&o).contains("nav\t1"), "{}", out(&o));
+    assert!(err(&o).contains("'odd'") && err(&o).contains("(left out)"), "{}", err(&o));
+    assert_eq!(run(&["lifecycles", "-n", "odd", s(&f)]).status.code(), Some(2));
+    let o = run(&["check", s(&f)]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(out(&o).contains("errs\t"), "{}", out(&o));
+    assert!(err(&o).contains("'orphan'") && err(&o).contains("(left out)"), "{}", err(&o));
+    assert_eq!(run(&["check", "-n", "orphan", s(&f)]).status.code(), Some(2));
+}
+
+#[test]
+fn how_the_user_reads_captures_is_used() {
+    // Settings → Captures (ports, rules, protocols off) and the protocol
+    // definitions loaded there count here too; the command line's win.
+    let d = dir("saved-reading");
+    let pcap = dlt_pcap(&d, 40000);
+    let home = d.join("home");
+    let cfg = home.join("nerka");
+    std::fs::create_dir_all(cfg.join("protocols")).unwrap();
+    let run = |args: &[&str]| nerka_at(&home, args);
+    let count = |args: &[&str]| {
+        let o = run(args);
+        assert!(matches!(o.status.code(), Some(0 | 1)), "{args:?}: {}", err(&o));
+        out(&o)
+    };
+    let warn = ["filter", "-c", "level >= WARN", s(&pcap)];
+    assert_eq!(count(&warn), "0\n", "nothing saved: port 40000 carries nothing read");
+    std::fs::write(cfg.join("prefs"), "dlt_ports=3490 40000\n").unwrap();
+    assert_eq!(count(&warn), "4\n", "DLT's ports as saved");
+    assert_eq!(count(&[&["--dlt-port", "3490"][..], &warn].concat()), "0\n", "--dlt-port replaces them");
+    // A protocol off in Settings; a rule for it on the command line reads it.
+    std::fs::write(cfg.join("prefs"), "dlt_ports=40000\ndisabled_protocols=DLT\n").unwrap();
+    assert_eq!(count(&warn), "0\n");
+    assert_eq!(count(&[&["--route", "DLT:40000"][..], &warn].concat()), "4\n");
+    // A definition loaded in Settings, with its saved rule.
+    let ksy = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/protocols/dlt.ksy");
+    std::fs::copy(&ksy, cfg.join("protocols/dlt.ksy")).unwrap();
+    std::fs::write(cfg.join("prefs"), "route=DLTK:port=40000\n").unwrap();
+    assert_eq!(count(&["filter", "-c", "proto == DLTK AND level >= WARN", s(&pcap)]), "4\n");
+    // A broken one is said and left out; the rest goes on.
+    std::fs::write(cfg.join("protocols/broken.ksy"), "meta: { id: x }\nseq:\n  - { id: a, type: u3 }\n").unwrap();
+    let o = run(&["filter", "-c", "proto == DLTK", s(&pcap)]);
+    assert_eq!(out(&o), "6\n", "{}", err(&o));
+    assert!(err(&o).contains("broken.ksy: ") && err(&o).contains("(left out)"), "{}", err(&o));
+    // --no-saved: none of it.
+    assert_eq!(count(&[&["--no-saved"][..], &warn].concat()), "0\n");
+}
+
+#[test]
+fn what_the_user_chose_for_a_file_is_used() {
+    // nerka-gui remembers per file how it is split, a profile forced on it,
+    // its offset (Records…, Files); a command on that file does the same.
+    let d = dir("saved-memo");
+    let log = std::path::absolute(d.join("app.log")).unwrap();
+    std::fs::write(&log, "2025-10-18 00:00:00.500 INFO a\n\tmore\n2025-10-18 00:00:01.500 ERROR b\n").unwrap();
+    let home = d.join("home");
+    std::fs::create_dir_all(home.join("nerka")).unwrap();
+    let memo = format!("start=/^\\d{{4}}-/\t{p}\noffset=+10s\t{p}\n", p = log.display());
+    std::fs::write(home.join("nerka/records"), memo).unwrap();
+    let run = |args: &[&str]| nerka_at(&home, args);
+    let o = run(&["open", s(&log)]);
+    assert!(out(&o).contains("lines:       2\n") && out(&o).contains("moved +10s"), "{}{}", out(&o), err(&o));
+    // Given relative, it is the same file.
+    let o = Command::new(env!("CARGO_BIN_EXE_nerka"))
+        .args(["open", "app.log"])
+        .current_dir(&d)
+        .env("APPDATA", &home)
+        .env("XDG_CONFIG_HOME", &home)
+        .output()
+        .unwrap();
+    assert!(out(&o).contains("lines:       2\n"), "{}{}", out(&o), err(&o));
+    // The command line's own choices win; `lines` reads lines.
+    assert!(out(&run(&["--records", "lines", "open", s(&log)])).contains("lines:       3\n"));
+    assert_eq!(out(&run(&["lines", s(&log), "2", "2"])), "2:\tmore\n");
+    assert!(out(&run(&["--no-saved", "open", s(&log)])).contains("lines:       3\n"));
+}
+
+#[test]
+fn an_agents_signals_on_a_file_are_used() {
+    // An agent's signals defined in a window are remembered per file, and
+    // count for commands on that file (`from: agent` in open).
+    let d = dir("saved-agent");
+    let f = std::path::absolute(dlt_file(&d)).unwrap();
+    let home = d.join("home");
+    std::fs::create_dir_all(home.join("nerka")).unwrap();
+    std::fs::write(
+        home.join("nerka/agent-signals"),
+        format!("gps:enum=payload ~ /gps (?<gps>[a-z]+)/\t{}\n", f.display()),
+    )
+    .unwrap();
+    let o = nerka_at(&home, &["filter", "-c", "@gps.event == lost", s(&f)]);
+    assert_eq!((o.status.code(), out(&o).as_str()), (Some(0), "1\n"), "{}", err(&o));
+    let o = nerka_at(&home, &["open", "--json", s(&f)]);
+    assert!(out(&o).contains("\"agent\""), "{}", out(&o));
+    let other = std::path::absolute(log_file(&d)).unwrap();
+    let o = nerka_at(&home, &["filter", "-c", "@gps.event == lost", s(&other)]);
+    assert_eq!(o.status.code(), Some(2), "not on another file: {}", out(&o));
+}
+
+#[test]
+fn a_saved_fibex_that_is_gone_is_said() {
+    let d = dir("saved-fibex");
+    let home = d.join("home");
+    std::fs::create_dir_all(home.join("nerka")).unwrap();
+    std::fs::write(
+        home.join("nerka/prefs"),
+        format!("fibex_autoload=true\nfibex_file={}\n", d.join("gone.xml").display()),
+    )
+    .unwrap();
+    let o = nerka_at(&home, &["filter", "-c", "level >= ERROR", s(&dlt_file(&d))]);
+    assert_eq!((o.status.code(), out(&o).as_str()), (Some(0), "2\n"), "{}", err(&o));
+    assert!(err(&o).contains("gone.xml isn't there (left out)"), "{}", err(&o));
+}
+
+#[test]
+fn several_files_open_in_the_order_they_start() {
+    // As nerka-gui opens them: files that know their times by their first
+    // time; with a file that has none, in the order given.
+    let d = dir("order");
+    let (late, early, plain) = (d.join("late.log"), d.join("early.log"), d.join("plain.log"));
+    std::fs::write(&late, "2025-10-18 10:00:00.000 INFO late one\n").unwrap();
+    std::fs::write(&early, "2025-10-18 09:00:00.000 INFO early one\n").unwrap();
+    std::fs::write(&plain, "INFO no time here\n").unwrap();
+    let o = nerka(&["filter", "level >= INFO", s(&late), s(&early)]);
+    let text = out(&o);
+    assert!(text.find("early one").unwrap() < text.find("late one").unwrap(), "{text}{}", err(&o));
+    let o = nerka(&["filter", "level >= INFO", s(&late), s(&plain), s(&early)]);
+    let text = out(&o);
+    let at = |w: &str| text.find(w).unwrap_or_else(|| panic!("{w} in {text}"));
+    assert!(at("late one") < at("no time") && at("no time") < at("early one"), "{text}");
+}
+
+#[test]
+fn a_summary_of_lifecycles_checks_and_a_preset() {
+    // One report: the file, each lifecycle's runs with the checks' issues
+    // in them, the checks' results; a preset adds its filter's lines.
+    let d = dir("summary");
+    let f = dlt_file(&d);
+    let home = d.join("home");
+    let cfg = home.join("nerka");
+    std::fs::create_dir_all(cfg.join("packs")).unwrap();
+    std::fs::create_dir_all(cfg.join("presets")).unwrap();
+    std::fs::write(cfg.join("signals"), "lifecycle nav: lines apid == NAV; start payload ~ /route ok/\n").unwrap();
+    std::fs::write(cfg.join("checks"), "errs: lines level >= ERROR; exists; per nav\nn: lines apid == COM; count\n")
+        .unwrap();
+    std::fs::write(cfg.join("packs/t.nerka-pack"), "pack t\n\nquery warn\n    level >= WARN\n").unwrap();
+    std::fs::write(
+        cfg.join("presets/warnings.nerka-preset"),
+        "preset warnings\nnode include query t.warn\nfilter selection\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| nerka_at(&home, args);
+    let o = run(&["summary", s(&f)]);
+    assert!(o.status.success(), "{}", err(&o));
+    let text = out(&o);
+    for want in
+        ["6 lines", "levels:      error 2, warn 2, info 2", "lifecycles:  nav: ", "issues: errs 2x", "errs ", "n "]
+    {
+        assert!(text.contains(want), "{want} in {text}");
+    }
+    assert!(text.contains("line 2: ") && text.ends_with("issues:      2\n"), "{text}");
+    // A preset by name: its filter's lines, overall and per run.
+    let o = run(&["summary", "--preset", "warnings", s(&f)]);
+    assert!(
+        out(&o).contains("preset:      warnings: 4 lines") && out(&o).contains(", preset 4"),
+        "{}{}",
+        out(&o),
+        err(&o)
+    );
+    // A preset file with a typed filter.
+    let file = d.join("typed.nerka-preset");
+    std::fs::write(&file, "preset typed\nfilter query apid == COM\n").unwrap();
+    let o = run(&["summary", "--preset", s(&file), "--json", s(&f)]);
+    let v = out(&o);
+    assert!(v.contains("\"preset\":{\"name\":\"typed\"") && v.contains("\"lines\":3}"), "{v}{}", err(&o));
+    assert!(
+        v.contains("\"preset_lines\":3")
+            && v.ends_with(
+                "\"issues\":2}
+"
+            ),
+        "{v}"
+    );
+    // --strict fails on an issue; --no-saved: no lifecycles, checks or presets.
+    assert_eq!(run(&["summary", "--strict", s(&f)]).status.code(), Some(1));
+    let o = run(&["--no-saved", "summary", s(&f)]);
+    assert!(
+        out(&o).contains("lifecycles:  none defined") && out(&o).contains("checks:      none defined"),
+        "{}",
+        out(&o)
+    );
+    assert_eq!(run(&["--no-saved", "summary", "--preset", "warnings", s(&f)]).status.code(), Some(2));
+}
+
+#[test]
+fn check_numbers_lines_by_the_file() {
+    // As every other output: a record by its file's first line, not its
+    // row in the view (review 2026-11-28: `check` said line 2, `summary` 4).
+    let d = dir("check-lines");
+    let f = d.join("rec.log");
+    std::fs::write(
+        &f,
+        "2025-10-18 10:00:00 INFO a\n  x\n  y\n2025-10-18 10:00:01 ERROR b\n  z\n2025-10-18 10:00:02 INFO c\n",
+    )
+    .unwrap();
+    let args = ["--no-saved", "--records", r"start=/^\d{4}-/", "--check", "err: lines level >= ERROR; exists"];
+    let o = nerka(&[&args[..], &["check", "-e", "1", s(&f)]].concat());
+    assert!(out(&o).contains("\tline 4: "), "{}{}", out(&o), err(&o));
+    let o = nerka(&[&args[..], &["check", "--json", "-e", "1", s(&f)]].concat());
+    assert!(out(&o).contains("\"lines\":[{\"line\":4}]"), "{}{}", out(&o), err(&o));
+}
+
+#[test]
+fn a_bookmark_in_a_view_of_several_files_is_its_files() {
+    // The second file's bookmark is found there, and the first file's
+    // isn't found again in the second (review 2026-11-28).
+    let (d1, d2) = (dir("bm-one"), dir("bm-two"));
+    let (a, b) = (dlt_file(&d1), dlt_file(&d2));
+    let o = nerka(&["marks", "--add", "2", "--note", "x", s(&b)]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = nerka(&["--no-saved", "filter", "-c", "bookmark", s(&a), s(&b)]);
+    assert_eq!(out(&o), "1\n", "{}", err(&o));
+    let o = nerka(&["--no-saved", "filter", "--json", "bookmark", s(&a), s(&b)]);
+    assert!(out(&o).contains("\"line\":2") && out(&o).contains("bm-two"), "{}", out(&o));
+}
+
+#[test]
+fn times_and_merging_follow_what_the_user_saved() {
+    // nerka-gui's Times → Show and its tabs' Sort by time count here too
+    // (nothing saved: local, as the window); --utc /
+    // --local-time, --merge / --keep-order and --no-saved win. Compared with
+    // the command line's own choices, so it holds in any time zone.
+    let (d, d2) = (dir("saved-times"), dir("saved-times-2"));
+    let (a, b) = (dlt_file(&d), dlt_file(&d2));
+    let home = d.join("home");
+    std::fs::create_dir_all(home.join("nerka")).unwrap();
+    let run = |args: &[&str]| out(&nerka_at(&home, args));
+    let q = ["filter", "level >= ERROR", s(&a)];
+    let utc = run(&[&["--no-saved", "--utc"][..], &q].concat());
+    let local = run(&[&["--no-saved", "--local-time"][..], &q].concat());
+    assert_eq!(run(&q), local, "nothing saved: local, the window's default");
+    assert_eq!(run(&[&["--no-saved"][..], &q].concat()), local);
+    std::fs::write(home.join("nerka/prefs"), "local_time=false\n").unwrap();
+    assert_eq!(run(&q), utc, "as the window shows times");
+    assert_eq!(run(&[&["--local-time"][..], &q].concat()), local);
+    assert_eq!(run(&[&["--no-saved"][..], &q].concat()), local);
+    // JSON's `time` is UTC whatever is shown (a DLT line's `raw` is its
+    // text as shown, its time column included).
+    let json = ["filter", "--json", "level >= ERROR", s(&a)];
+    for v in [run(&json), run(&[&["--no-saved"][..], &json].concat())] {
+        assert!(v.contains("\"time\":\"2025-10-18T00:00:01.000000Z\""), "{v}");
+    }
+    // Merged by time when the window's tabs last were.
+    let two = ["filter", "level >= INFO", s(&a), s(&b)];
+    let merged = run(&[&["--no-saved", "--merge"][..], &two].concat());
+    let apart = run(&[&["--no-saved"][..], &two].concat());
+    assert_ne!(merged, apart);
+    std::fs::write(home.join("nerka/prefs"), "merge_by_time=true\n").unwrap();
+    assert_eq!(run(&two), merged);
+    assert_eq!(run(&[&["--keep-order"][..], &two].concat()), apart);
+    // summary says which zone it shows.
+    assert!(run(&["--utc", "summary", s(&a)]).contains(", UTC)"));
+    assert!(run(&["--local-time", "summary", s(&a)]).contains(", local time)"));
+}
+
+#[test]
+fn a_presets_checks_and_lifecycles_are_the_summarys() {
+    // A preset names the checks and lifecycles its tab had on
+    // (references): `summary --preset` runs those, a saved one switched off
+    // too, and leaves the others out; a --check stays; a name not saved is said.
+    let d = dir("summary-refs");
+    let f = dlt_file(&d);
+    let home = d.join("home");
+    let cfg = home.join("nerka");
+    std::fs::create_dir_all(cfg.join("presets")).unwrap();
+    std::fs::write(
+        cfg.join("signals"),
+        "lifecycle nav: lines apid == NAV; start payload ~ /route ok/\noff lifecycle com: lines apid == COM; start payload ~ /retry/\n",
+    )
+    .unwrap();
+    std::fs::write(cfg.join("checks"), "errs: lines level >= ERROR; exists\noff warns: lines level == WARN; exists\n")
+        .unwrap();
+    std::fs::write(cfg.join("presets/p.nerka-preset"), "preset p\nchecks warns gone\nlifecycles com\n").unwrap();
+    let run = |args: &[&str]| nerka_at(&home, args);
+    // Without the preset: the saved flags (nav, errs).
+    let o = run(&["summary", s(&f)]);
+    assert!(
+        out(&o).contains("lifecycles:  nav: ") && out(&o).contains("errs ") && !out(&o).contains("warns "),
+        "{}",
+        out(&o)
+    );
+    let o = run(&["summary", "--preset", "p", s(&f)]);
+    let text = out(&o);
+    assert!(text.contains("lifecycles:  com: ") && !text.contains("lifecycles:  nav"), "{text}");
+    assert!(text.contains("warns ") && !text.contains("errs "), "{text}");
+    assert!(err(&o).contains("preset 'p': no saved check 'gone' (left out)"), "{}", err(&o));
+    // A --check of the command line stays.
+    let o = run(&["--check", "mine: lines level >= INFO; exists", "summary", "--preset", "p", s(&f)]);
+    assert!(out(&o).contains("mine ") && out(&o).contains("warns "), "{}", out(&o));
+    // Plain signals too (owner, 2026-11-29): a signal saved off that the
+    // preset names is on, so a check using it runs.
+    std::fs::write(cfg.join("signals"), "off retr:enum=/(?<retr>retry)/\n").unwrap();
+    std::fs::write(cfg.join("checks"), "rt: lines @retr == retry; exists\n").unwrap();
+    std::fs::write(cfg.join("presets/s.nerka-preset"), "preset s\nchecks rt\nsignals retr\n").unwrap();
+    let o = run(&["summary", "--preset", "s", s(&f)]);
+    assert!(out(&o).contains("rt ") && out(&o).contains("issue"), "{}\n{}", out(&o), err(&o));
+    let o = run(&["summary", s(&f)]);
+    assert!(out(&o).contains("unknown signal '@retr'"), "saved off, no preset: {}", out(&o));
+}
+
+#[test]
 fn export_and_import_a_settings_bundle() {
     let d = dir("bundle");
     let (mine, theirs) = (d.join("mine"), d.join("theirs"));
@@ -740,6 +1143,8 @@ fn several_files_are_one_view() {
 /// moves a file, `--profile` defines or forces how text is read.
 #[test]
 fn text_with_times_merges_with_dlt() {
+    // In UTC, as the DLT's times: the text log's have no zone.
+    let nerka = |a: &[&str]| nerka(&[&["--utc"][..], a].concat());
     let d = dir("profiles");
     let dlt = dlt_file(&d); // 2025-10-18 00:00:00 + 0..5 s
     let log = d.join("app.log");
@@ -899,4 +1304,49 @@ fn anonymize_keeps_the_patterns() {
     assert_eq!(counts(&f), counts(&anon));
     let o = nerka(&["anonymize", "-o", s(&f), s(&f)]);
     assert!(!o.status.success() && err(&o).contains("can't be one of the files read"));
+}
+
+// Review 2026-11-29 (correctness): an agent's `marks --add` on a line the
+// user bookmarked keeps the user's note.
+#[test]
+fn marks_add_keeps_the_users_note() {
+    let d = dir("marks-keep");
+    let f = dlt_file(&d);
+    assert!(nerka(&["marks", "--add", "2", "--note", "mine", "--by", "", s(&f)]).status.success());
+    nerka(&["marks", "--add", "2", "--note", "the agent's", s(&f)]);
+    let listed = out(&nerka(&["marks", "--json", s(&f)]));
+    assert!(listed.contains("\"note\":\"mine\""), "the user's note is kept: {listed}");
+}
+
+// Review 2026-11-29 R8: a `--pack` path that isn't there is an error, not
+// a library without it.
+#[test]
+fn a_pack_path_that_isnt_there_is_said() {
+    let d = dir("pack-missing");
+    let f = dlt_file(&d);
+    let o = nerka(&["--pack", s(&d.join("nopack")), "filter", "-c", "raw ~ /x/", s(&f)]);
+    assert_eq!(o.status.code(), Some(2));
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert!(e.contains("--pack") && e.contains("nopack") && e.contains("no such file"), "{e}");
+}
+
+// Review 2026-11-29 R5: `bookmark` in a check, a lifecycle or a signal was
+// accepted and never matched (they are worked out from the file, without
+// the view's bookmarks): refused, saying so; a filter still finds them.
+#[test]
+fn bookmark_in_a_check_lifecycle_or_signal_is_refused() {
+    let d = dir("check-bookmark");
+    let f = dlt_file(&d);
+    assert!(nerka(&["marks", "--add", "2", "--note", "x", s(&f)]).status.success());
+    assert_eq!(out(&nerka(&["filter", "-c", "bookmark", s(&f)])).trim(), "1");
+    for args in [
+        &["--check", "b: lines bookmark; exists", "check"][..],
+        &["--lifecycle", "b: lines bookmark; reset uptime", "lifecycles"][..],
+        &["--signal", "b=bookmark AND /(?<b>\\d+)/", "filter", "-c", "@b > 0"][..],
+    ] {
+        let o = nerka(&[args, &[s(&f)]].concat());
+        let e = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {e}");
+        assert!(e.contains("'bookmark' can't be used here, only in a filter"), "{args:?}: {e}");
+    }
 }

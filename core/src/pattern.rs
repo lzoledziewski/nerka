@@ -347,6 +347,10 @@ pub struct Pattern {
     loose: bool,
     /// The `prefix` rule its lines' messages were cut by, if one.
     prefix: Option<Prefix>,
+    /// Its lines have no value for the field grouped (a text log's in a view
+    /// with a DLT): their whole line was grouped, and its queries match
+    /// `raw`.
+    whole_line: bool,
 }
 
 /// A pattern's `prefix`: what its queries put before the message.
@@ -645,7 +649,7 @@ impl Patterns {
             }
             q.push_str("\" AND ");
         }
-        q.push_str(self.field.as_deref().unwrap_or("raw"));
+        q.push_str(if p.whole_line { "raw" } else { self.field.as_deref().unwrap_or("raw") });
         q.push_str(" ~ /");
         q.push_str(&re.replace('/', r"\x2f"));
         q.push('/');
@@ -1062,6 +1066,12 @@ fn group(sets: &[Set], options: &PatternOptions, progress: &Progress) -> Result<
                     })
                     .collect(),
                 prefix: cut.as_ref().and_then(|c| c.prefix(&f.vals, &context)),
+                // A pattern's lines share their context (`proto` among it),
+                // so its first line tells.
+                whole_line: {
+                    let side = usize::from(f.sides[0].count == 0);
+                    readings[side].field.is_some_and(|id| sets[side].source.field(f.sides[side].first, id).is_none())
+                },
                 parts: factor(parts),
                 sides: f.sides,
                 unsorted: f.unsorted,
@@ -1273,17 +1283,21 @@ fn cap_values(parts: &mut [Part], n: usize) {
     }
 }
 
-/// The text grouped of `line`.
+/// The text grouped of `line`: the field's, or the line's when the line
+/// has no value for it (a text log's line in a view with a DLT: every one
+/// was empty, one pattern; [`Pattern::whole_line`]).
 fn text_of<'s>(source: &'s dyn LogSource, reading: &Reading, line: LineNo) -> Cow<'s, str> {
+    let whole = || source.line_text(line).unwrap_or_default();
     match reading.field {
         Some(id) => match source.field(line, id) {
             Some(FieldValue::Str(b)) => match b {
                 Cow::Borrowed(b) => String::from_utf8_lossy(b),
                 Cow::Owned(b) => Cow::Owned(String::from_utf8_lossy(&b).into_owned()),
             },
-            _ => Cow::Borrowed(""),
+            Some(_) => Cow::Borrowed(""),
+            None => whole(),
         },
-        None => source.line_text(line).unwrap_or_default(),
+        None => whole(),
     }
 }
 
@@ -4649,6 +4663,52 @@ mod tests {
         assert!(kind_scope(&both).is_empty(), "{:?}", kind_scope(&both));
     }
 
+    /// A text log in a view with a DLT (every text line was in one
+    /// empty pattern): a text line's `payload` is its own line (R6), so it
+    /// is grouped as alone, without the view's columns, and its queries
+    /// match `payload` as the DLT's do.
+    #[test]
+    fn a_text_log_beside_a_dlt_is_grouped_by_its_lines() {
+        use crate::input::dlt::writer::{Arg, Msg, Value};
+        use crate::input::profile::{Profile, Why};
+        let lines: Vec<String> = (0..30)
+            .map(|i| match i % 3 {
+                0 => format!("2026-01-01 00:00:{i:02} INFO http GET /api/item/{i} took {} ms", i * 7),
+                1 => format!("2026-01-01 00:00:{i:02} WARN cache miss for key user{i}"),
+                _ => format!("2026-01-01 00:00:{i:02} ERROR db reset after {} retries", i % 5),
+            })
+            .collect();
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let t = crate::input::timed::Timed::text(
+            Box::new(text(&refs)),
+            &Profile::builtin(),
+            Why::Default,
+            0.0,
+            &Progress::new(),
+        )
+        .unwrap();
+        let mut bytes = Vec::new();
+        for i in 0..20u32 {
+            let s = if i % 2 == 0 { format!("speed {i} km/h") } else { format!("gps fix lost, {i} satellites") };
+            let mut m = Msg::log(crate::Level::Info, "ECU1", "NAV", "CTX", vec![Arg::from(Value::Str(s))]);
+            m.secs += i;
+            m.encode(&mut bytes);
+        }
+        let d = crate::DltFile::from_bytes("t.dlt", bytes);
+        let both = crate::input::concat::Concat::new(vec![Box::new(t), Box::new(d)]).unwrap();
+        let ps = detect_all(&both);
+        assert_eq!(ps.field.as_deref(), Some("payload"));
+        let mut found = templates(&ps);
+        found.sort();
+        assert_eq!(found.len(), 5, "{found:?}");
+        assert!(found.iter().any(|t| t == "<*> <*> WARN cache miss for key <*>"), "as alone: {found:?}");
+        assert!(found.iter().any(|t| t.contains("ERROR db reset after <*> retries")), "{found:?}");
+        assert!(found.contains(&"speed <*> km/h".to_owned()), "{found:?}");
+        for p in &ps.patterns {
+            assert!(!p.whole_line && ps.query(p).contains("payload ~ /"), "{}", ps.query(p));
+        }
+    }
+
     /// A value not known (text around a stage-1 slot, its lines not read)
     /// is no value: shown as such, never a state's, never compared.
     #[test]
@@ -4673,6 +4733,7 @@ mod tests {
             ids: vec![],
             loose: false,
             prefix: None,
+            whole_line: false,
         };
         let ps = Patterns { field: None, patterns: vec![p], lines: [17, 5], stats: Default::default() };
         let all = Listed { min_score: 0.0, changes: [true; 4], rows: Rows::All };
