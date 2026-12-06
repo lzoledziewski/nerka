@@ -283,6 +283,9 @@ pub struct PlotState {
     /// (applied at the next frame: `(from, to)` in lane order).
     drag_lane: Option<usize>,
     reorder: Option<(usize, usize)>,
+    /// A signal taken out of the plot from its lane's menu (applied at the
+    /// next frame, as `reorder`).
+    remove: Option<String>,
     /// A picture of the whole plot being taken (all lanes, scrolling).
     capture: Option<Capture>,
     /// Lanes that show their events.
@@ -752,6 +755,11 @@ pub fn plot_panel(ui: &mut egui::Ui, state: &mut PlotState, src: Source<'_>) -> 
         move_lane(&mut state.plotted, &names, from, to);
         state.data = None;
     }
+    if let Some(signal) = state.remove.take()
+        && state.is_plotted(&signal)
+    {
+        state.toggle(&signal);
+    }
     let panel = ui.max_rect();
     ui.horizontal(|ui| {
         // ✖ first, at the right, so it stays in view however narrow. In
@@ -798,7 +806,7 @@ pub fn plot_panel(ui: &mut egui::Ui, state: &mut PlotState, src: Source<'_>) -> 
                 ui.weak("ℹ").on_hover_text(
                     "Wheel: zoom (over the lane names: scroll). Drag: pan, up and down through the lanes (drag a time cursor to move it). Double-click: everything. Click: go to the \
                      nearest event. Right-click: place or remove time cursors (Δt between them). Right-click a lane's \
-                     name: its y axis and markers.",
+                     name: its y axis, markers, order, or remove it.",
                 );
 
             });
@@ -1270,8 +1278,11 @@ pub fn plot_panel(ui: &mut egui::Ui, state: &mut PlotState, src: Source<'_>) -> 
             }
         }
         let last = data.lanes.len() - 1;
-        let mut moved = None;
-        let move_menu = |ui: &mut egui::Ui, moved: &mut Option<(usize, usize)>| {
+        let (mut moved, mut removed) = (None, false);
+        // A signal bound to a lifecycle of several keys has a lane per key:
+        // removing one removes the signal, so every key's lane.
+        let keys = data.lanes.iter().filter(|l| l.signal == lane.signal).count();
+        let move_menu = |ui: &mut egui::Ui, moved: &mut Option<(usize, usize)>, removed: &mut bool| {
             ui.label(egui::RichText::new("Lane").strong());
             for (label, to, ok) in [
                 ("↑ Move up", k.saturating_sub(1), k > 0),
@@ -1284,26 +1295,43 @@ pub fn plot_panel(ui: &mut egui::Ui, state: &mut PlotState, src: Source<'_>) -> 
                     ui.close();
                 }
             }
+            ui.separator();
+            let label = match keys {
+                1 => "✖ Remove from the plot".to_owned(),
+                n => format!("✖ Remove @{} ({n} lanes)", lane.signal),
+            };
+            if ui
+                .button(label)
+                .on_hover_text("Take the signal out of this plot (tick it in 📈 Signals to plot it again)")
+                .clicked()
+            {
+                *removed = true;
+                ui.close();
+            }
         };
         if lane.kind != SignalKind::Enum {
             let y = state.y.entry(lane.name.clone()).or_insert(YAxis::All);
             let markers = state.markers.entry(lane.name.clone()).or_default();
             name_r
-                .on_hover_text(format!("{name}\nDrag: move the lane. Right-click: y axis, markers, order"))
+                .on_hover_text(format!("{name}\nDrag: move the lane. Right-click: y axis, markers, order, remove"))
                 .context_menu_with_fields(|ui| {
                     y_axis_menu(ui, y, lane.y_range);
                     ui.separator();
                     markers_menu(ui, markers, lane.y_range);
                     ui.separator();
-                    move_menu(ui, &mut moved);
+                    move_menu(ui, &mut moved, &mut removed);
                 });
         } else {
             name_r
-                .on_hover_text(format!("{name}\nDrag: move the lane. Right-click: order"))
-                .context_menu(|ui| move_menu(ui, &mut moved));
+                .on_hover_text(format!("{name}\nDrag: move the lane. Right-click: order, remove"))
+                .context_menu(|ui| move_menu(ui, &mut moved, &mut removed));
         }
         if moved.is_some() {
             state.reorder = moved;
+        }
+        if removed {
+            state.remove = Some(lane.signal.clone());
+            ui.ctx().request_repaint();
         }
         let cb = Rect::from_min_size(pos2(rect.min.x + 4.0, top + 20.0), vec2(gutter - 10.0, 16.0));
         let mut show = state.events.contains(&lane.name);
@@ -2922,6 +2950,18 @@ mod tests {
         sig: &Signals,
         file: &dyn LogSource,
     ) -> Output {
+        frame_shapes(ctx, t, events, st, sig, file).0
+    }
+
+    /// [`frame`], and where each text was drawn.
+    fn frame_shapes(
+        ctx: &egui::Context,
+        t: f64,
+        events: Vec<egui::Event>,
+        st: &mut PlotState,
+        sig: &Signals,
+        file: &dyn LogSource,
+    ) -> (Output, Vec<(String, Rect)>) {
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 300.0));
         let input = egui::RawInput { screen_rect: Some(screen), time: Some(t), events, ..Default::default() };
         let mut out = Output::default();
@@ -2944,7 +2984,69 @@ mod tests {
             });
         });
         full.textures_delta.clear();
-        out
+        let texts = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect())),
+                _ => None,
+            })
+            .collect();
+        (out, texts)
+    }
+
+    /// Owner, 2026-12-06: a lane is removed from the plot itself, by the
+    /// menu on its name; the other lanes stay. With nothing left, the
+    /// plot says how to plot.
+    #[test]
+    fn a_lane_is_removed_from_its_menu() {
+        let file = nerka_core::TextFile::from_bytes("t", b"v=1 w=5\nv=2 w=6\n".to_vec());
+        let mut sig = Signals::default();
+        sig.set(nerka_core::SignalDef::parse_spec(r"v=/v=(?<v>\d+)/").unwrap());
+        sig.set(nerka_core::SignalDef::parse_spec(r"w=/w=(?<w>\d+)/").unwrap());
+        for d in sig.iter() {
+            d.series(&file, &nerka_core::Progress::new()).unwrap();
+        }
+        let mut st = PlotState::default();
+        st.toggle("v");
+        st.toggle("w");
+        let ctx = egui::Context::default();
+        let mut t = 0.0;
+        let mut step = |events, st: &mut PlotState| {
+            t += 0.1;
+            frame_shapes(&ctx, t, events, st, &sig, &file).1
+        };
+        let at =
+            |texts: &[(String, Rect)], what: &str| {
+                texts.iter().find(|(s, _)| s.contains(what)).map(|(_, r)| r.center()).unwrap_or_else(|| {
+                    panic!("{what:?} not drawn: {:?}", texts.iter().map(|(s, _)| s).collect::<Vec<_>>())
+                })
+            };
+        let click = |pos, button, pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (right, left) = (egui::PointerButton::Secondary, egui::PointerButton::Primary);
+        let mut remove = |name: &str, st: &mut PlotState| {
+            let texts = step(vec![], st);
+            let p = at(&texts, name);
+            step(vec![egui::Event::PointerMoved(p), click(p, right, true)], st);
+            step(vec![click(p, right, false)], st);
+            let texts = step(vec![], st);
+            let b = at(&texts, "Remove from the plot");
+            step(vec![egui::Event::PointerMoved(b), click(b, left, true)], st);
+            step(vec![click(b, left, false)], st);
+            // Applied at the next frame (the click asked for one).
+            step(vec![], st)
+        };
+        remove("@v", &mut st);
+        assert_eq!(st.plotted, ["w"]);
+        assert_eq!(st.lane_count(), 1, "the other lane stays");
+        let texts = remove("@w", &mut st);
+        assert!(st.plotted.is_empty());
+        at(&texts, "Nothing plotted");
     }
 
     /// Owner, 2026-11-20: nerka froze while a cursor was dragged across
