@@ -11,6 +11,7 @@ use crate::Mode;
 use crate::view::NoteMode;
 use eframe::egui;
 use nerka_core::MatcherOptions;
+use nerka_core::saved::Reading;
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -111,101 +112,100 @@ impl Default for SearchPrefs {
 
 impl SearchPrefs {
     pub fn parse(s: &str) -> Self {
-        let mut p = Self::default();
+        // How files are read: core's reading of these keys, as the CLI's.
+        let mut p = Self::default().with_reading(&Reading::parse(s));
         for (key, value) in s.lines().filter_map(|l| l.split_once('=')) {
-            match key.trim() {
-                "route" => {
-                    if value.trim().parse::<nerka_core::input::capture::route::Route>().is_ok() {
-                        p.routes.push(value.trim().to_owned());
-                    }
-                    continue;
-                }
-                "disabled_protocols" => {
-                    p.disabled_protocols = value.split_whitespace().map(str::to_owned).collect();
-                    continue;
-                }
-                "ai_command" => {
-                    p.ai_command = value.trim().to_owned();
-                    continue;
-                }
-                "fibex_file" => {
-                    if !value.trim().is_empty() {
-                        p.fibex_files.push(value.trim().to_owned());
-                    }
-                    continue;
-                }
-                k @ ("ai_lines" | "ai_most" | "ai_top") => {
-                    if let Ok(n) = value.trim().parse::<u64>()
+            let (key, v) = (key.trim(), value.trim());
+            match key {
+                "ai_command" => p.ai_command = v.to_owned(),
+                "ai_lines" | "ai_most" | "ai_top" => {
+                    if let Ok(n) = v.parse::<u64>()
                         && n > 0
                     {
-                        match k {
+                        match key {
                             "ai_lines" => p.ai_lines = n,
                             "ai_most" => p.ai_most = n,
                             _ => p.ai_top = n,
                         }
                     }
-                    continue;
                 }
-                _ => {}
-            }
-            let flag = match value.trim() {
-                "true" => true,
-                "false" => false,
-                v => {
-                    if let Some(ports) = parse_ports(v) {
-                        match key.trim() {
-                            "dlt_ports" => p.dlt_ports = ports,
-                            "someip_ports" => p.someip_ports = ports,
-                            "syslog_ports" => p.syslog_ports = ports,
-                            _ => {}
-                        }
-                    }
-                    if key.trim() == "unpack_limit_gib"
-                        && let Some(n) = parse_gib(v)
-                    {
-                        p.unpack_limit_gib = n;
-                    }
-                    if key.trim() == "bookmark_notes"
-                        && let Some(m) = NoteMode::parse(v)
-                    {
-                        p.bookmark_notes = m;
-                    }
-                    if key.trim() == "theme"
-                        && let Some(t) = parse_theme(v)
-                    {
-                        p.theme = t;
-                    }
+                "bookmark_notes" => p.bookmark_notes = NoteMode::parse(v).unwrap_or(p.bookmark_notes),
+                "theme" => p.theme = parse_theme(v).unwrap_or(p.theme),
+                "mode" | "search_mode" => {
                     let mode = match v {
-                        "auto" => Some(Mode::Auto),
-                        "text" => Some(Mode::Text),
-                        "query" => Some(Mode::Query),
-                        _ => None,
+                        "auto" => Mode::Auto,
+                        "text" => Mode::Text,
+                        "query" => Mode::Query,
+                        _ => continue,
                     };
-                    match (key.trim(), mode) {
-                        ("mode", Some(m)) => p.mode = m,
-                        ("search_mode", Some(m)) => p.search_mode = m,
+                    if key == "mode" {
+                        p.mode = mode;
+                    } else {
+                        p.search_mode = mode;
+                    }
+                }
+                _ => {
+                    let flag = match v {
+                        "true" => true,
+                        "false" => false,
+                        _ => continue,
+                    };
+                    match key {
+                        "regex" => p.options.fixed_string = !flag,
+                        "ignore_case" => p.options.case_insensitive = flag,
+                        "invert" => p.options.invert = flag,
+                        "search_regex" => p.search_regex = flag,
+                        "search_ignore_case" => p.search_ignore_case = flag,
+                        "checks_auto" => p.checks_auto = flag,
+                        "plot_window" => p.plot_window = flag,
+                        "plot_window_maximized" => p.plot_window_maximized = flag,
                         _ => {}
                     }
-                    continue;
                 }
-            };
-            match key.trim() {
-                "regex" => p.options.fixed_string = !flag,
-                "ignore_case" => p.options.case_insensitive = flag,
-                "invert" => p.options.invert = flag,
-                "search_regex" => p.search_regex = flag,
-                "search_ignore_case" => p.search_ignore_case = flag,
-                "local_time" => p.local_time = flag,
-                "mf4_local_time" => p.mf4_local_time = flag,
-                "merge_by_time" => p.merge_by_time = flag,
-                "checks_auto" => p.checks_auto = flag,
-                "plot_window" => p.plot_window = flag,
-                "plot_window_maximized" => p.plot_window_maximized = flag,
-                "fibex_autoload" => p.fibex_autoload = flag,
-                _ => {}
             }
         }
         p
+    }
+
+    /// These prefs with how files are read as `r` says (what it doesn't
+    /// set stays).
+    fn with_reading(mut self, r: &Reading) -> Self {
+        for (saved, ports) in [
+            (&r.dlt_ports, &mut self.dlt_ports),
+            (&r.someip_ports, &mut self.someip_ports),
+            (&r.syslog_ports, &mut self.syslog_ports),
+        ] {
+            if let Some(p) = saved {
+                ports.clone_from(p);
+            }
+        }
+        self.routes = r.routes.iter().map(|r| format!("{}:{}", r.protocol, r.rule)).collect();
+        self.disabled_protocols.clone_from(&r.disabled);
+        self.unpack_limit_gib = r.unpack_limit.map_or(self.unpack_limit_gib, |b| b >> 30);
+        self.local_time = r.local_time.unwrap_or(self.local_time);
+        self.mf4_local_time = r.mf4_local_time.unwrap_or(self.mf4_local_time);
+        self.merge_by_time = r.merge_by_time.unwrap_or(self.merge_by_time);
+        self.fibex_autoload = r.fibex_autoload.unwrap_or(self.fibex_autoload);
+        self.fibex_files = r.fibex_files.iter().map(|f| f.display().to_string()).collect();
+        self
+    }
+
+    /// How files are read, as these prefs say (what [`Self::serialize`]
+    /// writes and the CLI reads back).
+    fn reading(&self) -> Reading {
+        Reading {
+            dlt_ports: Some(self.dlt_ports.clone()),
+            someip_ports: Some(self.someip_ports.clone()),
+            syslog_ports: Some(self.syslog_ports.clone()),
+            routes: self.routes.iter().filter_map(|r| r.parse().ok()).collect(),
+            disabled: self.disabled_protocols.clone(),
+            mf4_local_time: Some(self.mf4_local_time),
+            unpack_limit: Some(self.unpack_limit_gib << 30),
+            fibex_autoload: Some(self.fibex_autoload),
+            fibex_files: self.fibex_files.iter().map(std::path::PathBuf::from).collect(),
+            local_time: Some(self.local_time),
+            merge_by_time: Some(self.merge_by_time),
+        }
     }
 
     pub fn serialize(&self) -> String {
@@ -251,16 +251,8 @@ impl SearchPrefs {
 
     /// How captures are opened with these prefs.
     pub fn open_options(&self) -> nerka_core::OpenOptions {
-        let mut o = nerka_core::OpenOptions::default();
-        o.capture.dlt_udp_ports = self.dlt_ports.clone();
-        o.capture.someip_udp_ports = self.someip_ports.clone();
-        o.capture.syslog_udp_ports = self.syslog_ports.clone();
-        o.capture.unpack.dir = nerka_core::cache_dir();
-        o.capture.unpack.limit = self.unpack_limit_gib << 30;
-        o.capture.mf4_local_time = self.mf4_local_time;
+        let mut o = self.reading().open_options();
         o.capture.protocols = self.protocols.clone();
-        o.capture.routes = self.routes.iter().filter_map(|r| r.parse().ok()).collect();
-        o.capture.disabled = self.disabled_protocols.clone();
         o.profiles = crate::profiles::current();
         o
     }
@@ -289,7 +281,7 @@ fn parse_theme(s: &str) -> Option<egui::ThemePreference> {
         .find(|&t| theme_key(t) == s)
 }
 
-pub use nerka_core::saved::{parse_gib, parse_ports};
+pub use nerka_core::saved::parse_gib;
 
 pub fn ports_text(ports: &[u16]) -> String {
     ports.iter().map(u16::to_string).collect::<Vec<_>>().join(" ")
@@ -322,7 +314,8 @@ mod tests {
         assert_eq!(r.routes.len(), 1);
         assert_eq!(r.disabled, p.disabled_protocols);
         assert_eq!((r.mf4_local_time, r.unpack_limit), (Some(false), Some(3 << 30)));
-        assert_eq!(r.fibex, [std::path::PathBuf::from("ecu1.xml")]);
+        assert_eq!(r.fibex_at_start(), [std::path::PathBuf::from("ecu1.xml")]);
+        assert_eq!(r, p.reading(), "read back as written");
         assert_eq!((r.local_time, r.merge_by_time), (Some(p.local_time), Some(p.merge_by_time)));
         let other = SearchPrefs { local_time: false, merge_by_time: true, ..SearchPrefs::default() };
         let r = nerka_core::saved::Reading::parse(&other.serialize());
@@ -376,9 +369,9 @@ mod tests {
         // Bad ports keep the default.
         assert_eq!(SearchPrefs::parse("dlt_ports=3490 x\n").dlt_ports, [3490]);
         assert_eq!(SearchPrefs::parse("dlt_ports=13400, 3489\n").dlt_ports, [13400, 3489]);
-        assert_eq!(parse_ports(""), None);
-        assert_eq!(parse_ports("0"), None);
-        assert_eq!(parse_ports("70000"), None);
+        assert_eq!(nerka_core::saved::parse_ports(""), None);
+        assert_eq!(nerka_core::saved::parse_ports("0"), None);
+        assert_eq!(nerka_core::saved::parse_ports("70000"), None);
         assert_eq!(SearchPrefs::parse("unpack_limit_gib=0\n").unpack_limit_gib, 8);
         assert_eq!(SearchPrefs::parse("unpack_limit_gib= 2\n").unpack_limit_gib, 2);
         assert_eq!(SearchPrefs::parse("theme=dark\n").theme, egui::ThemePreference::Dark);

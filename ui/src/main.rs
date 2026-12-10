@@ -1394,22 +1394,13 @@ impl Tab {
         let ps = paths.clone();
         let mut options = prefs.open_options();
         options.fibex = fibex;
-        // As each file was read last time: lines or records.
-        let records_for: Vec<(PathBuf, nerka_core::input::records::RecordSplit)> =
-            paths.iter().filter_map(|p| Some((p.clone(), records::remembered(p)?))).collect();
+        // As each file was read last time (Records…, the Files window).
+        nerka_core::saved::add_remembered(&mut options, &paths);
+        let (records_for, profile_for, offset_for) =
+            (options.records_for.clone(), options.profile_for.clone(), options.offset_for.clone());
         // The last choice is for several files; one file starts unsorted
         // (its menu's Sort by time).
         let merge = prefs.merge_by_time && paths.len() > 1;
-        options.records_for = records_for.clone();
-        // What the Files window chose for each file, last time.
-        let profile_for: Vec<(PathBuf, String)> =
-            paths.iter().filter_map(|p| Some((p.clone(), records::remembered_profile(p)?))).collect();
-        let offset_for: Vec<(PathBuf, i64)> = (paths.iter())
-            .map(|p| (p.clone(), (records::remembered_offset(p) * 1e9).round() as i64))
-            .filter(|(_, ns)| *ns != 0)
-            .collect();
-        options.profile_for = profile_for.clone();
-        options.offset_for = offset_for.clone();
         // An agent's signals on these files, as it left them.
         let agent_signals = agent::remembered_signals(&paths);
         Self {
@@ -1425,13 +1416,7 @@ impl Tab {
             file: None,
             // Files that know their times (DLT, captures) in the order they
             // start, their lines interleaved by time if that was last chosen.
-            loading: Some(Job::spawn(ctx, move |prog| {
-                if merge {
-                    nerka_core::open_merged_by_time(&ps, &options, prog)
-                } else {
-                    nerka_core::open_many_by_time(&ps, &options, prog)
-                }
-            })),
+            loading: Some(Job::spawn(ctx, move |prog| nerka_core::open_view(&ps, &options, merge, prog))),
             main_view: ViewState::with_free_keys(),
             hits_view: ViewState::default(),
             columns: Columns::default(),
