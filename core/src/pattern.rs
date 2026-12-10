@@ -1070,7 +1070,8 @@ fn group(sets: &[Set], options: &PatternOptions, progress: &Progress) -> Result<
                 // so its first line tells.
                 whole_line: {
                     let side = usize::from(f.sides[0].count == 0);
-                    readings[side].field.is_some_and(|id| sets[side].source.field(f.sides[side].first, id).is_none())
+                    let r = &readings[side];
+                    r.field.is_some() && field_text(sets[side].source, r, f.sides[side].first).is_none()
                 },
                 parts: factor(parts),
                 sides: f.sides,
@@ -1283,22 +1284,22 @@ fn cap_values(parts: &mut [Part], n: usize) {
     }
 }
 
-/// The text grouped of `line`: the field's, or the line's when the line
-/// has no value for it (a text log's line in a view with a DLT: every one
-/// was empty, one pattern; [`Pattern::whole_line`]).
+/// The grouped field's text of `line`; `None` when there is no field or
+/// the line has no value for it, so its whole line is grouped instead (a
+/// text log's line in a view with a DLT: every one was empty, one
+/// pattern; [`Pattern::whole_line`]). The one place that decides it
+/// (review 2026-11-29 R22).
+fn field_text<'s>(source: &'s dyn LogSource, reading: &Reading, line: LineNo) -> Option<Cow<'s, str>> {
+    Some(match source.field(line, reading.field?)? {
+        FieldValue::Str(Cow::Borrowed(b)) => String::from_utf8_lossy(b),
+        FieldValue::Str(Cow::Owned(b)) => Cow::Owned(String::from_utf8_lossy(&b).into_owned()),
+        _ => Cow::Borrowed(""),
+    })
+}
+
+/// The text grouped of `line`: its field's, else the whole line.
 fn text_of<'s>(source: &'s dyn LogSource, reading: &Reading, line: LineNo) -> Cow<'s, str> {
-    let whole = || source.line_text(line).unwrap_or_default();
-    match reading.field {
-        Some(id) => match source.field(line, id) {
-            Some(FieldValue::Str(b)) => match b {
-                Cow::Borrowed(b) => String::from_utf8_lossy(b),
-                Cow::Owned(b) => Cow::Owned(String::from_utf8_lossy(&b).into_owned()),
-            },
-            Some(_) => Cow::Borrowed(""),
-            None => whole(),
-        },
-        None => whole(),
-    }
+    field_text(source, reading, line).unwrap_or_else(|| source.line_text(line).unwrap_or_default())
 }
 
 /// The context fields' values of `line` into `vals`.
