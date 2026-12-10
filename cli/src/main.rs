@@ -1636,7 +1636,8 @@ fn open_as(run: &Run, paths: &[PathBuf], lines: bool) -> Result<Opened> {
     }
     // As nerka-gui opens them: files that know their times (DLT, captures,
     // text with a time) in the order they start, else as given.
-    let (source, paths) = nerka_core::open_view(paths, options, run.merge, &progress).context("opening")?;
+    let (source, paths) =
+        nerka_core::open_view(paths, options, run.merge, &progress).map_err(|e| anyhow::anyhow!("opening {e}"))?;
     Ok(Opened { source, took: t.elapsed(), paths })
 }
 
