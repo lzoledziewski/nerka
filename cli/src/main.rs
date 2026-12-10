@@ -800,20 +800,8 @@ fn with_marks(filter: Filter, view: &Opened) -> Result<Filter> {
     if !filter.uses_bookmarks() {
         return Ok(filter);
     }
-    let marks = view_marks(&view.paths, &*view.source).context("reading the bookmarks")?;
+    let marks = Bookmarks::load_for_view(&view.paths, &*view.source).context("reading the bookmarks")?;
     Ok(filter.with_bookmarks(&std::sync::Arc::new(marks)))
-}
-
-/// The bookmarks of a view's files (their `.nerka-marks`), on the rows
-/// their lines are, as the GUI loads them.
-fn view_marks(paths: &[PathBuf], f: &dyn LogSource) -> std::io::Result<Bookmarks> {
-    if let Some(r) = f.reordered() {
-        return Ok(view_marks(paths, r.inner)?.remapped(|l| r.row_of[l as usize]));
-    }
-    let Some(parts) = f.parts() else { return Bookmarks::load_for(&paths[0], f) };
-    let files: Vec<(&Path, LineNo, &dyn LogSource)> =
-        paths.iter().zip(&parts).map(|(p, part)| (p.as_path(), part.first, part.source.as_ref())).collect();
-    Bookmarks::load_for_parts(&files)
 }
 
 use agent::locator;
@@ -2276,14 +2264,10 @@ fn run() -> Result<()> {
                 let (name, note) = (marks.name(l).unwrap_or_default(), marks.note(l).unwrap_or_default());
                 let text = f.line_text(l).unwrap_or_default();
                 if json {
-                    let mut v = Value::new_object();
-                    v.push("file", file.display().to_string())
-                        .push("line", file_line(l))
-                        .push("name", name)
-                        .push("note", note)
-                        .push("author", marks.author(l))
-                        .push("unsure", marks.is_unsure(l))
-                        .push("raw", text.into_owned());
+                    let mut place = Value::new_object();
+                    place.push("file", file.display().to_string()).push("line", file_line(l));
+                    let mut v = agent::bookmark(place, &marks, l);
+                    v.push("raw", text.into_owned());
                     agent::cut_raw(&mut v, MARK_WIDTH);
                     writeln!(out, "{v}")?;
                     continue;

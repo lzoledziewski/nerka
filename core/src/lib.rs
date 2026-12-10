@@ -32,6 +32,12 @@
 //! * [`saved`] — what the user saved in the GUI (checks, signals,
 //!   lifecycles, how captures and files are read), read by every front end.
 //! * [`atomic`] — [`write_atomic`] for every file nerka saves.
+//! * [`agent`] — results for scripts and agents (`--json`, the MCP tools),
+//!   written with [`json`], nerka's own JSON; [`link`] — the MCP bridge's
+//!   line to a window.
+//! * [`anonymize`] — logs made shareable, their patterns kept.
+//! * [`background`] — work nobody waits for gives way to work someone does.
+//! * [`workspace`] — saved sessions (a window's tabs, to open again).
 //! * [`bundle`] — settings bundles: export, import and upgrades of the
 //!   analysis setup (packs, presets, plots, checks, signals).
 

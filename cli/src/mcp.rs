@@ -164,7 +164,7 @@ fn tools() -> Value {
         ),
         (
             "bookmarks",
-            "The tab's bookmarks: line, name, note, author (null: the user's; else an agent's annotation).",
+            "The tab's bookmarks: line, name, note, author (null: the user's; else an agent's annotation), unsure (its line may have moved since it was made), raw.",
             schema(vec![("tab", tab())], &[]),
         ),
         (

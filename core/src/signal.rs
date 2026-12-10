@@ -22,7 +22,7 @@
 //! plotted and compared at.
 //!
 //! Signals come from three places: definitions the user writes (saved
-//! as spec lines, [`Signals::to_text`]), the named groups of the queries
+//! as spec lines, [`crate::saved::SpecList`]), the named groups of the queries
 //! picked in a selection ([`query_signals`], kinds from the values unless
 //! the pack pins them), and the source itself (`@time`). Later: FIBEX.
 //!

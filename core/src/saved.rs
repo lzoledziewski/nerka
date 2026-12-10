@@ -15,8 +15,8 @@
 //!   it, its times' offset (the Records… and Files windows).
 //! - `agent-signals`: per file, the signals an agent defined there.
 //!
-//! Parsing is the items' own ([`Checks::parse_text`],
-//! [`Signals::parse_text`], …); this module knows where they are and says
+//! Parsing is the items' own ([`SpecList`]: checks, signals, profiles;
+//! [`Reading::parse`], …); this module knows where they are and says
 //! what couldn't be read, by file and line. A missing file means none.
 
 use crate::check::Checks;

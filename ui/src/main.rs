@@ -2823,14 +2823,7 @@ impl Tab {
     /// Each file keeps its own sidecar, anchored on its own lines; a view
     /// of several maps lines.
     fn load_bookmarks(&self, file: &dyn LogSource) -> std::io::Result<Bookmarks> {
-        // Merged by time: the files' bookmarks, on the rows their lines are.
-        if let Some(r) = file.reordered() {
-            return Ok(self.load_bookmarks(r.inner)?.remapped(|l| r.row_of[l as usize]));
-        }
-        let Some(parts) = file.parts() else { return Bookmarks::load_for(&self.path, file) };
-        let files: Vec<(&Path, LineNo, &dyn LogSource)> =
-            self.paths.iter().zip(&parts).map(|(p, part)| (p.as_path(), part.first, part.source.as_ref())).collect();
-        Bookmarks::load_for_parts(&files)
+        Bookmarks::load_for_view(&self.paths, file)
     }
 
     /// The stamp of the view's sidecars (`<file>.nerka-marks`).

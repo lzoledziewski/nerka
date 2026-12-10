@@ -353,12 +353,9 @@ fn read(tool: &str, args: &Value, s: &Snap) -> Result<Value, String> {
             Ok(view.page(&rows, 0, s.limits.most, &fields, None))
         }
         "bookmarks" => {
-            let list = s.bookmarks.iter_named().map(|(l, name, note)| {
-                let mut v = view.place(l);
-                v.push("name", name)
-                    .push("note", note)
-                    .push("author", s.bookmarks.author(l))
-                    .push("raw", nerka_core::agent::raw_text(&*s.source, l));
+            let list = s.bookmarks.iter_named().map(|(l, _, _)| {
+                let mut v = nerka_core::agent::bookmark(view.place(l), &s.bookmarks, l);
+                v.push("raw", nerka_core::agent::raw_text(&*s.source, l));
                 v
             });
             Ok(Value::object([("bookmarks", Value::Array(list.collect()))]))
@@ -886,10 +883,7 @@ impl App {
                     t.bookmarks.set_name(row, n);
                 }
                 t.save_bookmarks();
-                let mut v = snap.view().place(row);
-                v.push("name", t.bookmarks.name(row))
-                    .push("note", t.bookmarks.note(row))
-                    .push("author", t.bookmarks.author(row));
+                let v = nerka_core::agent::bookmark(snap.view().place(row), &t.bookmarks, row);
                 let what = format!("bookmarked line {}: {}", row_text(&v), t.bookmarks.note(row).unwrap_or_default());
                 (what, Some(Undo::Bookmark { paths: paths.clone(), row, before }), v)
             }
