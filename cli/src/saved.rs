@@ -7,9 +7,9 @@ use super::*;
 /// The checks of this run: the saved ones (unless `--no-saved`; `warn`:
 /// say what couldn't be read) with every `--check` on top, replacing a
 /// saved one of its name.
-pub(crate) fn run_checks(warn: bool) -> Result<nerka_core::check::Checks> {
+pub(crate) fn run_checks(run: &Run, warn: bool) -> Result<nerka_core::check::Checks> {
     use nerka_core::check::{CheckDef, Checks};
-    let mut all = if use_saved() {
+    let mut all = if run.saved {
         let loaded = nerka_core::saved::checks();
         if warn {
             warn_saved(&loaded.errors);
@@ -18,7 +18,7 @@ pub(crate) fn run_checks(warn: bool) -> Result<nerka_core::check::Checks> {
     } else {
         Checks::default()
     };
-    for spec in CHECKS.get_or_init(Default::default) {
+    for spec in &run.checks {
         let d = CheckDef::parse_spec(spec).map_err(|e| {
             anyhow::anyhow!(
                 "--check: {}
@@ -33,40 +33,21 @@ pub(crate) fn run_checks(warn: bool) -> Result<nerka_core::check::Checks> {
     Ok(all)
 }
 
-/// The names `--signal`, `--lifecycle` and `--check` give, set once in
-/// `main`: `nerka open` tells them from saved ones.
-pub(crate) static GIVEN: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-
-/// The `--check` specs, set once in `main`.
-pub(crate) static CHECKS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-
-/// The files opened (unless `--no-saved`): an agent's signals on them count.
-pub(crate) static OPENED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
-
-/// The signals agents defined on the files opened (nerka-gui remembers them
-/// per file).
-pub(crate) fn agent_signals() -> Vec<SignalDef> {
-    let opened = OPENED.lock().expect("not poisoned");
-    if opened.is_empty() { Vec::new() } else { nerka_core::saved::agent_signals(&opened) }
-}
-
-/// `--no-saved`, set once in `main`.
-pub(crate) static NO_SAVED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-
-/// Whether what is saved in the config folder counts (not `--no-saved`).
-pub(crate) fn use_saved() -> bool {
-    !NO_SAVED.get().copied().unwrap_or(false)
+/// The signals agents defined on the files of `view` (nerka-gui remembers
+/// them per file): none with `--no-saved`.
+pub(crate) fn agent_signals(run: &Run, view: &Opened) -> Vec<SignalDef> {
+    if !run.saved || view.paths.is_empty() { Vec::new() } else { nerka_core::saved::agent_signals(&view.paths) }
 }
 
 /// The saved signals and lifecycles that are on (nerka-gui's 📈 Signals).
 /// A lifecycle whose library queries aren't loaded is left out, said: a
 /// saved item never stops a command.
-pub(crate) fn saved_signals(packs: &[PathBuf]) -> Signals {
+pub(crate) fn saved_signals(run: &Run, packs: &[PathBuf]) -> Signals {
     let loaded = nerka_core::saved::signals();
     warn_saved(&loaded.errors);
     let mut s = loaded.items.on();
     if s.lifecycles().any(|l| !l.unresolved().is_empty()) {
-        let lib = library(packs).unwrap_or_else(|e| {
+        let lib = library(run, packs).unwrap_or_else(|e| {
             eprintln!("nerka: warning: packs: {e:#}");
             Library::new()
         });
@@ -91,8 +72,8 @@ pub(crate) fn warn_saved(errors: &[String]) {
 
 /// The user's saved signals, lifecycles and checks, for `help agent`: what
 /// every command here uses (unless `--no-saved`), and how to run them.
-pub(crate) fn saved_for_agents() -> String {
-    if !use_saved() {
+pub(crate) fn saved_for_agents(run: &Run) -> String {
+    if !run.saved {
         return String::new();
     }
     let (signals, checks) = (nerka_core::saved::signals().items, nerka_core::saved::checks().items);
