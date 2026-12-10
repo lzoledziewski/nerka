@@ -78,6 +78,7 @@
 
 mod auto;
 mod parser;
+pub(crate) mod spec_line;
 
 /// The grammar above as text (`nerka help nfd`): one file, so the two can't
 /// drift apart. Change the grammar in `grammar.txt`.

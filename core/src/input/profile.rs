@@ -25,6 +25,7 @@
 
 use super::records::RecordSplit;
 use crate::dsl::DslError;
+use crate::dsl::spec_line::{Clause, split};
 use crate::saved::SpecList;
 use crate::signal::SignalDef;
 use crate::time::{Numbers, Zone};
@@ -190,25 +191,10 @@ impl Profile {
     /// in `spec`.
     pub fn parse_spec(spec: &str) -> Result<Profile, DslError> {
         let err = |msg: String, pos: usize| DslError { msg, pos };
-        let Some(colon) = spec.find(':') else {
-            return Err(err(
-                "expected NAME: followed by clauses (name, first, records, time, zone, numbers, signal)".into(),
-                0,
-            ));
-        };
-        let lead = spec.len() - spec.trim_start().len();
-        let mut p = Profile::new(&spec[..colon]).map_err(|m| err(m, lead))?;
-        let mut at = colon + 1;
-        for clause in crate::lifecycle::clauses(&spec[colon + 1..]) {
-            let start = at + clause.len() - clause.trim_start().len();
-            at += clause.len() + 1;
-            let c = clause.trim();
-            if c.is_empty() {
-                continue;
-            }
-            let (word, rest) = c.split_once(char::is_whitespace).unwrap_or((c, ""));
-            let rest_at = start + word.len() + (rest.len() - rest.trim_start().len()) + usize::from(!rest.is_empty());
-            let rest = rest.trim();
+        let line =
+            split(spec, "expected NAME: followed by clauses (name, first, records, time, zone, numbers, signal)")?;
+        let mut p = Profile::new(line.name).map_err(|m| err(m, line.name_at))?;
+        for Clause { word, at: start, rest, rest_at } in line.clauses {
             let need = |what: &str| -> Result<(), DslError> {
                 if rest.is_empty() { Err(err(format!("'{what}' needs a value"), start + word.len())) } else { Ok(()) }
             };

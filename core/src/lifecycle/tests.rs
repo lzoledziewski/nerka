@@ -1,4 +1,5 @@
 use super::*;
+use crate::dsl::spec_line::clauses;
 use crate::event::{FieldDef, FieldId, FieldKind, FieldValue};
 use crate::saved::SpecList;
 use crate::signal::SignalDef;
