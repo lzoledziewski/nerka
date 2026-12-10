@@ -1855,9 +1855,9 @@ fn run() -> Result<()> {
     }
     if !cli.fibex.is_empty() {
         options.fibex = Some(std::sync::Arc::new(nerka_core::Fibex::load(&cli.fibex)?));
-    } else if !reading.fibex.is_empty() {
+    } else if !reading.fibex_at_start().is_empty() {
         // nerka-gui's Load at start: the files there are, said if one isn't.
-        let (there, gone): (Vec<&PathBuf>, Vec<&PathBuf>) = reading.fibex.iter().partition(|f| f.is_file());
+        let (there, gone): (Vec<&PathBuf>, Vec<&PathBuf>) = reading.fibex_at_start().iter().partition(|f| f.is_file());
         for f in gone {
             eprintln!("nerka: warning: saved FIBEX {} isn't there (left out)", f.display());
         }
