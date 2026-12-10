@@ -776,6 +776,29 @@ fn an_agents_signals_on_a_file_are_used() {
 }
 
 #[test]
+fn an_agents_signals_stay_on_their_own_files_in_compare() {
+    // Review 2026-11-28, R11: the files opened during a run all counted, so
+    // a signal an agent defined on a.log was there on b.log's side too.
+    let d = dir("saved-agent-compare");
+    let (a, b) = (std::path::absolute(d.join("a.log")).unwrap(), std::path::absolute(d.join("b.log")).unwrap());
+    let text = "2025-10-18 10:00:00.000 INFO v=1\n2025-10-18 10:00:01.000 INFO v=9\n";
+    std::fs::write(&a, text).unwrap();
+    std::fs::write(&b, text).unwrap();
+    let home = d.join("home");
+    std::fs::create_dir_all(home.join("nerka")).unwrap();
+    std::fs::write(home.join("nerka/agent-signals"), format!("v=/v=(?<v>\\d+)/\t{}\n", a.display())).unwrap();
+    // On a.log alone it is there.
+    let o = nerka_at(&home, &["filter", "-c", "@v > 5", s(&a)]);
+    assert_eq!((o.status.code(), out(&o).as_str()), (Some(0), "1\n"), "{}", err(&o));
+    // Not on b.log, alone or on b's side of a compare: an error naming @v.
+    let o = nerka_at(&home, &["filter", "-c", "@v > 5", s(&b)]);
+    assert_eq!(o.status.code(), Some(2), "{}", out(&o));
+    let o = nerka_at(&home, &["compare", "--in", "@v > 5", s(&a), s(&b)]);
+    assert_eq!(o.status.code(), Some(2), "b has no @v: {}{}", out(&o), err(&o));
+    assert!(err(&o).contains("@v"), "{}", err(&o));
+}
+
+#[test]
 fn a_saved_fibex_that_is_gone_is_said() {
     let d = dir("saved-fibex");
     let home = d.join("home");
