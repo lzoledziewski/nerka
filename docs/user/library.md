@@ -101,6 +101,14 @@ the status line. Ones given on the command line (`--check`, `--lifecycle`,
 used. A kind you have none saved of isn't kept, so a preset leaves it as
 it is, as does one saved before nerka kept these.
 
+A preset keeps library queries by name, so it uses them as the library has
+them now; a query you edited is kept as a copy in the preset. The Filter box
+is kept as typed, or as "the selection" when it held the selection's
+expansion (expanded again, with the library as it is now, when the preset
+is used). A selection the Filter box didn't hold only colours lines and
+gives signals: the preset shows every line. A library query the preset names
+that isn't loaded any more is left out and named in the status line.
+
 The bar above the Selection pane: **New from this tab…** → **Keep** (this
 session, marked `•`) or **Save**; **Update 'name' from this tab**; **Save to
 disk**; **Delete**. Renaming or deleting a library query updates the

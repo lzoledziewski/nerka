@@ -882,6 +882,13 @@ fn a_summary_of_lifecycles_checks_and_a_preset() {
             ),
         "{v}"
     );
+    // A selection the Filter box didn't hold only colours: every line, as
+    // in the window (owner, 2026-12-10); a query not loaded is left out.
+    let file = d.join("unfiltered.nerka-preset");
+    std::fs::write(&file, "preset unfiltered\nnode include query t.warn\nnode include query t.gone\n").unwrap();
+    let o = run(&["summary", "--preset", s(&file), s(&f)]);
+    assert!(out(&o).contains("preset:      unfiltered: 6 lines"), "{}{}", out(&o), err(&o));
+    assert!(err(&o).contains("not loaded: t.gone (left out)"), "{}", err(&o));
     // --strict fails on an issue; --no-saved: no lifecycles, checks or presets.
     assert_eq!(run(&["summary", "--strict", s(&f)]).status.code(), Some(1));
     let o = run(&["--no-saved", "summary", s(&f)]);

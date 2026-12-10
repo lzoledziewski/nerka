@@ -70,6 +70,10 @@ pub struct Preset {
     pub name: String,
     pub nodes: Vec<PresetNode>,
     pub params: Vec<PresetParam>,
+    /// The Filter box: the selection's expansion, typed text, or none:
+    /// every line. A selection without `filter selection` only colours
+    /// lines and gives signals, in the window as in `summary` (owner,
+    /// 2026-12-10).
     pub filter: Option<BoxText>,
     pub search: Option<BoxText>,
     /// Copies of the queries that aren't (as they are) in a pack.
@@ -393,6 +397,34 @@ impl Preset {
         }
         Ok(Selected { selection: sel, library, values, missing })
     }
+}
+
+/// What using a preset leaves on of one kind (checks, lifecycles or plain
+/// signals): the saved ones on, and the names it gives that aren't saved.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NamesOn {
+    /// As `saved` spells them, in its order.
+    pub on: Vec<String>,
+    pub missing: Vec<String>,
+}
+
+/// Using a preset whose list for a kind is `want`, of that kind's `saved`
+/// names: those it names are on, the others off, except those the command
+/// line gives (`--check`, `--lifecycle`, `--signal`), which stay as they
+/// are (`given_on`: given, and on now). A name neither saved nor given is
+/// missing (left out, said). Names match case aside. The one rule for the
+/// window's tab and `summary --preset` (review 2026-11-29 S-6).
+pub fn names_on<'a>(
+    want: &[String],
+    saved: impl IntoIterator<Item = &'a str>,
+    given_on: impl Fn(&str) -> bool,
+) -> NamesOn {
+    let named = |n: &str| want.iter().any(|w| w.eq_ignore_ascii_case(n));
+    let saved: Vec<&str> = saved.into_iter().collect();
+    let on = saved.iter().filter(|n| named(n) || given_on(n)).map(|n| (*n).to_owned()).collect();
+    let missing =
+        (want.iter()).filter(|w| !saved.iter().any(|n| n.eq_ignore_ascii_case(w)) && !given_on(w)).cloned().collect();
+    NamesOn { on, missing }
 }
 
 /// A Filter or Search box's typed text as a filter, read as its tag says
@@ -924,5 +956,22 @@ mod tests {
         assert!(preset_path(&dir, " a").is_err());
         assert_eq!(load_dir(&dir.join("missing")).0.len(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The rule for a preset's names, as the window's tab and `summary`
+    /// apply it (review 2026-11-29 S-6).
+    #[test]
+    fn a_presets_names_switch_saved_ones_and_leave_the_command_lines() {
+        let want = vec!["Storm".to_owned(), "gone".to_owned(), "given".to_owned()];
+        let saved = ["storm", "lost", "given", "off_given"];
+        let given_on = |n: &str| n.eq_ignore_ascii_case("given") || n.eq_ignore_ascii_case("extra");
+        let r = names_on(&want, saved, given_on);
+        assert_eq!(r.on, ["storm", "given"], "named ones, as saved spells them; a given one stays");
+        assert_eq!(r.missing, ["gone"]);
+        // A given name the preset doesn't name stays on; one that isn't on
+        // stays off (`off_given`); a given one that isn't saved isn't missing.
+        let r = names_on(&["extra".to_owned()], saved, given_on);
+        assert_eq!(r, NamesOn { on: vec!["given".into()], missing: vec![] });
+        assert_eq!(names_on(&[], saved, |_| false), NamesOn::default(), "an empty list: all off");
     }
 }

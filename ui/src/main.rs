@@ -2549,19 +2549,14 @@ impl Tab {
         saved: &Signals,
         given: &std::collections::HashSet<String>,
     ) {
+        use nerka_core::preset::names_on;
         let mut missing = Vec::new();
+        let given_here = |n: &str| given.contains(&n.to_lowercase());
         if let Some(names) = &p.checks {
-            let mut on: std::collections::HashSet<String> =
-                given.iter().filter(|n| checks.get(n).is_some_and(|c| self.check_on(c))).cloned().collect();
-            for n in names {
-                match checks.get(n) {
-                    Some(c) => {
-                        on.insert(c.name().to_lowercase());
-                    }
-                    None => missing.push(format!("check {n}")),
-                }
-            }
-            self.checks_on = Some(on);
+            let given_on = |n: &str| given_here(n) && checks.get(n).is_some_and(|c| self.check_on(c));
+            let r = names_on(names, checks.iter().map(|c| c.name()), given_on);
+            missing.extend(r.missing.iter().map(|n| format!("check {n}")));
+            self.checks_on = Some(r.on.iter().map(|n| n.to_lowercase()).collect());
         }
         // Lifecycles and signals: the ones the preset names are on, the
         // others of that kind off; a kind it doesn't name stays as it is.
@@ -2570,19 +2565,14 @@ impl Tab {
                 saved.iter().filter(|d| self.signal_on(d)).map(|d| d.name().to_lowercase()).collect();
             for (names, life, what) in [(&p.lifecycles, true, "lifecycle"), (&p.signals, false, "signal")] {
                 let Some(names) = names else { continue };
-                for d in saved.iter().filter(|d| d.as_lifecycle().is_some() == life) {
-                    if !given.contains(&d.name().to_lowercase()) {
-                        on.remove(&d.name().to_lowercase());
-                    }
+                let of_kind = || saved.iter().filter(move |d| d.as_lifecycle().is_some() == life);
+                let given_on = |n: &str| given_here(n) && saved.get(n).is_some_and(|d| self.signal_on(d));
+                let r = names_on(names, of_kind().map(|d| d.name()), given_on);
+                for d in of_kind() {
+                    on.remove(&d.name().to_lowercase());
                 }
-                for n in names {
-                    match saved.get(n).filter(|d| d.as_lifecycle().is_some() == life) {
-                        Some(d) => {
-                            on.insert(d.name().to_lowercase());
-                        }
-                        None => missing.push(format!("{what} {n}")),
-                    }
-                }
+                on.extend(r.on.iter().map(|n| n.to_lowercase()));
+                missing.extend(r.missing.iter().map(|n| format!("{what} {n}")));
             }
             self.signals_on = Some(on);
             self.choices_gen += 1;
