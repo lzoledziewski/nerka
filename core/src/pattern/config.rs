@@ -1,5 +1,5 @@
 //! The pattern configuration: the settings of [`super::detect`] and
-//! [`super::compare`] and rules scoped by the fields lines are grouped by
+//! [`super::compare()`] and rules scoped by the fields lines are grouped by
 //! (DLT `ecu`, `apid`, `ctid`), so the engine can be tuned without a
 //! rebuild. One global file, `<config>/nerka/patterns`; design:
 //! `docs/dev/patterns.md`.
