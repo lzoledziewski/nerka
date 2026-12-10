@@ -544,14 +544,14 @@ struct PatternArgs {
 impl PatternArgs {
     /// The options: the configuration, then `--set`, `--rule`,
     /// `--similarity`, `--no-merge`.
-    fn options(self, lines: bool) -> Result<PatternOptions> {
+    fn options(self, run: &Run, lines: bool) -> Result<PatternOptions> {
         let mut config = match &self.pattern_config {
             Some(p) if p == Path::new("-") => PatternConfig::default(),
             Some(p) => {
                 let text = std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?;
                 PatternConfig::parse(&text).map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?
             }
-            None if !use_saved() => PatternConfig::default(),
+            None if !run.saved => PatternConfig::default(),
             None => PatternConfig::load_saved().map_err(anyhow::Error::msg)?,
         };
         for s in &self.set {
@@ -679,14 +679,14 @@ impl PickArgs {
 
 /// Whether `name` was given on this command line (`--check`,
 /// `--lifecycle`, `--signal`), not only saved.
-fn given_here(name: &str) -> bool {
-    GIVEN.get().is_some_and(|g| g.iter().any(|n| n.eq_ignore_ascii_case(name)))
+fn given_here(run: &Run, name: &str) -> bool {
+    run.given.iter().any(|n| n.eq_ignore_ascii_case(name))
 }
 
 /// The per-user pack directory (if it exists) plus every `--pack`.
-fn library(extra: &[PathBuf]) -> Result<Library> {
+fn library(run: &Run, extra: &[PathBuf]) -> Result<Library> {
     let mut lib = Library::new();
-    for p in pack::default_dir().filter(|d| use_saved() && d.is_dir()).iter().chain(extra) {
+    for p in pack::default_dir().filter(|d| run.saved && d.is_dir()).iter().chain(extra) {
         lib.load(p)?;
     }
     Ok(lib)
@@ -780,9 +780,10 @@ fn import(file: &Path, dry_run: bool, conflicts: Conflicts, out: &mut impl Write
 }
 
 /// Compile an NFD query for a source, with a caret under the error.
-fn compile(query: &str, source: &dyn LogSource) -> Result<Query> {
+fn compile(run: &Run, query: &str, view: &Opened) -> Result<Query> {
+    let source = &*view.source;
     // `--signal` definitions, and `@time` on files that know their time.
-    let signals = signals_for(source);
+    let signals = signals_for(run, view);
     let q = Query::compile_in(query, source.schema(), &signals)
         .map_err(|e| anyhow::anyhow!("{}\n  {query}\n  {}", e.at(query), e.caret(query)))?;
     // What it can't find, said before it finds nothing (review 2026-11-08 R8,
@@ -945,14 +946,15 @@ fn write_count(out: &mut impl Write, o: &OutputArgs, n: u64, per_query: &[(&str,
 /// unknown fields point into the query like syntax errors do. Returns the
 /// number of matches.
 fn run_filter(
+    run: &Run,
     files: &[PathBuf],
-    build: impl FnOnce(&dyn LogSource) -> Result<Filter>,
+    build: impl FnOnce(&Opened) -> Result<Filter>,
     o: &OutputArgs,
     out: &mut impl Write,
 ) -> Result<u64> {
-    let view = open(files)?;
+    let view = open(run, files)?;
     let (f, t_index) = (&*view.source, view.took);
-    let filter = with_marks(build(f)?, &view)?;
+    let filter = with_marks(build(&view)?, &view)?;
     let mut p = Printer::new(o, &view)?;
     p.matches = Some(filter.highlighter());
     let t = Instant::now();
@@ -983,6 +985,7 @@ fn run_filter(
 /// and `--` between windows apart, as grep's context. Returns the number
 /// of matches (not of the lines around them).
 fn run_window(
+    run: &Run,
     files: &[PathBuf],
     query: &str,
     before: &str,
@@ -990,11 +993,12 @@ fn run_window(
     o: &OutputArgs,
     out: &mut impl Write,
 ) -> Result<u64> {
-    let view = open(files)?;
+    let view = open(run, files)?;
     let (f, t_index) = (&*view.source, view.took);
     // The query alone first: its errors point into it as typed.
-    let matches = with_marks(Filter::Query(compile(query, f)?), &view)?;
-    let around = with_marks(Filter::Query(compile(&format!("around({before}, {after}, {query})"), f)?), &view)?;
+    let matches = with_marks(Filter::Query(compile(run, query, &view)?), &view)?;
+    let around =
+        with_marks(Filter::Query(compile(run, &format!("around({before}, {after}, {query})"), &view)?), &view)?;
     let mut p = Printer::new(o, &view)?;
     p.matches = Some(matches.highlighter());
     let t = Instant::now();
@@ -1025,6 +1029,7 @@ fn run_window(
 /// are the include queries' names, printed per hit; empty for a pattern.
 /// Returns the number of hits.
 fn run_search_within(
+    run: &Run,
     files: &[PathBuf],
     within: Option<&str>,
     set: SearchSet,
@@ -1032,9 +1037,10 @@ fn run_search_within(
     o: &OutputArgs,
     out: &mut impl Write,
 ) -> Result<u64> {
-    let view = open(files)?;
+    let view = open(run, files)?;
     let (f, t_index) = (&*view.source, view.took);
-    let filter = within.map(|q| compile(q, f).and_then(|q| with_marks(Filter::Query(q), &view))).transpose()?;
+    let filter =
+        within.map(|q| compile(run, q, &view).and_then(|q| with_marks(Filter::Query(q), &view))).transpose()?;
     let set = SearchSet {
         include: set.include.into_iter().map(|q| with_marks(q, &view)).collect::<Result<_>>()?,
         exclude: set.exclude.into_iter().map(|q| with_marks(q, &view)).collect::<Result<_>>()?,
@@ -1080,6 +1086,7 @@ fn run_search_within(
 /// Print the lifecycles of `file` (all definitions, or the one named);
 /// returns the number of findings.
 fn lifecycles(
+    run: &Run,
     files: &[PathBuf],
     name: Option<&str>,
     count: Option<&str>,
@@ -1087,8 +1094,9 @@ fn lifecycles(
     out: &mut impl Write,
 ) -> Result<usize> {
     use nerka_core::time::format_time;
-    let f = open(files)?.source;
-    let signals = signals_for(&*f);
+    let view = open(run, files)?;
+    let f = &*view.source;
+    let signals = signals_for(run, &view);
     let mut defs: Vec<_> = signals.lifecycles().collect();
     if defs.is_empty() {
         anyhow::bail!("no lifecycle defined: use --lifecycle 'NAME: lines QUERY; reset uptime'");
@@ -1101,7 +1109,7 @@ fn lifecycles(
         }
     }
     let hits = match count {
-        Some(q) => Some(search(&*f, &Filter::Query(compile(q, &*f)?), &Progress::new())?.lines),
+        Some(q) => Some(search(f, &Filter::Query(compile(run, q, &view)?), &Progress::new())?.lines),
         None => None,
     };
     let time = |t: Option<f64>| t.map(|t| format_time(t, 3)).unwrap_or_else(|| "-".into());
@@ -1114,12 +1122,12 @@ fn lifecycles(
     }
     for def in defs {
         let t = Instant::now();
-        let l = match def.lifecycles(&*f, &Progress::new()) {
+        let l = match def.lifecycles(f, &Progress::new()) {
             Ok(l) => l,
             // A saved one that can't run on this file is left out, said, as
             // `summary` does; one named or given here is an error (review
             // 2026-11-28 R13).
-            Err(e) if name.is_none() && !given_here(def.name()) => {
+            Err(e) if name.is_none() && !given_here(run, def.name()) => {
                 eprintln!("nerka: warning: lifecycle '{}': {e} (left out)", def.name());
                 continue;
             }
@@ -1227,6 +1235,7 @@ fn lifecycles(
 /// ✔ Checks) and every `--check` (which replaces a saved one of its name),
 /// or only the one named (on or off); returns how many results are issues.
 fn checks(
+    run: &Run,
     files: &[PathBuf],
     name: Option<&str>,
     json: bool,
@@ -1235,9 +1244,9 @@ fn checks(
     out: &mut impl Write,
 ) -> Result<usize> {
     use nerka_core::check::{Checks, Verdict};
-    let mut all = run_checks(true)?;
+    let mut all = run_checks(run, true)?;
     if all.is_empty() {
-        let saved = (nerka_core::saved::checks_path().filter(|_| use_saved()))
+        let saved = (nerka_core::saved::checks_path().filter(|_| run.saved))
             .map(|p| format!(", or save them in nerka-gui's ✔ Checks ({})", p.display()))
             .unwrap_or_default();
         anyhow::bail!("no check defined: use --check 'NAME: lines QUERY; TEST'{saved}");
@@ -1258,8 +1267,8 @@ fn checks(
         }
         None => {}
     }
-    let lib = if all.iter().any(|d| !d.unresolved().is_empty()) { library(packs)? } else { Default::default() };
-    let view = open(files)?;
+    let lib = if all.iter().any(|d| !d.unresolved().is_empty()) { library(run, packs)? } else { Default::default() };
+    let view = open(run, files)?;
     let f = &*view.source;
     // Lines as every other output numbers them: each file's own (records
     // by their first line), the file named when there are several (review
@@ -1270,10 +1279,10 @@ fn checks(
         let (file, line) = agent::locator(f)(row);
         if names.len() > 1 { format!("{}:{}", names[file], line + 1) } else { format!("line {}", line + 1) }
     };
-    let signals = signals_for(f);
+    let signals = signals_for(run, &view);
     // Every check runs (one may use another's signal); the named one shows.
     let t = Instant::now();
-    let run = all.run_all(f, &signals, &lib, &Progress::new())?;
+    let ran = all.run_all(f, &signals, &lib, &Progress::new())?;
     let took = t.elapsed();
     let (mut issues, mut rows) = (0, Vec::new());
     // Time goes backward for a check on times: one warning (owner, 2026-11-10).
@@ -1281,14 +1290,14 @@ fn checks(
     if !json {
         writeln!(out, "check	kind	scope	result")?;
     }
-    for (n, r) in run.results {
+    for (n, r) in ran.results {
         if name.is_some_and(|want| !n.eq_ignore_ascii_case(want)) {
             continue;
         }
         let r = match r {
             Ok(r) => r,
             // As a lifecycle above (review 2026-11-28 R13).
-            Err(e) if name.is_none() && !given_here(&n) => {
+            Err(e) if name.is_none() && !given_here(run, &n) => {
                 eprintln!("nerka: warning: {e} (left out)");
                 continue;
             }
@@ -1328,7 +1337,7 @@ fn checks(
         eprintln!(
             "nerka: warning: time goes backward in this view: rate, gap and then / missing expect lines in time \
              order, so their results may be wrong{}",
-            if MERGE.get().copied().unwrap_or(false) { "" } else { " (--merge puts several files in time order)" }
+            if run.merge { "" } else { " (--merge puts several files in time order)" }
         );
     }
     if !json {
@@ -1341,15 +1350,10 @@ fn checks(
     Ok(issues)
 }
 
-/// The `--signal` definitions, set once in `main`.
-static SIGNALS: std::sync::OnceLock<Signals> = std::sync::OnceLock::new();
-
-/// How files are opened (`--dlt-port`, `--someip-port`, …), set once in `main`.
-static OPEN_OPTIONS: std::sync::OnceLock<nerka_core::OpenOptions> = std::sync::OnceLock::new();
-
 /// The `--protocol` definitions, and the rules `--route`, `--protocol-port`
 /// and `--disable-protocol` give (by protocol name: native or loaded).
 fn capture_protocols(
+    run: &Run,
     cli: &Cli,
     saved: &nerka_core::saved::Reading,
     capture: &mut nerka_core::input::capture::CaptureOptions,
@@ -1358,7 +1362,7 @@ fn capture_protocols(
     use nerka_core::input::proto::{LoadedProtocol, ksy::KsyProtocol};
     // The definitions nerka-gui loaded; a --protocol of the same name
     // replaces one.
-    if use_saved() {
+    if run.saved {
         let loaded = nerka_core::saved::protocols();
         warn_saved(&loaded.errors);
         capture.protocols = loaded.items;
@@ -1433,8 +1437,8 @@ struct Opened {
 
 /// [`open_silent`], and what the reader skipped or dropped on stderr
 /// (review 2026-11-09, R3: counted, never said).
-fn open(paths: &[PathBuf]) -> Result<Opened> {
-    let view = open_silent(paths)?;
+fn open(run: &Run, paths: &[PathBuf]) -> Result<Opened> {
+    let view = open_silent(run, paths)?;
     for n in view.source.info().notes {
         eprintln!("nerka: note: {n}");
     }
@@ -1444,6 +1448,7 @@ fn open(paths: &[PathBuf]) -> Result<Opened> {
 /// `nerka compare`: two files, or one with a filter per set.
 #[allow(clippy::too_many_arguments)]
 fn compare(
+    run: &Run,
     files: &[PathBuf],
     filters: [Option<String>; 2],
     within: Option<String>,
@@ -1459,7 +1464,7 @@ fn compare(
     if files.len() == 1 && filters.iter().any(Option::is_none) {
         anyhow::bail!("one file: give a filter per set (--a FILTER --b FILTER), or two files");
     }
-    let views: Vec<Opened> = files.iter().map(|f| open(std::slice::from_ref(f))).collect::<Result<_>>()?;
+    let views: Vec<Opened> = files.iter().map(|f| open(run, std::slice::from_ref(f))).collect::<Result<_>>()?;
     let view = |side: usize| &views[side.min(views.len() - 1)];
     // A side's lines: its filter and --in, both.
     let mut lines: [Option<Vec<LineNo>>; 2] = [None, None];
@@ -1472,7 +1477,8 @@ fn compare(
         if let Some(q) = q {
             let v = view(side);
             let f = &*v.source;
-            lines[side] = Some(search(f, &with_marks(Filter::Query(compile(&q, f)?), v)?, &Progress::new())?.lines);
+            lines[side] =
+                Some(search(f, &with_marks(Filter::Query(compile(run, &q, v)?), v)?, &Progress::new())?.lines);
         }
     }
     let set = |side: usize| pattern::Set { source: &*view(side).source, lines: lines[side].as_deref() };
@@ -1583,24 +1589,24 @@ impl Opened {
 /// opened one file): one after another in the order they start (files that
 /// know their times; else as given), or merged by time with `--merge`;
 /// files of kinds that don't go together are refused.
-fn open_silent(paths: &[PathBuf]) -> Result<Opened> {
-    open_as(paths, false)
+fn open_silent(run: &Run, paths: &[PathBuf]) -> Result<Opened> {
+    open_as(run, paths, false)
 }
 
 /// `open_silent`, or with `lines` a line a row whatever `--records` says
 /// (`nerka lines` reads the file's lines: owner, 2026-11-25).
-fn open_as(paths: &[PathBuf], lines: bool) -> Result<Opened> {
+fn open_as(run: &Run, paths: &[PathBuf], lines: bool) -> Result<Opened> {
     // Said plainly (it was "access denied" on Windows).
     if let Some(dir) = paths.iter().find(|p| p.is_dir()) {
         anyhow::bail!("{} is a folder: give a file", dir.display());
     }
     let t = Instant::now();
-    let mut options = OPEN_OPTIONS.get_or_init(Default::default).clone();
+    let mut options = run.options.clone();
     if lines {
         options.records = Some(nerka_core::input::records::RecordSplit::Lines);
     }
     // `--offset`s by the files as given, or their names.
-    for (file, ns) in offsets_mut().iter() {
+    for (file, ns) in &run.offsets {
         let name = |p: &PathBuf| p.file_name().is_some_and(|n| n.to_string_lossy() == file.as_str());
         match paths
             .iter()
@@ -1613,24 +1619,8 @@ fn open_as(paths: &[PathBuf], lines: bool) -> Result<Opened> {
     }
     // What nerka-gui remembers for each file (Records…, Files): how it is
     // split, a profile forced on it, its offset; this command line's win.
-    if use_saved() {
-        for p in paths.iter().filter(|p| p.as_path() != Path::new("-")) {
-            if options.records.is_none()
-                && let Some(split) = nerka_core::saved::remembered_split(p)
-            {
-                options.records_for.push((p.clone(), split));
-            }
-            if options.profile.is_none()
-                && let Some(name) = nerka_core::saved::remembered_profile(p)
-            {
-                options.profile_for.push((p.clone(), name));
-            }
-            let offset = nerka_core::saved::remembered_offset(p);
-            if offset != 0.0 && !options.offset_for.iter().any(|(q, _)| q == p) {
-                options.offset_for.push((p.clone(), (offset * 1e9).round() as i64));
-            }
-        }
-        OPENED.lock().expect("not poisoned").extend(paths.iter().cloned());
+    if run.saved {
+        nerka_core::saved::add_remembered(&mut options, paths);
     }
     let options = &options;
     let progress = Progress::new();
@@ -1644,34 +1634,21 @@ fn open_as(paths: &[PathBuf], lines: bool) -> Result<Opened> {
         let source = nerka_core::open_text_bytes("-", bytes, options, &progress)?;
         return Ok(Opened { source, took: t.elapsed(), paths: paths.to_vec() });
     }
-    let (source, paths) = match paths {
-        [one] => (
-            nerka_core::open_with(one, options, &progress).with_context(|| format!("opening {}", one.display()))?,
-            vec![one.clone()],
-        ),
-        _ if MERGE.get().copied().unwrap_or(false) => nerka_core::open_merged_by_time(paths, options, &progress)?,
-        // As nerka-gui opens them: files that know their times (DLT,
-        // captures, text with a time) in the order they start, else as given.
-        _ => nerka_core::open_many_by_time(paths, options, &progress)?,
-    };
+    // As nerka-gui opens them: files that know their times (DLT, captures,
+    // text with a time) in the order they start, else as given.
+    let (source, paths) = nerka_core::open_view(paths, options, run.merge, &progress).context("opening")?;
     Ok(Opened { source, took: t.elapsed(), paths })
-}
-
-/// `--merge`, set once in `main`.
-static MERGE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-
-/// `--offset` (file as given, nanoseconds), read in `main`.
-static OFFSETS: std::sync::OnceLock<std::sync::Mutex<Vec<(String, i64)>>> = std::sync::OnceLock::new();
-
-fn offsets_mut() -> std::sync::MutexGuard<'static, Vec<(String, i64)>> {
-    OFFSETS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The saved profiles with `--profile` definitions first; a `--profile
 /// NAME` goes into `forced` (it must be one of them, or `default`).
-fn profiles(given: &[String], forced: &mut Option<String>) -> Result<nerka_core::input::profile::Profiles> {
+fn profiles(
+    saved: bool,
+    given: &[String],
+    forced: &mut Option<String>,
+) -> Result<nerka_core::input::profile::Profiles> {
     use nerka_core::input::profile::{DEFAULT, Profile, Profiles};
-    let (mut ps, errors) = if use_saved() { Profiles::load_saved() } else { Default::default() };
+    let (mut ps, errors) = if saved { Profiles::load_saved() } else { Default::default() };
     for e in errors {
         eprintln!("nerka: profiles: {e}");
     }
@@ -1714,17 +1691,17 @@ fn profiles(given: &[String], forced: &mut Option<String>) -> Result<nerka_core:
 
 /// The `--signal` definitions and `@time` for `source`, with the signals its
 /// files' profiles switch on (a `--signal` of the same name wins).
-fn signals_for(source: &dyn LogSource) -> Signals {
-    let mut s = SIGNALS.get_or_init(Default::default).for_source(source);
+fn signals_for(run: &Run, view: &Opened) -> Signals {
+    let source = &*view.source;
+    let mut s = run.signals.for_source(source);
     // The signals an agent defined on these files in a window, as the
     // window has them (one of a name the user's has no part).
-    for d in agent_signals() {
+    for d in agent_signals(run, view) {
         if s.get(d.name()).is_none() {
             s.set(d);
         }
     }
-    let options = OPEN_OPTIONS.get_or_init(Default::default);
-    let from = options.profiles.signals_for(&source.info().reading);
+    let from = run.options.profiles.signals_for(&source.info().reading);
     for c in &from.clashes {
         eprintln!("nerka: note: {c}");
     }
@@ -1789,6 +1766,27 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+/// What a run of nerka is given once, on its command line and in the
+/// saved settings, and every command reads: built in [`run`], passed on.
+#[derive(Default)]
+struct Run {
+    /// What nerka-gui saved counts (not `--no-saved`).
+    saved: bool,
+    /// How files are opened (`--dlt-port`, `--someip-port`, …).
+    options: nerka_core::OpenOptions,
+    /// Several files are merged by time (`--merge`, or nerka-gui's tabs).
+    merge: bool,
+    /// `--offset` (file as given, nanoseconds).
+    offsets: Vec<(String, i64)>,
+    /// The saved signals and lifecycles that are on, and `--signal`s.
+    signals: Signals,
+    /// The names `--signal`, `--lifecycle` and `--check` give: `nerka open`
+    /// tells them from saved ones.
+    given: Vec<String>,
+    /// The `--check` specs.
+    checks: Vec<String>,
+}
+
 fn run() -> Result<()> {
     // Git Bash turns an argument like `start=/^x/` or `/timeout/` into a
     // Windows path before nerka sees it (the evaluation).
@@ -1799,29 +1797,20 @@ fn run() -> Result<()> {
         );
     }
     let cli = Cli::parse();
-    NO_SAVED.set(cli.no_saved).expect("set once");
+    let mut run = Run { saved: !cli.no_saved, ..Run::default() };
     // Packs are read only by the commands that use them: a typo in a path
     // would otherwise look like a query that isn't there (review 2026-11-29 R8).
     if let Some(p) = cli.pack.iter().find(|p| !p.exists()) {
         anyhow::bail!("--pack {}: no such file or folder", p.display());
     }
     // A config folder written by an earlier nerka: to this one's formats.
-    if let Some(m) = nerka_core::bundle::Store::user().filter(|_| use_saved()).and_then(|s| s.upgrade().message()) {
+    if let Some(m) = nerka_core::bundle::Store::user().filter(|_| run.saved).and_then(|s| s.upgrade().message()) {
         eprintln!("nerka: {m}");
     }
-    let mut options = nerka_core::OpenOptions::default();
     // How files are read, as nerka-gui saved it; this command line's options
     // replace it.
-    let reading = if use_saved() { nerka_core::saved::reading().items } else { Default::default() };
-    for (saved, ports) in [
-        (&reading.dlt_ports, &mut options.capture.dlt_udp_ports),
-        (&reading.someip_ports, &mut options.capture.someip_udp_ports),
-        (&reading.syslog_ports, &mut options.capture.syslog_udp_ports),
-    ] {
-        if let Some(p) = saved {
-            ports.clone_from(p);
-        }
-    }
+    let reading = if run.saved { nerka_core::saved::reading().items } else { Default::default() };
+    let mut options = reading.open_options();
     if !cli.dlt_port.is_empty() {
         options.capture.dlt_udp_ports = cli.dlt_port.clone();
     }
@@ -1831,19 +1820,20 @@ fn run() -> Result<()> {
     if !cli.syslog_port.is_empty() {
         options.capture.syslog_udp_ports = cli.syslog_port.clone();
     }
-    capture_protocols(&cli, &reading, &mut options.capture)?;
-    options.capture.unpack.dir = cli.unpack_dir.clone().or_else(nerka_core::cache_dir);
-    if let Some(limit) = reading.unpack_limit {
-        options.capture.unpack.limit = limit;
+    capture_protocols(&run, &cli, &reading, &mut options.capture)?;
+    if let Some(dir) = &cli.unpack_dir {
+        options.capture.unpack.dir = Some(dir.clone());
     }
-    options.capture.mf4_local_time = !cli.mf4_utc && reading.mf4_local_time.unwrap_or(true);
+    if cli.mf4_utc {
+        options.capture.mf4_local_time = false;
+    }
     if let Some(spec) = &cli.records {
         options.records = nerka_core::input::records::RecordSplit::parse_choice(spec)?;
     }
     // Local time or UTC: the command line's, else as nerka-gui shows times
     // (Settings → Times); with nothing saved, local, nerka-gui's default.
     nerka_core::time::set_local(!cli.utc && (cli.local_time || reading.local_time.unwrap_or(true)));
-    options.profiles = std::sync::Arc::new(profiles(&cli.profile, &mut options.profile)?);
+    options.profiles = std::sync::Arc::new(profiles(run.saved, &cli.profile, &mut options.profile)?);
     for o in &cli.offset {
         let parsed = (o.rsplit_once('='))
             .filter(|(f, _)| !f.trim().is_empty())
@@ -1851,7 +1841,7 @@ fn run() -> Result<()> {
         let Some((file, d)) = parsed else {
             anyhow::bail!("--offset {o}: expected FILE=OFFSET, e.g. 'ecu1.dlt=+3h' or 'app.log=-0.250s'");
         };
-        offsets_mut().push((file.to_owned(), (d * 1e9).round() as i64));
+        run.offsets.push((file.to_owned(), (d * 1e9).round() as i64));
     }
     if !cli.fibex.is_empty() {
         options.fibex = Some(std::sync::Arc::new(nerka_core::Fibex::load(&cli.fibex)?));
@@ -1868,12 +1858,12 @@ fn run() -> Result<()> {
             }
         }
     }
-    OPEN_OPTIONS.set(options).expect("set once");
+    run.options = options;
     // Merged by time: the command line's, else as nerka-gui's tabs last did.
-    MERGE.set(cli.merge || (!cli.keep_order && reading.merge_by_time == Some(true))).expect("set once");
+    run.merge = cli.merge || (!cli.keep_order && reading.merge_by_time == Some(true));
     // The saved signals and lifecycles (those on), then this command
     // line's, which replace saved ones of the same name.
-    let mut signals = if use_saved() { saved_signals(&cli.pack) } else { Signals::default() };
+    let mut signals = if run.saved { saved_signals(&run, &cli.pack) } else { Signals::default() };
     let mut given = Vec::new();
     for spec in &cli.signal {
         let def = SignalDef::parse_spec(spec).with_context(|| format!("--signal {spec}"))?;
@@ -1888,22 +1878,23 @@ fn run() -> Result<()> {
     }
     let checks_given = cli.check.iter().filter_map(|c| nerka_core::check::CheckDef::parse_spec(c).ok());
     given.extend(checks_given.map(|d| d.name().to_owned()));
-    GIVEN.set(given).expect("set once");
+    run.given = given;
     // Library queries in lifecycles, from the packs.
     if signals.lifecycles().any(|l| !l.unresolved().is_empty())
-        && let Some(e) = signals.resolve_lifecycles(&library(&cli.pack)?).into_iter().next()
+        && let Some(e) = signals.resolve_lifecycles(&library(&run, &cli.pack)?).into_iter().next()
     {
         anyhow::bail!("{e}");
     }
-    SIGNALS.set(signals).expect("set once");
-    CHECKS.set(cli.check.clone()).expect("set once");
+    run.signals = signals;
+    run.checks = cli.check.clone();
+    let run = &run;
     let stdout = std::io::stdout().lock();
     let mut out = BufWriter::with_capacity(1 << 16, stdout);
 
     // Filter and search: whether a line was found (exit status 1 if not).
     let mut found = true;
     match cli.cmd {
-        Cmd::Help { topic } => help(&topic, &cli.pack, &mut out)?,
+        Cmd::Help { topic } => help(run, &topic, &cli.pack, &mut out)?,
         Cmd::Mcp { window, config, install } => {
             let exe = std::env::current_exe().context("finding nerka's own path")?;
             let exe = exe.display().to_string();
@@ -1934,16 +1925,16 @@ fn run() -> Result<()> {
             }
         }
         Cmd::Open { files, json: true } => {
-            let view = open_silent(&files)?;
+            let view = open_silent(run, &files)?;
             let names: Vec<String> = view.paths.iter().map(|p| p.display().to_string()).collect();
             let mut v = agent::summary(&*view.source, &names, view.took.as_secs_f64(), &Progress::new())?;
-            let given = GIVEN.get_or_init(Default::default);
-            let agents: Vec<String> = agent_signals().iter().map(|d| d.name().to_owned()).collect();
-            v.push("defined", agent::defined(&signals_for(&*view.source), &run_checks(false)?, given, &agents));
+            let agents: Vec<String> = agent_signals(run, &view).iter().map(|d| d.name().to_owned()).collect();
+            let signals = signals_for(run, &view);
+            v.push("defined", agent::defined(&signals, &run_checks(run, false)?, &run.given, &agents));
             writeln!(out, "{v}")?;
         }
         Cmd::Open { files, json: false } => {
-            let view = open_silent(&files)?;
+            let view = open_silent(run, &files)?;
             let (f, took) = (&*view.source, view.took);
             let info = f.info();
             if view.paths.len() > 1 {
@@ -1983,9 +1974,8 @@ fn run() -> Result<()> {
                 writeln!(out, "hint:        {h}")?;
             }
             // The signals, lifecycles and checks a command here would use.
-            let given = GIVEN.get_or_init(Default::default);
-            let agents: Vec<String> = agent_signals().iter().map(|d| d.name().to_owned()).collect();
-            let d = agent::defined(&signals_for(f), &run_checks(false)?, given, &agents);
+            let agents: Vec<String> = agent_signals(run, &view).iter().map(|d| d.name().to_owned()).collect();
+            let d = agent::defined(&signals_for(run, &view), &run_checks(run, false)?, &run.given, &agents);
             for (key, label, at) in
                 [("signals", "signals:", "@"), ("lifecycles", "lifecycles:", ""), ("checks", "checks:", "")]
             {
@@ -2018,10 +2008,10 @@ fn run() -> Result<()> {
                 (Some(pattern), true) => {
                     let m = Matcher::new(&pattern, options)?;
                     match within {
-                        None => found = run_filter(&files, |_| Ok(Filter::Regex(m)), &o, &mut out)? > 0,
+                        None => found = run_filter(run, &files, |_| Ok(Filter::Regex(m)), &o, &mut out)? > 0,
                         Some(w) => {
                             let set = SearchSet { include: vec![Filter::Regex(m)], exclude: vec![] };
-                            found = run_search_within(&files, Some(&w), set, &[], &o, &mut out)? > 0;
+                            found = run_search_within(run, &files, Some(&w), set, &[], &o, &mut out)? > 0;
                         }
                     }
                 }
@@ -2029,15 +2019,17 @@ fn run() -> Result<()> {
                     if ignore_case || fixed || invert {
                         anyhow::bail!("-i, -F and -v apply to a PATTERN, not to pack picks");
                     }
-                    let e = picks.expand(&library(&cli.pack)?)?;
+                    let e = picks.expand(&library(run, &cli.pack)?)?;
                     let names: Vec<String> = e.parts_with(Role::Include).map(|p| p.query.clone()).collect();
-                    found = run_search_within(&files, within.as_deref(), e.search_set()?, &names, &o, &mut out)? > 0;
+                    found =
+                        run_search_within(run, &files, within.as_deref(), e.search_set()?, &names, &o, &mut out)? > 0;
                 }
             }
         }
         Cmd::Filter { query, files, before, after, out: o } => {
             if before.is_none() && after.is_none() {
-                found = run_filter(&files, |source| Ok(Filter::Query(compile(&query, source)?)), &o, &mut out)? > 0;
+                found =
+                    run_filter(run, &files, |view| Ok(Filter::Query(compile(run, &query, view)?)), &o, &mut out)? > 0;
             } else {
                 let dur = |d: &Option<String>, what: &str| -> Result<String> {
                     match d {
@@ -2047,15 +2039,17 @@ fn run() -> Result<()> {
                     }
                 };
                 let (b, a) = (dur(&before, "before")?, dur(&after, "after")?);
-                found = run_window(&files, &query, &b, &a, &o, &mut out)? > 0;
+                found = run_window(run, &files, &query, &b, &a, &o, &mut out)? > 0;
             }
         }
         Cmd::Patterns { files, within, engine, top, rare, values, queries, lines: show, json, stats } => {
-            let options = engine.options(show.is_some())?;
-            let view = open(&files)?;
+            let options = engine.options(run, show.is_some())?;
+            let view = open(run, &files)?;
             let f = &*view.source;
             let lines = match &within {
-                Some(w) => Some(search(f, &with_marks(Filter::Query(compile(w, f)?), &view)?, &Progress::new())?.lines),
+                Some(w) => Some(
+                    search(f, &with_marks(Filter::Query(compile(run, w, &view)?), &view)?, &Progress::new())?.lines,
+                ),
                 None => None,
             };
             let t = Instant::now();
@@ -2140,10 +2134,12 @@ fn run() -> Result<()> {
             if files.iter().any(|f| same(f)) {
                 anyhow::bail!("{}: the output can't be one of the files read", output.display());
             }
-            let view = open(&files)?;
+            let view = open(run, &files)?;
             let f = &*view.source;
             let lines = match &within {
-                Some(w) => Some(search(f, &with_marks(Filter::Query(compile(w, f)?), &view)?, &Progress::new())?.lines),
+                Some(w) => Some(
+                    search(f, &with_marks(Filter::Query(compile(run, w, &view)?), &view)?, &Progress::new())?.lines,
+                ),
                 None => None,
             };
             let n = lines.as_ref().map_or(f.line_count(), |l| l.len() as u64);
@@ -2161,13 +2157,25 @@ fn run() -> Result<()> {
         }
         Cmd::Compare { files, a, b, within, engine, min_score, show, rows, top, queries, json, stats } => {
             let listed = pattern::Listed { min_score, changes: show, rows };
-            compare(&files, [a, b], within, engine.options(false)?, &listed, top, queries, json, stats, &mut out)?;
+            compare(
+                run,
+                &files,
+                [a, b],
+                within,
+                engine.options(run, false)?,
+                &listed,
+                top,
+                queries,
+                json,
+                stats,
+                &mut out,
+            )?;
         }
         Cmd::Expand { picks, parts } => {
             if picks.is_empty() {
                 anyhow::bail!("nothing picked: use -q ID, -l LABEL, -r ID, -R LABEL, -x ID or -X LABEL");
             }
-            let e = picks.expand(&library(&cli.pack)?)?;
+            let e = picks.expand(&library(run, &cli.pack)?)?;
             writeln!(out, "{}", e.nfd)?;
             if parts {
                 for p in &e.parts {
@@ -2190,7 +2198,7 @@ fn run() -> Result<()> {
             }
         }
         Cmd::Packs => {
-            for p in library(&cli.pack)?.packs() {
+            for p in library(run, &cli.pack)?.packs() {
                 writeln!(out, "{}  ({})", p.name, p.file)?;
                 for q in &p.queries {
                     let mut line = format!("  {}.{}", p.name, q.id);
@@ -2213,7 +2221,7 @@ fn run() -> Result<()> {
             if file == Path::new("-") {
                 anyhow::bail!("bookmarks are kept next to a file, not for stdin");
             }
-            let f = open(std::slice::from_ref(&file))?.source;
+            let f = open(run, std::slice::from_ref(&file))?.source;
             let mut marks = Bookmarks::load_for(&file, &*f)?;
             // A line of the file: in records, the record holding it.
             let row = |line: u64, what: &str| -> Result<LineNo> {
@@ -2297,21 +2305,21 @@ fn run() -> Result<()> {
             }
         }
         Cmd::Check { files, name, json, strict, evidence } => {
-            let issues = checks(&files, name.as_deref(), json, evidence, &cli.pack, &mut out)?;
+            let issues = checks(run, &files, name.as_deref(), json, evidence, &cli.pack, &mut out)?;
             if strict && issues > 0 {
                 out.flush()?;
                 return Err(status1(format!("{issues} issue{} found", if issues == 1 { "" } else { "s" })));
             }
         }
         Cmd::Summary { files, preset, json, strict, evidence } => {
-            let issues = summary(&files, preset.as_deref(), json, evidence, &cli.pack, &mut out)?;
+            let issues = summary(run, &files, preset.as_deref(), json, evidence, &cli.pack, &mut out)?;
             if strict && issues > 0 {
                 out.flush()?;
                 return Err(status1(format!("{issues} issue{} found", if issues == 1 { "" } else { "s" })));
             }
         }
         Cmd::Lifecycles { files, name, json, strict, count } => {
-            let found = lifecycles(&files, name.as_deref(), count.as_deref(), json, &mut out)?;
+            let found = lifecycles(run, &files, name.as_deref(), count.as_deref(), json, &mut out)?;
             if strict && found > 0 {
                 out.flush()?;
                 return Err(status1(format!("{found} finding{}", if found == 1 { "" } else { "s" })));
@@ -2323,7 +2331,7 @@ fn run() -> Result<()> {
             }
             // The file's own lines, whatever --records says: a record's
             // lines are read by their numbers in the file.
-            let f = open_as(std::slice::from_ref(&file), true)?.source;
+            let f = open_as(run, std::slice::from_ref(&file), true)?.source;
             let fields = agent::Fields::parse(&json.fields, &*f).map_err(|e| anyhow::anyhow!("--fields: {e}"))?;
             let name = file.display().to_string();
             let last = to.min(f.line_count());
@@ -2385,8 +2393,8 @@ description: Analyse logs and traces (text, JSON Lines, DLT, pcap, pcapng, MF4) 
 /// The library's queries with their notes, for an agent's guide (owner,
 /// 2026-11-25: "available queries with their notes is where the knowledge
 /// is"): a section after the guide, empty without packs.
-fn library_for_agents(packs: &[PathBuf]) -> String {
-    let lib = match library(packs) {
+fn library_for_agents(run: &Run, packs: &[PathBuf]) -> String {
+    let lib = match library(run, packs) {
         Ok(lib) => lib,
         // Said, not left out silently.
         Err(e) => return format!("\n## The user's query library\n\nIt couldn't be read: {e:#}\n"),
@@ -2412,17 +2420,17 @@ fn library_for_agents(packs: &[PathBuf]) -> String {
     )
 }
 
-fn help(topic: &[String], packs: &[PathBuf], out: &mut impl Write) -> Result<()> {
+fn help(run: &Run, topic: &[String], packs: &[PathBuf], out: &mut impl Write) -> Result<()> {
     let mut cmd = Cli::command();
     // Subcommands' usage says `nerka filter`, not `filter`.
     cmd.build();
     match topic {
         [] => write!(out, "{}", cmd.render_long_help())?,
         [t] if t.eq_ignore_ascii_case("agent") => {
-            write!(out, "{AGENT_GUIDE}{}{}", library_for_agents(packs), saved_for_agents())?
+            write!(out, "{AGENT_GUIDE}{}{}", library_for_agents(run, packs), saved_for_agents(run))?
         }
         [t] if t.eq_ignore_ascii_case("skill") => {
-            write!(out, "{SKILL_HEAD}{AGENT_GUIDE}{}{}", library_for_agents(packs), saved_for_agents())?
+            write!(out, "{SKILL_HEAD}{AGENT_GUIDE}{}{}", library_for_agents(run, packs), saved_for_agents(run))?
         }
         [t] if t.eq_ignore_ascii_case("nfd") => {
             writeln!(out, "NFD, the query language of nerka:\n")?;
@@ -2433,7 +2441,7 @@ fn help(topic: &[String], packs: &[PathBuf], out: &mut impl Write) -> Result<()>
                 anyhow::bail!("help fields FILE…: give the files");
             }
             let paths: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
-            let f = open(&paths)?.source;
+            let f = open(run, &paths)?.source;
             writeln!(out, "field\tkind\tcostly")?;
             writeln!(out, "raw\ttext\tno\t(the line as shown)")?;
             writeln!(out, "level\tlevel\tno\t(TRACE DEBUG INFO NOTICE WARN ERROR FATAL)")?;
