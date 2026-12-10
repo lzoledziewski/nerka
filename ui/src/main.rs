@@ -51,6 +51,7 @@ mod protocols;
 mod recall;
 mod recent;
 mod records;
+mod saved_list;
 mod shot;
 mod signals;
 mod skips;
@@ -65,12 +66,14 @@ use library::{Applied, LibraryView, Picks, Target, Term, Use};
 use nerka_core::dsl::{AutoRead, Plain, read_auto_in, read_auto_with};
 use nerka_core::pack::{self, Library, Role};
 use nerka_core::preset::{BoxText, Preset};
+use nerka_core::saved::SpecList;
 use nerka_core::session::{Finished, Output, Session, Stage};
 use nerka_core::{
     Bookmarks, FieldDef, Filter, Highlighter, LineNo, LogSource, Matcher, MatcherOptions, Query, SearchHistory,
     SearchHits, SearchResult, SearchSet, Signals, text_to_nfd,
 };
 use prefs::SearchPrefs;
+use saved_list::SavedList;
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -416,7 +419,14 @@ fn main() -> eframe::Result {
                 }
                 let given = app.given_names();
                 if let (Some(p), Some(tab)) = (&moved, app.tabs.last_mut()) {
-                    tab.use_preset(&cc.egui_ctx, &app.library, p, &app.saved_checks, &app.saved_signals, &given);
+                    tab.use_preset(
+                        &cc.egui_ctx,
+                        &app.library,
+                        p,
+                        &app.saved_checks.items,
+                        &app.saved_signals.items,
+                        &given,
+                    );
                     tab.preset = None;
                 }
                 if let (Some((tag, pattern)), Some(tab)) = (&preset, app.tabs.last_mut())
@@ -3671,30 +3681,6 @@ fn keep_agent_signal(tab: &mut Tab, saved: &mut Signals, log: &mut [agent::Activ
     true
 }
 
-/// Definitions given on the command line, by name, each with the saved
-/// one it replaced: they last the session, unless the user adds or edits
-/// one in the GUI (then it is theirs, and saved).
-struct SessionOnly<T>(Vec<(String, Option<T>)>);
-
-impl<T> Default for SessionOnly<T> {
-    fn default() -> Self {
-        SessionOnly(Vec::new())
-    }
-}
-
-impl<T> SessionOnly<T> {
-    fn add(&mut self, name: &str, replaced: Option<T>) {
-        if !self.0.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
-            self.0.push((name.to_owned(), replaced));
-        }
-    }
-
-    /// The user added or edited `name`: saved from now on.
-    fn adopt(&mut self, name: &str) {
-        self.0.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
-    }
-}
-
 #[derive(Default)]
 struct App {
     tabs: Vec<Tab>,
@@ -3719,11 +3705,9 @@ struct App {
     status: String,
     /// `status` as the bar last showed it with no tab open.
     status_shown: String,
-    /// The checks, signals and prefs files as this window last read or
-    /// wrote them: a save merges its changes into what another window
-    /// wrote since (`sync`, owner, 2026-11-09: U3).
-    checks_base: String,
-    signals_base: String,
+    /// The prefs file as this window last read or wrote it: a save merges
+    /// its changes into what another window wrote since (`sync`, owner,
+    /// 2026-11-09: U3; the checks' and signals': [`SavedList::base`]).
     prefs_base: String,
     /// The configuration files when this window lost the focus (or read
     /// them): changed when it gets it back, a notice says what.
@@ -3776,15 +3760,9 @@ struct App {
     plots: plots::Plots,
     /// Signals the user defined, for every tab; saved in
     /// `<config>/nerka/signals`. The generation changes with them.
-    saved_signals: Signals,
-    /// The user's checks (`<config>/nerka/checks`), and a generation that
-    /// changes with them.
-    saved_checks: nerka_core::check::Checks,
-    /// `--check` and `--signal` definitions: for this session only.
-    session_checks: SessionOnly<nerka_core::check::CheckDef>,
-    session_signals: SessionOnly<nerka_core::SignalDef>,
-    checks_gen: u64,
-    saved_gen: u64,
+    saved_signals: SavedList<Signals>,
+    /// The user's checks (`<config>/nerka/checks`), with `--check`s.
+    saved_checks: SavedList<nerka_core::check::Checks>,
     /// The settings bundle's Export and Import windows, when open.
     bundle_export: Option<bundles::ExportView>,
     bundle_import: Option<bundles::ImportView>,
@@ -4209,7 +4187,7 @@ impl App {
             A::None => Ok(()),
             A::Use(i) => {
                 let p = self.presets.entries[i].preset.clone();
-                tab.use_preset(ctx, &self.library, &p, &self.saved_checks, &self.saved_signals, &given);
+                tab.use_preset(ctx, &self.library, &p, &self.saved_checks.items, &self.saved_signals.items, &given);
                 Ok(())
             }
             A::New { name, store } => {
@@ -4326,156 +4304,60 @@ impl App {
 
     /// A `--check`: shown and run like a saved one, not saved.
     fn add_session_check(&mut self, c: nerka_core::check::CheckDef) {
-        self.session_checks.add(c.name(), self.saved_checks.get(c.name()).cloned());
-        self.saved_checks.set(c);
+        self.saved_checks.add_session(c);
     }
 
     /// A `--signal`: used like a saved one, not saved.
     fn add_session_signal(&mut self, d: nerka_core::SignalDef) {
-        self.session_signals.add(d.name(), self.saved_signals.get(d.name()).map(|o| (**o).clone()));
-        self.saved_signals.set(d);
+        self.saved_signals.add_session(d);
     }
 
     /// The names of the command line's checks, signals and lifecycles
     /// (lower case): a preset neither names nor switches them off.
     fn given_names(&self) -> std::collections::HashSet<String> {
-        let checks = self.session_checks.0.iter().map(|(n, _)| n);
-        checks.chain(self.session_signals.0.iter().map(|(n, _)| n)).map(|n| n.to_lowercase()).collect()
+        self.saved_checks.session.names().chain(self.saved_signals.session.names()).collect()
     }
 
-    /// The saved checks without the session's: where one replaced a saved
-    /// check, that one (owner, 2026-11-07: test checks given with --check
-    /// ended up in the file at the next edit).
+    /// The saved checks without the session's ([`SavedList::to_save`]).
     fn checks_to_save(&self) -> nerka_core::check::Checks {
-        let mut keep = self.saved_checks.clone();
-        for (name, replaced) in &self.session_checks.0 {
-            keep.remove(name);
-            if let Some(o) = replaced {
-                keep.set(o.clone());
-            }
-        }
-        keep
+        self.saved_checks.to_save()
     }
 
-    /// The saved signals without the session's (as [`Self::checks_to_save`]).
+    /// The saved signals without the session's.
     fn signals_to_save(&self) -> Signals {
-        let mut keep = self.saved_signals.clone();
-        for (name, replaced) in &self.session_signals.0 {
-            keep.remove(name);
-            if let Some(o) = replaced {
-                keep.set(o.clone());
-            }
-        }
-        keep
+        self.saved_signals.to_save()
     }
 
     fn load_checks(&mut self) {
-        let Some(path) = checks_path() else { return };
-        let Ok(text) = std::fs::read_to_string(&path) else { return };
-        if let Some(e) = self.take_checks_text(&text) {
-            self.status = format!("{}: {e}", path.display());
+        if let Some(e) = checks_path().and_then(|p| self.saved_checks.load(&p)) {
+            self.status = e;
         }
-    }
-
-    /// The checks file's `text` as this window's checks; the session's
-    /// (`--check`) stay on top. Errors of lines that aren't checks.
-    fn take_checks_text(&mut self, text: &str) -> Option<String> {
-        let (fresh, errors) = nerka_core::check::Checks::parse_text(text);
-        let session: Vec<_> =
-            self.session_checks.0.iter().filter_map(|(n, _)| self.saved_checks.get(n).cloned()).collect();
-        self.saved_checks = fresh;
-        for (n, replaced) in &mut self.session_checks.0 {
-            *replaced = self.saved_checks.get(n).cloned();
-        }
-        for c in session {
-            self.saved_checks.set(c);
-        }
-        self.checks_base = text.to_owned();
-        (!errors.is_empty()).then(|| errors.join("; "))
-    }
-
-    /// The checks file to write, given what it holds now (`theirs`): this
-    /// window's checks, or, when another window changed the file since,
-    /// this window's changes applied to it (and taken here too).
-    fn checks_text_to_write(&mut self, theirs: &str) -> String {
-        use nerka_core::check::{CheckDef, Checks};
-        let mine = self.checks_to_save();
-        if theirs == self.checks_base || theirs.is_empty() {
-            return mine.to_text();
-        }
-        let items = |c: &Checks| c.iter().map(|c| (c.name().to_owned(), c.spec())).collect::<Vec<_>>();
-        let (base, _) = Checks::parse_text(&self.checks_base);
-        let (now, _) = Checks::parse_text(theirs);
-        let m = sync::merge3(&items(&base), &items(&mine), &items(&now));
-        let mut c = Checks::default();
-        for d in m.items.iter().filter_map(|(_, spec)| CheckDef::parse_spec(spec).ok()) {
-            c.set(d);
-        }
-        let text = c.to_text();
-        self.take_checks_text(&text);
-        self.checks_gen += 1;
-        self.merge_status("check", &m);
-        text
-    }
-
-    fn save_checks(&mut self) {
-        self.checks_gen += 1;
-        let Some(path) = checks_path() else { return };
-        let theirs = std::fs::read_to_string(&path).unwrap_or_default();
-        let text = self.checks_text_to_write(&theirs);
-        let write =
-            path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| nerka_core::write_atomic(&path, &text));
-        match write {
-            Ok(()) => self.checks_base = text,
-            Err(e) => self.status = format!("Could not save checks to {}: {e}", path.display()),
-        }
-        self.refresh_notice();
     }
 
     fn load_saved_signals(&mut self) {
-        let Some(path) = signals_path() else { return };
-        let Ok(text) = std::fs::read_to_string(&path) else { return };
-        if let Some(e) = self.take_signals_text(&text) {
-            self.status = format!("{}: {e}", path.display());
+        if let Some(e) = signals_path().and_then(|p| self.saved_signals.load(&p)) {
+            self.status = e;
         }
     }
 
-    /// The signals file's `text` as this window's saved signals; the
-    /// session's (`--signal`) stay on top (as [`Self::take_checks_text`]).
-    fn take_signals_text(&mut self, text: &str) -> Option<String> {
-        let (fresh, errors) = Signals::parse_text(text);
-        let session: Vec<_> = self
-            .session_signals
-            .0
-            .iter()
-            .filter_map(|(n, _)| self.saved_signals.get(n).map(|d| (**d).clone()))
-            .collect();
-        self.saved_signals = fresh;
-        for (n, replaced) in &mut self.session_signals.0 {
-            *replaced = self.saved_signals.get(n).map(|d| (**d).clone());
+    /// The checks file a save writes, given what it holds now (`theirs`)
+    /// ([`SavedList::text_to_write`]); what it took in is said.
+    #[cfg(test)]
+    fn checks_text_to_write(&mut self, theirs: &str) -> String {
+        let (text, m) = self.saved_checks.text_to_write(theirs);
+        if let Some(m) = m {
+            self.merge_status("check", &m);
         }
-        for d in session {
-            self.saved_signals.set(d);
-        }
-        self.signals_base = text.to_owned();
-        (!errors.is_empty()).then(|| errors.join("; "))
+        text
     }
 
-    /// The signals file to write (as [`Self::checks_text_to_write`]).
+    /// The signals file a save writes (as [`Self::checks_text_to_write`]).
+    #[cfg(test)]
     fn signals_text_to_write(&mut self, theirs: &str) -> String {
-        let mine = self.signals_to_save();
-        if theirs == self.signals_base || theirs.is_empty() {
-            return mine.to_text();
+        let (text, m) = self.saved_signals.text_to_write(theirs);
+        if let Some(m) = m {
+            self.merge_status("signal", &m);
         }
-        let items = |s: &Signals| s.iter().map(|d| (d.name().to_owned(), d.spec())).collect::<Vec<_>>();
-        let (base, _) = Signals::parse_text(&self.signals_base);
-        let (now, _) = Signals::parse_text(theirs);
-        let m = sync::merge3(&items(&base), &items(&mine), &items(&now));
-        let lines: String = m.items.iter().map(|(_, spec)| format!("{spec}\n")).collect();
-        let text = Signals::parse_text(&lines).0.to_text();
-        self.take_signals_text(&text);
-        self.saved_gen += 1;
-        self.merge_status("signal", &m);
         text
     }
 
@@ -4501,15 +4383,27 @@ impl App {
         self.refresh_notice();
     }
 
+    fn save_checks(&mut self) {
+        let Some(path) = checks_path() else {
+            self.saved_checks.generation += 1;
+            return;
+        };
+        match self.saved_checks.save(&path) {
+            Ok(Some(m)) => self.merge_status("check", &m),
+            Ok(None) => {}
+            Err(e) => self.status = format!("Could not save checks to {}: {e}", path.display()),
+        }
+        self.refresh_notice();
+    }
+
     fn save_saved_signals(&mut self) {
-        self.saved_gen += 1;
-        let Some(path) = signals_path() else { return };
-        let theirs = std::fs::read_to_string(&path).unwrap_or_default();
-        let text = self.signals_text_to_write(&theirs);
-        let write =
-            path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| nerka_core::write_atomic(&path, &text));
-        match write {
-            Ok(()) => self.signals_base = text,
+        let Some(path) = signals_path() else {
+            self.saved_signals.generation += 1;
+            return;
+        };
+        match self.saved_signals.save(&path) {
+            Ok(Some(m)) => self.merge_status("signal", &m),
+            Ok(None) => {}
             Err(e) => self.status = format!("Could not save signals to {}: {e}", path.display()),
         }
         self.refresh_notice();
@@ -4597,9 +4491,9 @@ impl App {
         self.presets.load();
         self.plots.load();
         self.load_checks();
-        self.checks_gen += 1;
+        self.saved_checks.generation += 1;
         self.load_saved_signals();
-        self.saved_gen += 1;
+        self.saved_signals.generation += 1;
         let protocols = self.prefs.protocols.clone();
         self.load_prefs();
         if self.prefs.protocols.is_empty() {
@@ -4665,7 +4559,7 @@ impl App {
             let items =
                 |t: &str| Checks::parse_text(t).0.iter().map(|c| (c.name().to_owned(), c.spec())).collect::<Vec<_>>();
             lines.extend(
-                sync::changes(&items(&self.checks_base), &items(&now)).into_iter().map(|c| format!("check {c}")),
+                sync::changes(&items(&self.saved_checks.base), &items(&now)).into_iter().map(|c| format!("check {c}")),
             );
         }
         if signals_path().is_some_and(|p| files.contains(&p))
@@ -4674,7 +4568,9 @@ impl App {
             let items =
                 |t: &str| Signals::parse_text(t).0.iter().map(|d| (d.name().to_owned(), d.spec())).collect::<Vec<_>>();
             lines.extend(
-                sync::changes(&items(&self.signals_base), &items(&now)).into_iter().map(|c| format!("signal {c}")),
+                sync::changes(&items(&self.saved_signals.base), &items(&now))
+                    .into_iter()
+                    .map(|c| format!("signal {c}")),
             );
         }
         let (plots, presets) = (nerka_core::plot::default_dir(), nerka_core::preset::default_dir());
@@ -5346,7 +5242,7 @@ impl App {
             .and_then(|t| nerka_core::preset::parse_preset("moved tab", &t).map_err(|e| e.to_string()))
         {
             Ok(p) => {
-                t.use_preset(ctx, &self.library, &p, &self.saved_checks, &self.saved_signals, &given);
+                t.use_preset(ctx, &self.library, &p, &self.saved_checks.items, &self.saved_signals.items, &given);
                 t.preset = None;
                 t.status = "Moved here from another window".into();
             }
@@ -6332,8 +6228,8 @@ impl App {
                      (@speed > 100, @gear == D)",
                 );
                 let checks = match self.tabs.get(self.active) {
-                    Some(t) => self.saved_checks.iter().filter(|c| t.check_on(c)).count(),
-                    None => self.saved_checks.iter().filter(|c| c.is_on()).count(),
+                    Some(t) => self.saved_checks.items.iter().filter(|c| t.check_on(c)).count(),
+                    None => self.saved_checks.items.iter().filter(|c| c.is_on()).count(),
                 };
                 ui.toggle_value(&mut self.show_checks, format!("✔ Checks ({checks})"))
                     .on_hover_text("Issues and facts found in the file, overall and per lifecycle");
@@ -6452,7 +6348,7 @@ impl App {
             let args = if self.fibex.is_some() { self.fibex_arguments() } else { Default::default() };
             let tab = &mut self.tabs[self.active];
             tab.pick_plotted_arguments(&args);
-            tab.refresh_signals(&ctx, &self.library, &self.saved_signals, self.saved_gen);
+            tab.refresh_signals(&ctx, &self.library, &self.saved_signals.items, self.saved_signals.generation);
         }
         // Saved after the tab is done with (the panel changed them), and
         // FIBEX files chosen there (every DLT tab reads its file again).
@@ -6584,10 +6480,10 @@ impl App {
         }
         // Checks run whenever some are on: the lifecycle list shows them
         // too, and their signals are the tab's (none on: none).
-        tab.poll_checks(ui.ctx(), &self.saved_checks, self.checks_gen, &self.library);
+        tab.poll_checks(ui.ctx(), &self.saved_checks.items, self.saved_checks.generation, &self.library);
         if self.show_signals {
             let line = tab.current_line();
-            let saved = &mut self.saved_signals;
+            let saved = &mut self.saved_signals.items;
             let fibex = self.fibex.clone();
             let signals_on = tab.signals_on.clone();
             let out = egui::Panel::right("signals")
@@ -6629,10 +6525,10 @@ impl App {
                 tab.choose_option(&name, |o| o.kind = Some(kind));
             }
             if let Some((name, scope)) = out.scope {
-                match self.saved_signals.get(&name) {
+                match self.saved_signals.items.get(&name) {
                     Some(d) => {
                         let d = (**d).clone().with_scope(scope);
-                        self.saved_signals.set(d);
+                        self.saved_signals.items.set(d);
                         save_signals = true;
                     }
                     None => tab.choose_option(&name, |o| o.scope = Some(scope)),
@@ -6659,7 +6555,7 @@ impl App {
                 }
             }
             if let Some(name) = &out.adopted {
-                self.session_signals.adopt(name);
+                self.saved_signals.session.adopt(name);
                 // A new one is on in this tab, as a new check is; a renamed
                 // one keeps its place in every tab (review 2026-12-03: off
                 // in a tab that had chosen its signals).
@@ -6676,7 +6572,7 @@ impl App {
             // An agent's signal kept (owner, 2026-11-26): a saved one, the
             // user's; or taken off the tab.
             if let Some(name) = out.keep
-                && keep_agent_signal(tab, &mut self.saved_signals, &mut self.agent.log, &name)
+                && keep_agent_signal(tab, &mut self.saved_signals.items, &mut self.agent.log, &name)
             {
                 self.status = format!("@{name} kept: saved with your signals");
                 save_signals = true;
@@ -6690,7 +6586,7 @@ impl App {
                 save_signals = true;
             }
             if let Some((name, on)) = out.signal_switch {
-                tab.switch_signal(&self.saved_signals, &name, on);
+                tab.switch_signal(&self.saved_signals.items, &name, on);
             }
             fibex_action = out.fibex;
             if out.args_changed {
@@ -6739,14 +6635,14 @@ impl App {
             // At most half the window: its results wrap (owner, 2026-11-07:
             // it grew to the whole window).
             let max = (ui.available_width() * 0.5).max(320.0);
-            tab.checks_on(&self.saved_checks);
+            tab.checks_on(&self.saved_checks.items);
             let out = egui::Panel::right("checks")
                 .resizable(true)
                 .default_size(440.0)
                 .max_size(max)
                 .show(ui, |ui| {
                     let input = checks::Input {
-                        saved: &mut self.saved_checks,
+                        saved: &mut self.saved_checks.items,
                         on: tab.checks_on.as_mut().expect("set above"),
                         auto: tab.checks_auto,
                         stale: tab.checks_stale,
@@ -6765,7 +6661,7 @@ impl App {
                 self.show_checks = false;
             }
             if let Some(name) = &out.adopted {
-                self.session_checks.adopt(name);
+                self.saved_checks.session.adopt(name);
             }
             if out.changed {
                 save_checks = true;
@@ -7021,19 +6917,19 @@ mod tests {
         use nerka_core::check::CheckDef;
         let check = |s: &str| CheckDef::parse_spec(s).unwrap();
         let mut app = App::default();
-        app.saved_checks.set(check("mine: lines raw == a"));
-        app.saved_checks.set(check("both: lines raw == b"));
+        app.saved_checks.items.set(check("mine: lines raw == a"));
+        app.saved_checks.items.set(check("both: lines raw == b"));
         app.add_session_check(check("test: lines raw == t"));
         app.add_session_check(check("Both: lines raw == c"));
-        assert_eq!(app.saved_checks.len(), 3, "shown and run");
+        assert_eq!(app.saved_checks.items.len(), 3, "shown and run");
         let text = app.checks_to_save().to_text();
         assert!(text.contains("mine: lines raw == a") && text.contains("both: lines raw == b"), "{text}");
         assert!(!text.contains("test:") && !text.contains("raw == c"), "{text}");
-        app.session_checks.adopt("TEST");
+        app.saved_checks.session.adopt("TEST");
         assert!(app.checks_to_save().to_text().contains("test: lines raw == t"));
 
         let signal = |s: &str| nerka_core::SignalDef::parse_spec(s).unwrap();
-        app.saved_signals.set(signal(r"v=/v=(?<v>\d+)/"));
+        app.saved_signals.items.set(signal(r"v=/v=(?<v>\d+)/"));
         app.add_session_signal(signal(r"v=/volts=(?<v>\d+)/"));
         app.add_session_signal(signal(r"w=/w=(?<w>\d+)/"));
         let text = app.signals_to_save().to_text();
@@ -7050,34 +6946,34 @@ mod tests {
         let check = |s: &str| CheckDef::parse_spec(s).unwrap();
         let (mut one, mut two) = (App::default(), App::default());
         let disk = "a: lines raw ~ /a/; exists\nb: lines raw ~ /b/; exists\n".to_owned();
-        one.take_checks_text(&disk);
-        two.take_checks_text(&disk);
+        one.saved_checks.take_text(&disk);
+        two.saved_checks.take_text(&disk);
         two.add_session_check(check("test: lines raw ~ /t/; exists"));
         // Window one edits a and adds c; then window two, not knowing,
         // removes b.
-        one.saved_checks.set(check("a: lines raw ~ /a2/; exists"));
-        one.saved_checks.set(check("c: lines raw ~ /c/; exists"));
+        one.saved_checks.items.set(check("a: lines raw ~ /a2/; exists"));
+        one.saved_checks.items.set(check("c: lines raw ~ /c/; exists"));
         let disk = one.checks_text_to_write(&disk);
-        two.saved_checks.remove("b");
+        two.saved_checks.items.remove("b");
         let disk = two.checks_text_to_write(&disk);
         let names =
             |text: &str| nerka_core::check::Checks::parse_text(text).0.iter().map(|c| c.spec()).collect::<Vec<_>>();
         assert_eq!(names(&disk), ["a: lines raw ~ /a2/; exists", "c: lines raw ~ /c/; exists"]);
-        assert!(two.saved_checks.get("a").unwrap().spec().contains("/a2/"), "window two took one's edit");
+        assert!(two.saved_checks.items.get("a").unwrap().spec().contains("/a2/"), "window two took one's edit");
         assert_eq!(two.status, "Saved; also took from another window: check a edited, check c added");
-        assert!(two.saved_checks.get("test").is_some(), "the session's check stays in the window");
+        assert!(two.saved_checks.items.get("test").is_some(), "the session's check stays in the window");
         // Window one reads again: b is gone there too.
-        one.take_checks_text(&disk);
-        assert!(one.saved_checks.get("b").is_none() && one.saved_checks.get("c").is_some());
+        one.saved_checks.take_text(&disk);
+        assert!(one.saved_checks.items.get("b").is_none() && one.saved_checks.items.get("c").is_some());
 
         // Signals the same way: each window adds one.
         let signal = |s: &str| nerka_core::SignalDef::parse_spec(s).unwrap();
         let disk = Signals::default().to_text();
-        one.take_signals_text(&disk);
-        two.take_signals_text(&disk);
-        one.saved_signals.set(signal(r"v=/v=(?<v>\d+)/"));
+        one.saved_signals.take_text(&disk);
+        two.saved_signals.take_text(&disk);
+        one.saved_signals.items.set(signal(r"v=/v=(?<v>\d+)/"));
         let disk = one.signals_text_to_write(&disk);
-        two.saved_signals.set(signal(r"w=/w=(?<w>\d+)/"));
+        two.saved_signals.items.set(signal(r"w=/w=(?<w>\d+)/"));
         let disk = two.signals_text_to_write(&disk);
         let (both, _) = Signals::parse_text(&disk);
         assert!(both.get("v").is_some() && both.get("w").is_some(), "{disk}");
@@ -7096,8 +6992,8 @@ mod tests {
         std::fs::write(&b, LOG).unwrap();
         let ctx = egui::Context::default();
         let mut app = App::default();
-        app.saved_checks.set(CheckDef::parse_spec("errors: lines level >= ERROR; exists").unwrap());
-        app.saved_checks.set(CheckDef::parse_spec("off timeouts: lines /timeout/; exists").unwrap());
+        app.saved_checks.items.set(CheckDef::parse_spec("errors: lines level >= ERROR; exists").unwrap());
+        app.saved_checks.items.set(CheckDef::parse_spec("off timeouts: lines /timeout/; exists").unwrap());
         app.open(&ctx, a);
         app.open(&ctx, b);
         settle_app(&mut app, &ctx);
@@ -7129,7 +7025,7 @@ mod tests {
         app.active = 1;
         run(&mut app);
         assert_eq!(ran(&app, 1), ["errors"]);
-        assert!(!app.saved_checks.get("timeouts").unwrap().is_on());
+        assert!(!app.saved_checks.items.get("timeouts").unwrap().is_on());
 
         // On request: a change marks the results out of date, ▶ Run runs.
         app.tabs[1].checks_auto = false;
@@ -8072,7 +7968,7 @@ v=60
         // lifecycles: the Signals panel lists them).
         if let Ok(spec) = std::env::var("NERKA_PERF_LIFE") {
             app.add_session_signal(nerka_core::SignalDef::parse_spec(&spec).unwrap());
-            app.saved_gen += 1;
+            app.saved_signals.generation += 1;
         }
         let t = std::time::Instant::now();
         app.open(&ctx, PathBuf::from(path));
@@ -8148,12 +8044,12 @@ v=60
         let mut app = App::default();
         for s in specs("NERKA_PERF_SIGNALS") {
             app.add_session_signal(nerka_core::SignalDef::parse_spec(&s).unwrap());
-            app.saved_gen += 1;
+            app.saved_signals.generation += 1;
         }
         for s in specs("NERKA_PERF_LIFECYCLES") {
             let def = nerka_core::lifecycle::LifecycleDef::parse_spec(&s).unwrap();
             app.add_session_signal(nerka_core::SignalDef::lifecycle(def));
-            app.saved_gen += 1;
+            app.saved_signals.generation += 1;
         }
         for c in specs("NERKA_PERF_CHECKS") {
             app.add_session_check(nerka_core::check::CheckDef::parse_spec(&c).unwrap());
@@ -8373,8 +8269,8 @@ v=60
         let first = app.tabs[0].signals.get(&args[0].name).unwrap().clone();
         assert!(first.cached_series(&*file).is_some(), "collected");
         // A signal defined: the tab's signals are built again.
-        app.saved_signals.set(nerka_core::SignalDef::parse_spec(r"n=/(?<n>\d+)/").unwrap());
-        app.saved_gen += 1;
+        app.saved_signals.items.set(nerka_core::SignalDef::parse_spec(r"n=/(?<n>\d+)/").unwrap());
+        app.saved_signals.generation += 1;
         run(&mut app);
         let tab = &app.tabs[0];
         assert!(tab.signals.get("n").is_some(), "the new one is the tab's signal");
@@ -8919,8 +8815,8 @@ v=60
         settle_app(&mut app, &ctx);
         let v = call(&mut app, "checks", "{}").unwrap();
         assert!(v.get("note").and_then(Value::as_str).is_some_and(|n| n.contains("no checks")), "{v}");
-        app.saved_checks.set(CheckDef::parse_spec("errors: lines level >= ERROR; exists").unwrap());
-        app.saved_checks.set(CheckDef::parse_spec("off timeouts: lines /timeout/; exists").unwrap());
+        app.saved_checks.items.set(CheckDef::parse_spec("errors: lines level >= ERROR; exists").unwrap());
+        app.saved_checks.items.set(CheckDef::parse_spec("off timeouts: lines /timeout/; exists").unwrap());
         let run = |app: &mut App| {
             for _ in 0..500 {
                 let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
@@ -8984,7 +8880,7 @@ v=60
         let v = call(&mut app, "add_signal", spec).unwrap();
         assert_eq!(v.get("name").and_then(Value::as_str), Some("voltage"));
         assert!(app.tabs[0].signals.get("voltage").is_some(), "on the tab at once");
-        assert!(app.saved_signals.get("voltage").is_none(), "not saved");
+        assert!(app.saved_signals.items.get("voltage").is_none(), "not saved");
         call(&mut app, "plot", r#"{"signals":"voltage"}"#).unwrap();
         settle_app(&mut app, &ctx);
         let s = call(&mut app, "signal", r#"{"name":"voltage"}"#).unwrap();
@@ -9001,8 +8897,8 @@ v=60
         // Again, and kept: the user's (saved), the agent's undo gone.
         call(&mut app, "add_signal", spec).unwrap();
         let App { tabs, saved_signals, agent, .. } = &mut app;
-        assert!(keep_agent_signal(&mut tabs[0], saved_signals, &mut agent.log, "voltage"));
-        assert!(app.saved_signals.get("voltage").is_some() && app.tabs[0].agent_signals.is_empty());
+        assert!(keep_agent_signal(&mut tabs[0], &mut saved_signals.items, &mut agent.log, "voltage"));
+        assert!(app.saved_signals.items.get("voltage").is_some() && app.tabs[0].agent_signals.is_empty());
         let last = app.agent.log.last().unwrap();
         assert!(last.undo.is_none() && last.what.ends_with("(kept)"), "{}", last.what);
         // A lifecycle is a signal too: defined by the agent, read back.
@@ -9021,10 +8917,11 @@ v=60
         // A saved lifecycle by a field a text file hasn't: its error in its
         // place, the others still read.
         app.saved_signals
+            .items
             .set(nerka_core::SignalDef::parse_spec("lifecycle ecu: lines ecu == E1; reset uptime").unwrap());
-        app.saved_gen += 1;
-        let App { tabs, library, saved_signals, saved_gen, .. } = &mut app;
-        tabs[0].refresh_signals(&ctx, library, saved_signals, *saved_gen);
+        app.saved_signals.generation += 1;
+        let App { tabs, library, saved_signals, .. } = &mut app;
+        tabs[0].refresh_signals(&ctx, library, &saved_signals.items, saved_signals.generation);
         let l = call(&mut app, "lifecycles", "{}").unwrap();
         let all = l.get("lifecycles").unwrap().as_array().unwrap();
         assert!(all.iter().any(|x| x.get("error").and_then(Value::as_str).is_some_and(|e| e.contains("ecu"))), "{l}");
@@ -9060,8 +8957,8 @@ v=60
             app.open_files(&ctx, paths);
             settle_app(&mut app, &ctx);
             // As a frame does.
-            let App { tabs, library, saved_signals, saved_gen, .. } = &mut app;
-            tabs[0].refresh_signals(&ctx, library, saved_signals, *saved_gen);
+            let App { tabs, library, saved_signals, .. } = &mut app;
+            tabs[0].refresh_signals(&ctx, library, &saved_signals.items, saved_signals.generation);
             app
         };
         let mut app = opened(vec![log.clone()]);
@@ -9717,7 +9614,7 @@ v=60
     fn a_saved_definition_using_bookmark_survives_a_save() {
         let mut app = App::default();
         let text = "lifecycle marked: lines bookmark; reset uptime\nv=/user(?<v>[0-9]+)/\n";
-        assert_eq!(app.take_signals_text(text), None);
+        assert_eq!(app.saved_signals.take_text(text), None);
         let written = app.signals_text_to_write(text);
         assert!(written.contains("lifecycle marked") && written.contains("bookmark"), "{written}");
     }

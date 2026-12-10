@@ -47,6 +47,52 @@ pub struct Loaded<T> {
     pub errors: Vec<String>,
 }
 
+/// A saved list of named definitions, one spec a line (`#` comments):
+/// the checks, the signals and lifecycles, the profiles. Reading and
+/// writing the file is the same for each; what a line is, is the item's.
+pub trait SpecList: Default + Clone {
+    type Item: Clone;
+    /// The comment line the file starts with.
+    fn header() -> &'static str;
+    /// One line as an item; the error says where (`at`).
+    fn parse_item(line: &str) -> Result<Self::Item, String>;
+    fn item_name(item: &Self::Item) -> &str;
+    fn get_item(&self, name: &str) -> Option<Self::Item>;
+    /// Add `item`, in place of one of its name.
+    fn set_item(&mut self, item: Self::Item);
+    fn remove_item(&mut self, name: &str);
+    /// What the file holds, in order: each item's name and spec (signals
+    /// from queries, files or checks aren't the user's to save).
+    fn saved(&self) -> Vec<(String, String)>;
+
+    /// Read a saved file: the items, and an error per line that isn't one
+    /// (`line N: …`).
+    fn parse_text(text: &str) -> (Self, Vec<String>) {
+        let (mut out, mut errors) = (Self::default(), Vec::new());
+        for (i, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            match Self::parse_item(line) {
+                Ok(item) => out.set_item(item),
+                Err(e) => errors.push(format!("line {}: {e}", i + 1)),
+            }
+        }
+        (out, errors)
+    }
+
+    /// As the saved file holds them: the header, then a spec a line.
+    fn to_text(&self) -> String {
+        let mut out = format!("{}\n", Self::header());
+        for (_, spec) in self.saved() {
+            out += &spec;
+            out.push('\n');
+        }
+        out
+    }
+}
+
 /// A saved file's text; `None` when it doesn't exist (or there's no config
 /// folder), an error when it can't be read.
 fn read(path: Option<&PathBuf>) -> Result<Option<String>, String> {

@@ -25,6 +25,7 @@
 
 use super::records::RecordSplit;
 use crate::dsl::DslError;
+use crate::saved::SpecList;
 use crate::signal::SignalDef;
 use crate::time::{Numbers, Zone};
 use regex::Regex;
@@ -329,11 +330,32 @@ impl Why {
     }
 }
 
-impl Profiles {
-    /// The first line of a `profiles` file.
-    pub const HEADER: &str =
-        "# nerka profiles: one per line, NAME: CLAUSES (name, first, records, time, zone, numbers, signal)";
+impl crate::saved::SpecList for Profiles {
+    type Item = Profile;
+    fn header() -> &'static str {
+        "# nerka profiles: one per line, NAME: CLAUSES (name, first, records, time, zone, numbers, signal)"
+    }
+    fn parse_item(line: &str) -> Result<Profile, String> {
+        Profile::parse_spec(line).map_err(|e| e.at(line))
+    }
+    fn item_name(item: &Profile) -> &str {
+        item.name()
+    }
+    fn get_item(&self, name: &str) -> Option<Profile> {
+        self.get(name).cloned()
+    }
+    fn set_item(&mut self, item: Profile) {
+        self.set(item);
+    }
+    fn remove_item(&mut self, name: &str) {
+        self.remove(name);
+    }
+    fn saved(&self) -> Vec<(String, String)> {
+        self.iter().map(|p| (p.name().to_owned(), p.spec())).collect()
+    }
+}
 
+impl Profiles {
     pub fn iter(&self) -> impl Iterator<Item = &Profile> {
         self.0.iter()
     }
@@ -442,33 +464,6 @@ impl Profiles {
                 Ok(d) => out.signals.push(d.with_profiles(parts.into_iter().map(|(p, _)| p).collect())),
                 Err(e) => out.clashes.push(format!("{spec}: {e}")),
             }
-        }
-        out
-    }
-
-    /// A `profiles` file's text: the profiles, and one error per line that
-    /// isn't one (`line N: …`).
-    pub fn parse_text(text: &str) -> (Profiles, Vec<String>) {
-        let (mut out, mut errors) = (Profiles::default(), Vec::new());
-        for (i, line) in text.lines().enumerate() {
-            let l = line.trim();
-            if l.is_empty() || l.starts_with('#') {
-                continue;
-            }
-            match Profile::parse_spec(l) {
-                Ok(p) => out.set(p),
-                Err(e) => errors.push(format!("line {}: {}", i + 1, e.at(l))),
-            }
-        }
-        (out, errors)
-    }
-
-    /// As a `profiles` file holds them.
-    pub fn to_text(&self) -> String {
-        let mut out = format!("{}\n", Self::HEADER);
-        for p in &self.0 {
-            out.push_str(&p.spec());
-            out.push('\n');
         }
         out
     }

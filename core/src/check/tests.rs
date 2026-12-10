@@ -1,5 +1,6 @@
 use super::*;
 use crate::event::{FieldDef, FieldId, FieldKind, FieldValue};
+use crate::saved::SpecList;
 use std::borrow::Cow;
 
 const SCHEMA: &[FieldDef] = &[FieldDef::new("ecu", FieldKind::Str, false)];

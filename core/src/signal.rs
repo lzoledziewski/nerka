@@ -1491,36 +1491,33 @@ impl Signals {
     }
 }
 
-impl Signals {
-    /// The signals the user defined (not from queries or the source) as
-    /// the saved file: a spec line each.
-    pub fn to_text(&self) -> String {
-        let mut out = String::from(
-            "# nerka signals: [off] NAME[(GROUP)][:KIND][:SCOPE][:per(LIFECYCLE)][:default(VALUE)]=QUERY \
-             or [off] lifecycle NAME: CLAUSES, one per line\n",
-        );
-        for d in self.iter().filter(|d| !d.is_from_source() && !d.is_check() && d.queries.is_empty()) {
-            out += &d.spec();
-            out.push('\n');
-        }
-        out
+impl crate::saved::SpecList for Signals {
+    type Item = SignalDef;
+    fn header() -> &'static str {
+        "# nerka signals: [off] NAME[(GROUP)][:KIND][:SCOPE][:per(LIFECYCLE)][:default(VALUE)]=QUERY \
+         or [off] lifecycle NAME: CLAUSES, one per line"
     }
-
-    /// Read a saved file: the signals, and an error per line that isn't
-    /// one (`line N: …`).
-    pub fn parse_text(text: &str) -> (Signals, Vec<String>) {
-        let (mut s, mut errors) = (Signals::default(), Vec::new());
-        for (i, line) in text.lines().enumerate() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            match SignalDef::parse_spec(line) {
-                Ok(d) => s.set(d),
-                Err(e) => errors.push(format!("line {}: {e}", i + 1)),
-            }
-        }
-        (s, errors)
+    fn parse_item(line: &str) -> Result<SignalDef, String> {
+        SignalDef::parse_spec(line).map_err(|e| e.to_string())
+    }
+    fn item_name(item: &SignalDef) -> &str {
+        item.name()
+    }
+    fn get_item(&self, name: &str) -> Option<SignalDef> {
+        self.get(name).map(|d| (**d).clone())
+    }
+    fn set_item(&mut self, item: SignalDef) {
+        self.set(item);
+    }
+    fn remove_item(&mut self, name: &str) {
+        self.remove(name);
+    }
+    /// The signals the user defined: not from queries, the source or checks.
+    fn saved(&self) -> Vec<(String, String)> {
+        (self.iter())
+            .filter(|d| !d.is_from_source() && !d.is_check() && d.queries.is_empty())
+            .map(|d| (d.name().to_owned(), d.spec()))
+            .collect()
     }
 }
 
@@ -1758,6 +1755,7 @@ fn has_group(re: &Regex, group: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::saved::SpecList;
 
     fn value(spec: &str, line: &str) -> Option<SignalValue> {
         SignalDef::parse_spec(spec).unwrap().value(&mut Event::new(line.as_bytes()))

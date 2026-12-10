@@ -1,5 +1,6 @@
 use super::*;
 use crate::event::{FieldDef, FieldId, FieldKind, FieldValue};
+use crate::saved::SpecList;
 use crate::signal::SignalDef;
 use std::borrow::Cow;
 

@@ -5,6 +5,7 @@
 
 use eframe::egui;
 use nerka_core::input::profile::{Profile, Profiles};
+use nerka_core::saved::SpecList;
 use std::sync::{Arc, RwLock};
 
 static CURRENT: RwLock<Option<Arc<Profiles>>> = RwLock::new(None);

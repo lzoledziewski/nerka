@@ -1211,30 +1211,30 @@ impl Checks {
             .collect();
         Ok(CheckRun { results, signals: sig })
     }
+}
 
-    pub fn to_text(&self) -> String {
-        let mut out = String::from("# nerka checks: [off] NAME: lines QUERY; TEST[; per LIFECYCLE], one per line\n");
-        for c in &self.0 {
-            out += &c.spec();
-            out.push('\n');
-        }
-        out
+impl crate::saved::SpecList for Checks {
+    type Item = CheckDef;
+    fn header() -> &'static str {
+        "# nerka checks: [off] NAME: lines QUERY; TEST[; per LIFECYCLE], one per line"
     }
-
-    /// Read a saved file: the checks, and an error per line that isn't one.
-    pub fn parse_text(text: &str) -> (Checks, Vec<String>) {
-        let (mut s, mut errors) = (Checks::default(), Vec::new());
-        for (i, line) in text.lines().enumerate() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            match CheckDef::parse_spec(line) {
-                Ok(c) => s.set(c),
-                Err(e) => errors.push(format!("line {}: {}", i + 1, e.at(line))),
-            }
-        }
-        (s, errors)
+    fn parse_item(line: &str) -> Result<CheckDef, String> {
+        CheckDef::parse_spec(line).map_err(|e| e.at(line))
+    }
+    fn item_name(item: &CheckDef) -> &str {
+        item.name()
+    }
+    fn get_item(&self, name: &str) -> Option<CheckDef> {
+        self.get(name).cloned()
+    }
+    fn set_item(&mut self, item: CheckDef) {
+        self.set(item);
+    }
+    fn remove_item(&mut self, name: &str) {
+        self.remove(name);
+    }
+    fn saved(&self) -> Vec<(String, String)> {
+        self.iter().map(|c| (c.name().to_owned(), c.spec())).collect()
     }
 }
 

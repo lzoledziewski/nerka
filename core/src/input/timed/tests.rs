@@ -4,6 +4,7 @@ use crate::input::concat::Concat;
 use crate::input::dlt::writer::{Msg, Value};
 use crate::input::merged::Merged;
 use crate::input::profile::Profiles;
+use crate::saved::SpecList;
 use crate::signal::Signals;
 use crate::{DltFile, Filter, Matcher, MatcherOptions, Query, TextFile};
 

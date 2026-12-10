@@ -578,6 +578,7 @@ impl App {
         let on = |c: &nerka_core::check::CheckDef| t.check_on(c);
         let checks: Vec<Value> = self
             .saved_checks
+            .items
             .iter()
             .map(|c| {
                 Value::object([
@@ -589,7 +590,7 @@ impl App {
             })
             .collect();
         if let Some(w) = want
-            && !self.saved_checks.iter().any(|c| c.name().eq_ignore_ascii_case(w))
+            && !self.saved_checks.items.iter().any(|c| c.name().eq_ignore_ascii_case(w))
         {
             return Err(format!("no check '{w}' (checks lists them)"));
         }
@@ -644,7 +645,7 @@ impl App {
         if !notes.is_empty() {
             v.push("notes", Value::Array(notes));
         }
-        if self.saved_checks.iter().next().is_none() {
+        if self.saved_checks.items.iter().next().is_none() {
             v.push("note", "the user has no checks (✔ Checks in the window defines them)");
         }
         Ok(v)
@@ -950,7 +951,7 @@ impl App {
                 let name = d.name().to_owned();
                 t.agent_signals.push(d);
                 t.remember_agent_signals();
-                t.refresh_signals(ctx, &self.library, &self.saved_signals, self.saved_gen);
+                t.refresh_signals(ctx, &self.library, &self.saved_signals.items, self.saved_signals.generation);
                 self.active = i;
                 let answer = with_warnings(
                     Value::object([
@@ -980,7 +981,7 @@ impl App {
                 };
                 let def = t.agent_signals.remove(k);
                 t.remember_agent_signals();
-                t.refresh_signals(ctx, &self.library, &self.saved_signals, self.saved_gen);
+                t.refresh_signals(ctx, &self.library, &self.saved_signals.items, self.saved_signals.generation);
                 self.active = i;
                 let undo = Undo::SignalBack { paths: paths.clone(), def: Box::new(def) };
                 (
@@ -1175,13 +1176,13 @@ impl App {
             Undo::Signal { name, .. } => {
                 t.agent_signals.retain(|d| d.name() != name);
                 t.remember_agent_signals();
-                t.refresh_signals(ctx, &self.library, &self.saved_signals, self.saved_gen);
+                t.refresh_signals(ctx, &self.library, &self.saved_signals.items, self.saved_signals.generation);
             }
             Undo::SignalBack { def, .. } => {
                 if t.signals.get(def.name()).is_none() {
                     t.agent_signals.push(*def);
                     t.remember_agent_signals();
-                    t.refresh_signals(ctx, &self.library, &self.saved_signals, self.saved_gen);
+                    t.refresh_signals(ctx, &self.library, &self.saved_signals.items, self.saved_signals.generation);
                 }
             }
         }
