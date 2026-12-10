@@ -897,3 +897,5 @@ pub mod text;
 
 #[cfg(test)]
 pub(crate) mod mem;
+#[cfg(test)]
+mod wrappers_tests;
