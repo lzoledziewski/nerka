@@ -2951,223 +2951,16 @@ impl App {
         self.bundle_windows(&ctx);
         self.open_patterns_at_start(&ctx);
         self.patterns_windows(&ctx);
-        if let Some(t) = self.tabs.get_mut(self.active)
-            && let Some(d) = &mut t.detail
-        {
-            let line = d.line;
-            let args = self.fibex_arguments();
-            let t = self.tabs.get_mut(self.active).expect("checked");
-            let signals = t.line_signals(line, &args);
-            let d = t.detail.as_mut().expect("still there");
-            d.signals = signals;
-            let (open, copied) = d.show(&ctx);
-            if let Some(text) = copied {
-                ctx.copy_text(text);
-                t.status = "Copied".into();
-            }
-            if let Some(l) = t.detail.as_mut().and_then(|d| d.goto.take()) {
-                t.goto_line(l);
-                // The window goes along to that line.
-                if let Some(file) = &t.file {
-                    t.detail = t.detail.as_ref().and_then(|d| d.moved(&**file, l));
-                }
-            }
-            if let Some(down) = t.detail.as_mut().and_then(|d| d.step.take()) {
-                t.step_detail(down);
-            }
-            if !open {
-                t.detail = None;
-            }
-        }
+        self.detail_window(&ctx);
 
-        // The ⚠ in the top bar was clicked: the list of what wasn't read.
-        let mut open_skips = false;
-        egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("📂 Open…").on_hover_text("Ctrl+O").clicked() {
-                    self.pick_files(&ctx);
-                }
-                // Windows as they were when closed (`recent.rs`).
-                let r = ui.menu_button("🕘 Recent", |ui| {
-                    let picked = self.recent_list(ui);
-                    if picked.is_some() {
-                        ui.close();
-                    }
-                    picked
-                });
-                if r.response.clicked() {
-                    self.load_recent();
-                }
-                if let Some(Some(path)) = r.inner {
-                    self.open_recent(&ctx, path);
-                }
-                r.response.on_hover_text(
-                    "Recent sessions: each window is kept as it was when it closed (its tabs, their \
-                     filters, checks, lifecycles, plot and line). One opens here when no tab is open, \
-                     else in a new window.",
-                );
-                ui.separator();
-                let (marks, waiting) =
-                    self.tabs.get(self.active).map_or((0, 0), |t| (t.bookmarks.len(), t.bookmarks.annotations()));
-                // An agent's annotations waiting to be accepted show apart.
-                let label = if waiting > 0 && marks == waiting {
-                    format!("🔖 Bookmarks ({} {waiting})", view::ANNOTATION_GLYPH)
-                } else if waiting > 0 {
-                    format!("🔖 Bookmarks ({} · {} {waiting})", marks - waiting, view::ANNOTATION_GLYPH)
-                } else {
-                    format!("🔖 Bookmarks ({marks})")
-                };
-                ui.toggle_value(&mut self.show_bookmarks, label).on_hover_text(
-                    "Mark lines to come back to: m (or right-click) toggles a bookmark on the current line, \
-                     b / Shift+B jump to the next / previous one. Saved next to the log as <file>.nerka-marks. \
-                     🤖: an agent's annotations (nerka marks --add), yours once accepted in the panel.",
-                );
-                // The user's AI in a terminal, on this window (nerka mcp).
-                let ai = ui.button(format!("{} AI", view::ANNOTATION_GLYPH)).on_hover_text(format!(
-                    "Open a terminal running your AI ({}; Settings → AI command) in the active file's folder, \
-                     working on this window through nerka mcp: it reads what you have open, bookmarks its \
-                     findings and can set the filter or plot, each change listed in 🤖 Agent",
-                    if self.prefs.ai_command.trim().is_empty() { "none set" } else { self.prefs.ai_command.trim() }
-                ));
-                if ai.clicked() {
-                    let dir = self
-                        .tabs
-                        .get(self.active)
-                        .and_then(|t| t.path.parent().map(Path::to_path_buf))
-                        .or_else(|| std::env::current_dir().ok())
-                        .unwrap_or_default();
-                    self.status = match terminal::open(&dir, &self.prefs.ai_command) {
-                        Ok(()) => format!("Opened a terminal with {} for this window", self.prefs.ai_command.trim()),
-                        Err(e) => e,
-                    };
-                }
-                // What an agent changed here (nerka mcp), once one has.
-                if !self.agent.log.is_empty() {
-                    let n = self.agent.log.iter().filter(|a| !a.undone).count();
-                    ui.toggle_value(&mut self.agent.open, format!("{} Agent ({n})", view::ANNOTATION_GLYPH))
-                        .on_hover_text("What an agent changed in this window (filter, search, bookmarks, plot), each with ↶ Undo");
-                }
-                let queries: usize = self.library.packs().iter().map(|p| p.queries.len()).sum();
-                let signals = self.tabs.get(self.active).map_or(0, |t| t.signals.len());
-                ui.toggle_value(&mut self.show_signals, format!("📈 Signals ({signals})")).on_hover_text(
-                    "Values the lines of this tab carry, captured by a regex group: filter with @name \
-                     (@speed > 100, @gear == D)",
-                );
-                let checks = match self.tabs.get(self.active) {
-                    Some(t) => self.saved_checks.items.iter().filter(|c| t.check_on(c)).count(),
-                    None => self.saved_checks.items.iter().filter(|c| c.is_on()).count(),
-                };
-                ui.toggle_value(&mut self.show_checks, format!("✔ Checks ({checks})"))
-                    .on_hover_text("Issues and facts found in the file, overall and per lifecycle");
-                if let Some(t) = self.tabs.get_mut(self.active) {
-                    ui.toggle_value(&mut t.patterns.open, "🧩 Patterns").on_hover_text(
-                        "This tab's lines grouped by the message they print (experimental), in a window of its                          own: nothing is grouped until ▶ Run",
-                    );
-                }
-                ui.toggle_value(&mut self.show_library, format!("📚 Library ({queries})")).on_hover_text(
-                    "Saved queries from packs (*.nerka-pack): pick them for the filter or the search \
-                     (Ctrl+Shift+L)",
-                );
-                if let Some(t) = self.tabs.get(self.active)
-                    && let Some(f) = t.file.as_ref()
-                {
-                    ui.separator();
-                    let indexes: usize =
-                        self.tabs.iter().filter_map(|t| t.file.as_ref()).map(|f| f.index_memory_bytes()).sum();
-                    let mut text = format!("{} lines · {} · {}", f.line_count(), size_text(f.size_bytes()), f.format());
-                    let mut tip = format!(
-                        "Read as: {}\nIndex of this tab: {}; of all tabs: {}",
-                        f.format(),
-                        size_text(f.index_memory_bytes() as u64),
-                        size_text(indexes as u64)
-                    );
-                    if !t.info.protocols.is_empty() {
-                        tip += &format!("\nProtocols: {}", t.info.protocols.join(", "));
-                    }
-                    // What reading it dropped (review 2026-11-09, R3); a
-                    // click lists it, one by one.
-                    let warned = !t.info.notes.is_empty();
-                    if warned {
-                        text += " · ⚠";
-                        tip += "\n\nNot read:";
-                        for n in &t.info.notes {
-                            tip += &format!("\n• {n}");
-                        }
-                        tip += "\n\nClick: where, one by one (and an export for a bug report)";
-                    }
-                    // Cut short (… and the hover has it all) so it never runs
-                    // under the buttons at the right (a
-                    // records spec did).
-                    const RIGHT: f32 = 250.0;
-                    let room = (ui.available_width() - RIGHT).max(80.0);
-                    let r = ui
-                        .allocate_ui(egui::vec2(room, ui.spacing().interact_size.y), |ui| {
-                            ui.add(egui::Label::new(text).truncate().sense(egui::Sense::click()))
-                        })
-                        .inner
-                        .on_hover_text(tip);
-                    if warned && r.clicked() {
-                        open_skips = true;
-                    }
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("ℹ About").on_hover_text("F1").clicked() {
-                        self.about = true;
-                    }
-                    if ui.selectable_label(self.settings_open, "⚙").on_hover_text("Settings (Ctrl+,)").clicked() {
-                        self.settings_open = !self.settings_open;
-                    }
-                    let r = ui.button("📷").on_hover_text("Screenshot of the window to the clipboard (Ctrl+Shift+S)");
-                    if r.clicked() {
-                        shot::request(ui.ctx(), None);
-                    }
-                    // The plot at hand, not only in the Signals panel.
-                    if let Some(tab) = self.tabs.get(self.active) {
-                        let mut plot = plot::lock(&tab.plot);
-                        let tip = if plot.shown { "Close the plot (its lanes are kept)" } else { "Show the plot" };
-                        if ui.selectable_label(plot.shown, "📈 Plot").on_hover_text(tip).clicked() {
-                            plot.shown = !plot.shown;
-                        }
-                    }
-                });
-            });
-        });
+        let open_skips = self.top_bar(ui, &ctx);
         if open_skips && let Some(t) = self.tabs.get_mut(self.active) {
             t.skips_ui.open = true;
         }
 
-        self.config_notice_bar(ui);
-        if !self.tabs.is_empty() {
-            egui::Panel::top("tabs").show(ui, |ui| self.tab_bar(ui));
-        }
+        self.tab_row(ui);
 
-        self.show_status(&ctx);
-        egui::Panel::bottom("status").show(ui, |ui| {
-            ui.horizontal(|ui| match self.tabs.get(self.active) {
-                Some(t) => {
-                    if let Some(j) = &t.loading {
-                        ui.add(egui::ProgressBar::new(j.progress.fraction()).desired_width(200.0).show_percentage());
-                        ui.label(format!("Indexing {}", t.path.display()));
-                    } else if let Some(j) = t.stage_job(Stage::Filter) {
-                        ui.add(egui::ProgressBar::new(j.progress.fraction()).desired_width(200.0).show_percentage());
-                        if ui.button("Cancel").clicked() {
-                            j.cancel();
-                        }
-                    } else if let Some(j) = t.stage_job(Stage::Search) {
-                        ui.add(egui::ProgressBar::new(j.progress.fraction()).desired_width(200.0).show_percentage());
-                        ui.label("Searching");
-                        if ui.button("Cancel").clicked() {
-                            j.cancel();
-                        }
-                    } else {
-                        ui.label(&t.status);
-                    }
-                }
-                None => {
-                    ui.label(&self.status);
-                }
-            });
-        });
+        self.status_bar(ui, &ctx);
 
         if !self.tabs.is_empty() {
             // A kept plot's lanes that the loaded FIBEX files describe.
@@ -3189,21 +2982,7 @@ impl App {
         let show_bookmarks = self.show_bookmarks;
         let mut focus_search = std::mem::take(&mut self.focus_search);
         let Some(tab) = self.tabs.get_mut(self.active) else {
-            let mut picked = None;
-            egui::CentralPanel::default().show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(ui.available_height() * 0.3);
-                    ui.label("Open log files (Ctrl+O) or drop them here");
-                    if !self.recent.is_empty() {
-                        ui.add_space(16.0);
-                        ui.strong("🕘 Recent");
-                        picked = self.recent_list(ui);
-                    }
-                });
-            });
-            if let Some(path) = picked {
-                self.open_recent(&ctx, path);
-            }
+            self.empty_central(ui, &ctx);
             return;
         };
         let Some(file) = tab.file.clone() else {
@@ -3665,6 +3444,266 @@ impl App {
         if let Some((tag, pattern)) = found {
             self.record_search_box(tag, &pattern);
         }
+        self.apply_panel_edits(save_signals, pack_saved, signal_renamed, checks_renamed, save_checks);
+        self.apply_fibex_action(&ctx, fibex_action);
+    }
+
+    /// The line window, while one is open (its signals, Copy, moves).
+    fn detail_window(&mut self, ctx: &egui::Context) {
+        if let Some(t) = self.tabs.get_mut(self.active)
+            && let Some(d) = &mut t.detail
+        {
+            let line = d.line;
+            let args = self.fibex_arguments();
+            let t = self.tabs.get_mut(self.active).expect("checked");
+            let signals = t.line_signals(line, &args);
+            let d = t.detail.as_mut().expect("still there");
+            d.signals = signals;
+            let (open, copied) = d.show(ctx);
+            if let Some(text) = copied {
+                ctx.copy_text(text);
+                t.status = "Copied".into();
+            }
+            if let Some(l) = t.detail.as_mut().and_then(|d| d.goto.take()) {
+                t.goto_line(l);
+                // The window goes along to that line.
+                if let Some(file) = &t.file {
+                    t.detail = t.detail.as_ref().and_then(|d| d.moved(&**file, l));
+                }
+            }
+            if let Some(down) = t.detail.as_mut().and_then(|d| d.step.take()) {
+                t.step_detail(down);
+            }
+            if !open {
+                t.detail = None;
+            }
+        }
+    }
+
+    /// The toolbar. True: the ⚠ in it was clicked (the list of what wasn't read).
+    fn top_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
+        // The ⚠ in the top bar was clicked: the list of what wasn't read.
+        let mut open_skips = false;
+        egui::Panel::top("toolbar").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("📂 Open…").on_hover_text("Ctrl+O").clicked() {
+                    self.pick_files(ctx);
+                }
+                // Windows as they were when closed (`recent.rs`).
+                let r = ui.menu_button("🕘 Recent", |ui| {
+                    let picked = self.recent_list(ui);
+                    if picked.is_some() {
+                        ui.close();
+                    }
+                    picked
+                });
+                if r.response.clicked() {
+                    self.load_recent();
+                }
+                if let Some(Some(path)) = r.inner {
+                    self.open_recent(ctx, path);
+                }
+                r.response.on_hover_text(
+                    "Recent sessions: each window is kept as it was when it closed (its tabs, their \
+                     filters, checks, lifecycles, plot and line). One opens here when no tab is open, \
+                     else in a new window.",
+                );
+                ui.separator();
+                let (marks, waiting) =
+                    self.tabs.get(self.active).map_or((0, 0), |t| (t.bookmarks.len(), t.bookmarks.annotations()));
+                // An agent's annotations waiting to be accepted show apart.
+                let label = if waiting > 0 && marks == waiting {
+                    format!("🔖 Bookmarks ({} {waiting})", view::ANNOTATION_GLYPH)
+                } else if waiting > 0 {
+                    format!("🔖 Bookmarks ({} · {} {waiting})", marks - waiting, view::ANNOTATION_GLYPH)
+                } else {
+                    format!("🔖 Bookmarks ({marks})")
+                };
+                ui.toggle_value(&mut self.show_bookmarks, label).on_hover_text(
+                    "Mark lines to come back to: m (or right-click) toggles a bookmark on the current line, \
+                     b / Shift+B jump to the next / previous one. Saved next to the log as <file>.nerka-marks. \
+                     🤖: an agent's annotations (nerka marks --add), yours once accepted in the panel.",
+                );
+                // The user's AI in a terminal, on this window (nerka mcp).
+                let ai = ui.button(format!("{} AI", view::ANNOTATION_GLYPH)).on_hover_text(format!(
+                    "Open a terminal running your AI ({}; Settings → AI command) in the active file's folder, \
+                     working on this window through nerka mcp: it reads what you have open, bookmarks its \
+                     findings and can set the filter or plot, each change listed in 🤖 Agent",
+                    if self.prefs.ai_command.trim().is_empty() { "none set" } else { self.prefs.ai_command.trim() }
+                ));
+                if ai.clicked() {
+                    let dir = self
+                        .tabs
+                        .get(self.active)
+                        .and_then(|t| t.path.parent().map(Path::to_path_buf))
+                        .or_else(|| std::env::current_dir().ok())
+                        .unwrap_or_default();
+                    self.status = match terminal::open(&dir, &self.prefs.ai_command) {
+                        Ok(()) => format!("Opened a terminal with {} for this window", self.prefs.ai_command.trim()),
+                        Err(e) => e,
+                    };
+                }
+                // What an agent changed here (nerka mcp), once one has.
+                if !self.agent.log.is_empty() {
+                    let n = self.agent.log.iter().filter(|a| !a.undone).count();
+                    ui.toggle_value(&mut self.agent.open, format!("{} Agent ({n})", view::ANNOTATION_GLYPH))
+                        .on_hover_text("What an agent changed in this window (filter, search, bookmarks, plot), each with ↶ Undo");
+                }
+                let queries: usize = self.library.packs().iter().map(|p| p.queries.len()).sum();
+                let signals = self.tabs.get(self.active).map_or(0, |t| t.signals.len());
+                ui.toggle_value(&mut self.show_signals, format!("📈 Signals ({signals})")).on_hover_text(
+                    "Values the lines of this tab carry, captured by a regex group: filter with @name \
+                     (@speed > 100, @gear == D)",
+                );
+                let checks = match self.tabs.get(self.active) {
+                    Some(t) => self.saved_checks.items.iter().filter(|c| t.check_on(c)).count(),
+                    None => self.saved_checks.items.iter().filter(|c| c.is_on()).count(),
+                };
+                ui.toggle_value(&mut self.show_checks, format!("✔ Checks ({checks})"))
+                    .on_hover_text("Issues and facts found in the file, overall and per lifecycle");
+                if let Some(t) = self.tabs.get_mut(self.active) {
+                    ui.toggle_value(&mut t.patterns.open, "🧩 Patterns").on_hover_text(
+                        "This tab's lines grouped by the message they print (experimental), in a window of its                          own: nothing is grouped until ▶ Run",
+                    );
+                }
+                ui.toggle_value(&mut self.show_library, format!("📚 Library ({queries})")).on_hover_text(
+                    "Saved queries from packs (*.nerka-pack): pick them for the filter or the search \
+                     (Ctrl+Shift+L)",
+                );
+                if let Some(t) = self.tabs.get(self.active)
+                    && let Some(f) = t.file.as_ref()
+                {
+                    ui.separator();
+                    let indexes: usize =
+                        self.tabs.iter().filter_map(|t| t.file.as_ref()).map(|f| f.index_memory_bytes()).sum();
+                    let mut text = format!("{} lines · {} · {}", f.line_count(), size_text(f.size_bytes()), f.format());
+                    let mut tip = format!(
+                        "Read as: {}\nIndex of this tab: {}; of all tabs: {}",
+                        f.format(),
+                        size_text(f.index_memory_bytes() as u64),
+                        size_text(indexes as u64)
+                    );
+                    if !t.info.protocols.is_empty() {
+                        tip += &format!("\nProtocols: {}", t.info.protocols.join(", "));
+                    }
+                    // What reading it dropped (review 2026-11-09, R3); a
+                    // click lists it, one by one.
+                    let warned = !t.info.notes.is_empty();
+                    if warned {
+                        text += " · ⚠";
+                        tip += "\n\nNot read:";
+                        for n in &t.info.notes {
+                            tip += &format!("\n• {n}");
+                        }
+                        tip += "\n\nClick: where, one by one (and an export for a bug report)";
+                    }
+                    // Cut short (… and the hover has it all) so it never runs
+                    // under the buttons at the right (a
+                    // records spec did).
+                    const RIGHT: f32 = 250.0;
+                    let room = (ui.available_width() - RIGHT).max(80.0);
+                    let r = ui
+                        .allocate_ui(egui::vec2(room, ui.spacing().interact_size.y), |ui| {
+                            ui.add(egui::Label::new(text).truncate().sense(egui::Sense::click()))
+                        })
+                        .inner
+                        .on_hover_text(tip);
+                    if warned && r.clicked() {
+                        open_skips = true;
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("ℹ About").on_hover_text("F1").clicked() {
+                        self.about = true;
+                    }
+                    if ui.selectable_label(self.settings_open, "⚙").on_hover_text("Settings (Ctrl+,)").clicked() {
+                        self.settings_open = !self.settings_open;
+                    }
+                    let r = ui.button("📷").on_hover_text("Screenshot of the window to the clipboard (Ctrl+Shift+S)");
+                    if r.clicked() {
+                        shot::request(ui.ctx(), None);
+                    }
+                    // The plot at hand, not only in the Signals panel.
+                    if let Some(tab) = self.tabs.get(self.active) {
+                        let mut plot = plot::lock(&tab.plot);
+                        let tip = if plot.shown { "Close the plot (its lanes are kept)" } else { "Show the plot" };
+                        if ui.selectable_label(plot.shown, "📈 Plot").on_hover_text(tip).clicked() {
+                            plot.shown = !plot.shown;
+                        }
+                    }
+                });
+            });
+        });
+        open_skips
+    }
+
+    /// The configuration notice and the tab bar.
+    fn tab_row(&mut self, ui: &mut egui::Ui) {
+        self.config_notice_bar(ui);
+        if !self.tabs.is_empty() {
+            egui::Panel::top("tabs").show(ui, |ui| self.tab_bar(ui));
+        }
+    }
+
+    /// The status line at the bottom.
+    fn status_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.show_status(ctx);
+        egui::Panel::bottom("status").show(ui, |ui| {
+            ui.horizontal(|ui| match self.tabs.get(self.active) {
+                Some(t) => {
+                    if let Some(j) = &t.loading {
+                        ui.add(egui::ProgressBar::new(j.progress.fraction()).desired_width(200.0).show_percentage());
+                        ui.label(format!("Indexing {}", t.path.display()));
+                    } else if let Some(j) = t.stage_job(Stage::Filter) {
+                        ui.add(egui::ProgressBar::new(j.progress.fraction()).desired_width(200.0).show_percentage());
+                        if ui.button("Cancel").clicked() {
+                            j.cancel();
+                        }
+                    } else if let Some(j) = t.stage_job(Stage::Search) {
+                        ui.add(egui::ProgressBar::new(j.progress.fraction()).desired_width(200.0).show_percentage());
+                        ui.label("Searching");
+                        if ui.button("Cancel").clicked() {
+                            j.cancel();
+                        }
+                    } else {
+                        ui.label(&t.status);
+                    }
+                }
+                None => {
+                    ui.label(&self.status);
+                }
+            });
+        });
+    }
+
+    /// The central panel when no tab is open.
+    fn empty_central(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let mut picked = None;
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(ui.available_height() * 0.3);
+                ui.label("Open log files (Ctrl+O) or drop them here");
+                if !self.recent.is_empty() {
+                    ui.add_space(16.0);
+                    ui.strong("🕘 Recent");
+                    picked = self.recent_list(ui);
+                }
+            });
+        });
+        if let Some(path) = picked {
+            self.open_recent(ctx, path);
+        }
+    }
+
+    /// What the side panels asked, once the frame is drawn: saves, renames in every tab.
+    fn apply_panel_edits(
+        &mut self,
+        save_signals: bool,
+        pack_saved: bool,
+        signal_renamed: Option<(String, String)>,
+        checks_renamed: Option<(String, Option<String>)>,
+        save_checks: bool,
+    ) {
         if save_signals {
             self.save_saved_signals();
         }
@@ -3696,6 +3735,10 @@ impl App {
         if save_checks {
             self.save_checks();
         }
+    }
+
+    /// The FIBEX choice made in the Signals panel.
+    fn apply_fibex_action(&mut self, ctx: &egui::Context, fibex_action: Option<signals::FibexAction>) {
         match fibex_action {
             Some(signals::FibexAction::Add) => {
                 if let Some(paths) = rfd::FileDialog::new()
@@ -3705,7 +3748,7 @@ impl App {
                 {
                     let mut all = self.fibex_paths.clone();
                     all.extend(paths);
-                    self.set_fibex(&ctx, all);
+                    self.set_fibex(ctx, all);
                 }
             }
             Some(signals::FibexAction::Autoload(on)) => {
@@ -3718,7 +3761,7 @@ impl App {
                 };
             }
             Some(signals::FibexAction::Forget) => {
-                self.set_fibex(&ctx, Vec::new());
+                self.set_fibex(ctx, Vec::new());
                 // Without FIBEX the messages have no arguments.
                 for t in &mut self.tabs {
                     t.arg_picks.clear();
