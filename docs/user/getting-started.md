@@ -80,13 +80,25 @@ cursors. (In a source checkout, make the trace first:
 ## The same from the command line
 
 ```
+nerka summary trace.dlt                    # time span, levels, boots, what checks found
 nerka filter 'level >= ERROR AND raw ~ /SSL|CERT/' app.log
 nerka search -i 'timeout|refused' app.log
 nerka open trace.pcap                      # what the file is: lines, fields, protocols
 nerka lines app.log 100 120
 ```
 
+The command line reads what you saved in the viewer (signals, checks,
+lifecycles, presets, how files are read), so `nerka summary` on the demo
+lists ECU1's boots once you have saved its lifecycle.
+
 See [the command line](cli.md) for every command.
+
+## Pick up where you left
+
+Closing a window keeps it as a **recent session**: **🕘 Recent** in the top
+bar (or `nerka-gui --restore` for the last one) opens it again with its
+tabs, filters, selection, plot and panels ([Recent
+sessions](gui.md#recent-sessions)).
 
 ## Next
 

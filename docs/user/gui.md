@@ -103,10 +103,18 @@ count. A field `file` tells the files apart in queries. See
 A tab's menu → **Reload** reads its files again from disk, keeping
 the filter, search, selection and the line you are on.
 
+Right-click a tab for **Close other tabs**, **Copy full path** (paths, for
+several files) and, for a tab of several files, **Open the files as
+separate tabs**; a middle click closes it.
+
 ## Panels and windows
 
 | Button | Opens |
 |---|---|
+| 📂 Open… (`Ctrl+O`) | files, as one tab ([Several files](#several-files)) |
+| 🕘 Recent | the last windows closed ([Recent sessions](#recent-sessions)) |
+| 🔖 Bookmarks | this tab's bookmarks and notes ([Bookmarks](#bookmarks)) |
+| 🤖 AI | a terminal with your AI agent working on this window ([AI agents](agents.md#with-you-on-your-window-mcp)) |
 | 📚 Library (`Ctrl+Shift+L`) | the Library of queries and this tab's selection ([The Library](library.md)) |
 | 📈 Signals | signals and lifecycles of this tab ([Signals](signals.md), [Lifecycles](lifecycles.md)) |
 | ✔ Checks | checks and their results ([Checks](checks.md)) |
@@ -258,14 +266,14 @@ folder; what can't be opened is said in the window and on the terminal).
 | `Ctrl+O` | open files (or drop them on the window) |
 | `Ctrl+F`, `Enter` | focus the Filter box, run it |
 | `n` / `N` | next / previous search hit |
-| `Ctrl+G` | go to line |
+| `Ctrl+G`, `Ctrl+L` | go to line |
 | `Enter` on a line | show the whole line |
 | `Ctrl+C` | copy the selection, or the current line |
 | `Ctrl+click`, `Ctrl+Space` | pick single lines to copy |
 | `m`, `b` / `B` | bookmark, next / previous bookmark |
 | `Ctrl+Shift+L` | library and selection panes |
-| `Ctrl+Tab`, `Ctrl+Shift+Tab` | next / previous tab |
-| `Ctrl+W` | close the tab |
+| `Ctrl+Tab`, `Ctrl+Shift+Tab` (`Ctrl+PgDn`, `Ctrl+PgUp`) | next / previous tab |
+| `Ctrl+W`, middle click on a tab | close the tab |
 | `Ctrl+Shift+S` | screenshot to the clipboard |
 | `Ctrl+,`, `F1` | settings, about |
 

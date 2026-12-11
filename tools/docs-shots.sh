@@ -3,6 +3,7 @@
 #   docs/user/img/plot.png     the plot in its own window
 #   docs/user/img/library.png  the Library, picks with line colours, a search
 #   docs/user/img/patterns.png the Patterns window on the whole trace
+#   docs/user/img/lifecycles-checks.png  ECU1's boots and checks per boot
 #   docs/user/img/nerka.png    the README's: picks, a query's editor open (its
 #                              NFD), a plot, a search (Windows only: a click
 #                              opens the editor, tools/screenshot.ps1)
@@ -51,7 +52,16 @@ run --library --preset-file "$work/library.nerka-preset" --screenshot "$out/libr
 
 run --patterns --screenshot "$work/patterns.png"
 cp "$work/patterns-patterns.png" "$out/patterns.png"
-echo "saved $out/plot.png, $out/library.png and $out/patterns.png"
+
+# ECU1's boots in the Signals panel, checks per boot in the Checks panel.
+run --pick demo.warnings --signal-pick demo.speed --signal-pick demo.temperature --signal-pick demo.ota --lifecycle "$lifecycle" \
+    --check 'timeouts: lines payload ~ /timeout after/; count >= 5; per ecu1' \
+    --check 'retransmits: lines payload ~ /retransmit/; rate 2 per 30s; per ecu1' \
+    --check 'GPS lost: lines payload ~ /GPS fix lost/; count >= 3; per ecu1' \
+    --check 'max temp: lines ecu == ECU2 AND payload ~ /temp=(?<t>[\d.]+) C/; value max; per ecu1' \
+    --check 'crash: lines payload ~ /panic/; exists; per ecu1' \
+    --screenshot "$out/lifecycles-checks.png"
+echo "saved $out/plot.png, $out/library.png, $out/patterns.png and $out/lifecycles-checks.png"
 
 # The README's: the same picks with speed and temperature plotted, and the
 # timeouts query's editor open (a click on its ✎ in the Selection).

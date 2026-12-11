@@ -9,7 +9,7 @@ A **lifecycle** is one run of something: a boot of an ECU, a start of an
 app. nerka finds where each starts and how it ended, and reports where the
 log and the definition disagree.
 
-![a DLT trace of a drive: ECU1's three boots listed with their outcomes and what checks found in each](img/lifecycles-checks.png)
+![a DLT trace of a drive: ECU1's three boots in the Signals panel, each with its duration, its outcome (planned, crash, open) and the issues found in it; the Checks pane with five checks, each overall and per boot](img/lifecycles-checks.png)
 
 ## Defining one
 
