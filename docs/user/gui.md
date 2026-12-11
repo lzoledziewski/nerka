@@ -285,7 +285,7 @@ nerka-gui [OPTIONS] [FILE]...
 
 | Option | |
 |---|---|
-| `-q, --query NFD` / `-r, --regex RE` / `-t, --text TEXT` | filter the first tab |
+| `-q, --query NFD` / `-r, --regex RE` / `-t, --text TEXT` | filter the first tab (this wins over the filter of the queries picked with it, which still colour lines and give signals) |
 | `--pack PATH` | load a query pack (file or folder) |
 | `--pick PACK.QUERY`, `--exclude PACK.QUERY`, `--signal-pick PACK.QUERY` | put a library query in the selection (Include, Exclude, Signal); `PACK.QUERY(NAME=VALUE, …)` adds an instance of it (repeat for several) |
 | `--search-pick PACK.QUERY` | put a library query in the Search box |

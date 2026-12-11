@@ -1260,6 +1260,24 @@ impl Tab {
 
     /// Apply the Selection pane: its queries, expanded, go into the Filter
     /// bar and the filter runs. Returns the text to record in the history.
+    /// What the command line gives a tab at start: its selection (`--pick`,
+    /// `--signal-pick`, …) and a Filter box (`-q`, `-r`, `-t`). The box
+    /// given wins over the selection's filter, which would otherwise replace
+    /// it (with signal picks alone: by no filter); the selection still
+    /// colours lines and gives signals.
+    pub(crate) fn start_with(&mut self, ctx: &egui::Context, lib: &Library, picks: Picks, typed: Option<(&str, &str)>) {
+        self.picks = picks;
+        if !self.picks.nodes.is_empty() {
+            self.apply_selection(ctx, lib);
+        }
+        if let Some((tag, pattern)) = typed
+            && self.set_filter(tag, pattern)
+            && self.file.is_some()
+        {
+            self.start_search(ctx);
+        }
+    }
+
     pub(crate) fn apply_selection(&mut self, ctx: &egui::Context, lib: &Library) -> Option<String> {
         self.apply_filter_picks(ctx, lib)
     }

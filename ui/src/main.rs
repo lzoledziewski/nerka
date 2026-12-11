@@ -439,16 +439,9 @@ fn main() -> eframe::Result {
                     );
                     tab.preset = None;
                 }
-                if let (Some((tag, pattern)), Some(tab)) = (&preset, app.tabs.last_mut())
-                    && moved.is_none()
-                {
-                    tab.set_filter(tag, pattern);
-                }
                 if let Some(tab) = app.tabs.last_mut().filter(|_| moved.is_none()) {
-                    tab.picks = picks.clone();
-                    if !picks.nodes.is_empty() {
-                        tab.apply_selection(&cc.egui_ctx, &app.library);
-                    }
+                    let typed = preset.as_ref().map(|(tag, pattern)| (*tag, pattern.as_str()));
+                    tab.start_with(&cc.egui_ctx, &app.library, picks.clone(), typed);
                     for id in &searches {
                         tab.search_for(&cc.egui_ctx, &app.library, &Target::Library(id.clone()), true);
                     }
@@ -6731,6 +6724,44 @@ v=60
 
     /// Issue #8: a selection of only signal queries leaves the filter
     /// empty; their colours still go on the lines they match.
+    #[test]
+    fn a_filter_given_at_start_wins_over_the_selections() {
+        let dir = std::env::temp_dir().join(format!("nerka-gui-startfilter-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("app.log");
+        std::fs::write(&log, LOG).unwrap();
+        let mut lib = Library::new();
+        lib.add(pack::parse_pack("vision.nerka-pack", PACK).unwrap()).unwrap();
+        let ctx = egui::Context::default();
+        let picks = |id: &str, role| {
+            let mut p = Picks::default();
+            p.add(&lib, id, role, None);
+            p.light_source(id);
+            p
+        };
+
+        // `--signal-pick … -q …`: signal picks alone used to leave no filter.
+        let mut tab = Tab::open(&ctx, log.clone(), &SearchPrefs::default());
+        tab.start_with(&ctx, &lib, picks("vision.timeouts", Use::Signal), Some(("query", "level >= ERROR")));
+        settle(&mut tab, &ctx);
+        assert_eq!(tab.result().expect("the -q filter").lines, [1, 2, 4, 5]);
+        // Still coloured by the pick, among the lines kept.
+        assert_eq!(tab.line_colors().expect("line colours").1.lines, [5]);
+
+        // `--pick … -q …`: the box given, not the picks' expansion.
+        let mut tab = Tab::open(&ctx, log.clone(), &SearchPrefs::default());
+        tab.start_with(&ctx, &lib, picks("vision.drops", Use::Include), Some(("text", "timeout")));
+        settle(&mut tab, &ctx);
+        assert_eq!(tab.result().expect("the -t filter").lines, [3, 5]);
+
+        // Picks alone filter as before.
+        let mut tab = Tab::open(&ctx, log, &SearchPrefs::default());
+        tab.start_with(&ctx, &lib, picks("vision.drops", Use::Include), None);
+        settle(&mut tab, &ctx);
+        assert_eq!(tab.result().expect("the picks' filter").lines, [0, 1, 2]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn signal_picks_colour_lines_without_a_filter() {
         let dir = std::env::temp_dir().join(format!("nerka-gui-sigcolours-{}", std::process::id()));
