@@ -69,6 +69,15 @@ how often.
 - **In queries:** `@ecu1` is the number of the lifecycle a line is in:
   `@ecu1 == 2 AND ecu == GW` is GW's lines during ECU1's second boot;
   `@ecu1.event` is a line where one starts.
+- **Time into a lifecycle:** `@ecu1.elapsed` is how many seconds a line is
+  after its lifecycle's first line, `@ecu1.remaining` how many before its
+  last line (none after it): `@ecu1.elapsed <= 12s` is the first 12 s of
+  every boot, `@ecu1.remaining <= 10s` the last 10 s of each. A crash 12 s
+  into a boot: in the Patterns window's **⚖ Compare**, A every `crash`
+  lifecycle, B every `planned` one, and **Only** `@ecu1.elapsed <= 12.5s`
+  compare the same 12.5 s of each ([How long a state
+  lasts](signals.md#how-long-a-state-lasts)). The line window (`Enter`)
+  shows both for the line.
 - **Signals per lifecycle:** `ota(s):enum:per(ecu1):default(idle)=…`
   resets at each start ([Signals](signals.md)), so a state doesn't leak
   from one boot into the next.

@@ -4,7 +4,7 @@ Snapshot of where the project stands. Update this file whenever the state change
 
 Kept short, so that it reads in one go (review 2026-11-09, R4: the read stopped before "Decisions pending"). When the state changes, update it here and add a dated line at the top of `history.md`.
 
-_Last update: 2026-12-03 (0.4.0 prepared, a release: the CLI using the saved settings, `nerka summary`, presets naming checks, lifecycles and signals per tab, recent sessions, the plot per window, a file's lines the same to queries alone and beside others; the findings chosen by the owner fixed, the other S2s accepted for it). The updates before it, each with its date, are in `history.md` (review 2026-11-28, R31: this line grew with each one)._
+_Last update: 2026-12-11 (time in a state, `@x.elapsed` / `@x.remaining`). The updates before it, each with its date, are in `history.md` (review 2026-11-28, R31: this line grew with each one)._
 
 **Where the rest is:**
 - `docs/user/` (home `docs/index.md`): the user guide, shipped and on GitHub Pages; this folder (`docs/dev/`) is the ledger. What goes where: CLAUDE.md → "Documentation".

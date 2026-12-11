@@ -42,7 +42,10 @@ words.
   opens the line window: for DLT and captures the header fields as a grid,
   then the message with its own line breaks and tabs; **Copy message** /
   **Copy line**; the line's signals, a value that changed what was held
-  before it coloured, with what it was (`was 10`). Long lines also scroll
+  before it coloured, with what it was (`was 10`), and for a lifecycle or
+  an enum state how long it has lasted and has left (`+12.31 s from its
+  start · 361.40 s to its end`, [How long a state
+  lasts](signals.md#how-long-a-state-lasts)). Long lines also scroll
   sideways (Shift+wheel, ← / →).
 - **Records** (the tab's menu → **Records…**, [Multi-line
   records](formats.md#multi-line-records)): a record of several lines is

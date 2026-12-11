@@ -4178,6 +4178,42 @@ query timeouts  labels: vision
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The line window says how long an enum state has lasted and has
+    /// left (`.elapsed`, `.remaining`); a number's doesn't.
+    #[test]
+    fn the_line_window_says_how_long_a_state_lasts() {
+        let dir = std::env::temp_dir().join(format!("nerka-gui-elapsed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("app.log");
+        std::fs::write(
+            &log,
+            "2025-10-18 10:00:00 gear=P v=1
+2025-10-18 10:00:10 gear=D v=2
+2025-10-18 10:00:20 gear=D v=3
+2025-10-18 10:00:22.5 x
+2025-10-18 10:00:40 gear=N
+",
+        )
+        .unwrap();
+        let ctx = egui::Context::default();
+        let mut tab = Tab::open(&ctx, log, &SearchPrefs::default());
+        settle(&mut tab, &ctx);
+        tab.signals.set(nerka_core::SignalDef::parse_spec(r"gear:enum=/gear=(?<gear>\w)/").unwrap());
+        tab.signals.set(nerka_core::SignalDef::parse_spec(r"v=/v=(?<v>\d+)/").unwrap());
+        tab.signals_changed(&ctx);
+        settle(&mut tab, &ctx);
+        let s = tab.line_signals(3, &[]);
+        let gear = s.iter().find(|s| s.name == "gear").unwrap();
+        // D since line 2 (the D again on line 3 doesn't start it again), N at 40 s.
+        assert_eq!((gear.elapsed, gear.remaining), (Some(12.5), Some(17.5)));
+        assert_eq!(gear.timing_text(), "for 12.50 s · 17.50 s more");
+        let v = s.iter().find(|s| s.name == "v").unwrap();
+        assert_eq!((v.elapsed, v.remaining, v.timing_text().as_str()), (None, None, ""));
+        let last = tab.line_signals(4, &[]);
+        assert_eq!(last.iter().find(|s| s.name == "gear").unwrap().timing_text(), "for 0.00 s");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn the_line_window_lists_signals_and_follows_the_selection() {
         let dir = std::env::temp_dir().join(format!("nerka-gui-detail-{}", std::process::id()));

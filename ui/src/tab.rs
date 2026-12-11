@@ -1684,6 +1684,9 @@ impl Tab {
                 value: None,
                 from: None,
                 before: None,
+                elapsed: None,
+                remaining: None,
+                lifecycle: d.as_lifecycle().is_some(),
             };
             if d.is_from_source() {
                 let value = d
@@ -1708,7 +1711,22 @@ impl Tab {
                     } else {
                         None
                     };
-                    out.push(LineSignal { value: Some(d.format(v)), from: Some(row), before, ..base })
+                    // Time in a state: lifecycles and enum states (a number
+                    // changes too often to say much).
+                    let (elapsed, remaining) = if base.lifecycle || d.kind() == nerka_core::SignalKind::Enum {
+                        let t = |v| d.timing(&series, &*file, line, v);
+                        (t(nerka_core::SignalView::Elapsed), t(nerka_core::SignalView::Remaining))
+                    } else {
+                        (None, None)
+                    };
+                    out.push(LineSignal {
+                        value: Some(d.format(v)),
+                        from: Some(row),
+                        before,
+                        elapsed,
+                        remaining,
+                        ..base
+                    })
                 }
                 None => out.push(base),
             }
@@ -1736,6 +1754,9 @@ impl Tab {
                     from: value.as_ref().map(|_| line),
                     before: value.clone(),
                     value,
+                    elapsed: None,
+                    remaining: None,
+                    lifecycle: false,
                 });
             }
         }

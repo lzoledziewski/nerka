@@ -38,9 +38,29 @@ pub(crate) struct LineSignal {
     /// An event: the value held before this line (`None`: its first, or a
     /// signal without a state before, as the line's own fields).
     pub(crate) before: Option<String>,
+    /// Seconds into its state and until it ends (`@x.elapsed`,
+    /// `@x.remaining`), for lifecycles and enum states.
+    pub(crate) elapsed: Option<f64>,
+    pub(crate) remaining: Option<f64>,
+    /// A lifecycle: its state is a run of the device.
+    pub(crate) lifecycle: bool,
 }
 
 impl LineSignal {
+    /// How long the line is into its state and before it ends, as the
+    /// window says it: a lifecycle's from its start and to its last line.
+    pub(crate) fn timing_text(&self) -> String {
+        let s = |x: f64| format!("{x:.2} s");
+        match (self.elapsed, self.remaining, self.lifecycle) {
+            (Some(e), Some(r), true) => format!("+{} from its start · {} to its end", s(e), s(r)),
+            (Some(e), None, true) => format!("+{} from its start", s(e)),
+            (Some(e), Some(r), false) => format!("for {} · {} more", s(e), s(r)),
+            (Some(e), None, false) => format!("for {}", s(e)),
+            (None, Some(r), _) => format!("{} more", s(r)),
+            (None, None, _) => String::new(),
+        }
+    }
+
     /// An event whose value differs from the one held before it (its first
     /// event too: nothing was held).
     pub(crate) fn changed(&self, line: LineNo) -> bool {
@@ -66,7 +86,7 @@ pub(crate) fn signals_section(ui: &mut egui::Ui, line: LineNo, signals: &[LineSi
             // A value that changed what was held is coloured, with what it
             // was (owner, 2026-11-25); the same value again stays plain.
             let changed_color = ui.visuals().warn_fg_color;
-            egui::Grid::new("line-detail-signals-grid").num_columns(4).spacing([12.0, 2.0]).striped(true).show(
+            egui::Grid::new("line-detail-signals-grid").num_columns(5).spacing([12.0, 2.0]).striped(true).show(
                 ui,
                 |ui| {
                     for s in &events {
@@ -83,6 +103,7 @@ pub(crate) fn signals_section(ui: &mut egui::Ui, line: LineNo, signals: &[LineSi
                             ui.monospace(value);
                             ui.weak("");
                         }
+                        timing_label(ui, s);
                         ui.weak(format!("{} · {}", s.kind, s.origin));
                         ui.end_row();
                     }
@@ -98,7 +119,7 @@ pub(crate) fn signals_section(ui: &mut egui::Ui, line: LineNo, signals: &[LineSi
                 .id_salt("line-detail-held")
                 .default_open(false)
                 .show(ui, |ui| {
-                    egui::Grid::new("line-detail-held-grid").num_columns(4).spacing([12.0, 2.0]).striped(true).show(
+                    egui::Grid::new("line-detail-held-grid").num_columns(5).spacing([12.0, 2.0]).striped(true).show(
                         ui,
                         |ui| {
                             for s in &held {
@@ -111,6 +132,7 @@ pub(crate) fn signals_section(ui: &mut egui::Ui, line: LineNo, signals: &[LineSi
                                 {
                                     goto = Some(from);
                                 }
+                                timing_label(ui, s);
                                 ui.weak(format!("{} · {}", s.kind, s.origin));
                                 ui.end_row();
                             }
@@ -119,6 +141,24 @@ pub(crate) fn signals_section(ui: &mut egui::Ui, line: LineNo, signals: &[LineSi
                 });
         });
     goto
+}
+
+/// A signal's time in its state, with the query that finds it on hover.
+fn timing_label(ui: &mut egui::Ui, s: &LineSignal) {
+    let text = s.timing_text();
+    if text.is_empty() {
+        ui.label("");
+        return;
+    }
+    let what = if s.lifecycle {
+        "since its start, and until its last line"
+    } else {
+        "since the value last changed, and until it changes"
+    };
+    ui.weak(text).on_hover_text(format!(
+        "Seconds {what}: @{0}.elapsed and @{0}.remaining in queries (@{0}.elapsed <= 12s)",
+        s.name
+    ));
 }
 
 /// Every field `file` supplies for `line`: name, value as text (`None`

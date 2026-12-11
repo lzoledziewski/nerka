@@ -64,7 +64,7 @@ use crate::time::{TIME_OF_DAY_END, format_time, parse_time};
 use crate::{LineNo, LogSource, Progress};
 use rayon::prelude::*;
 use regex::bytes::Regex;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 mod collect;
 
@@ -187,6 +187,13 @@ pub enum SignalView {
     Event,
     /// An event that changed the state (`@x.changed`).
     Changed,
+    /// Seconds since the state at the row began: its value's last change,
+    /// a start of the lifecycle it is bound to, or of its file
+    /// (`@x.elapsed`); for a lifecycle, since its start.
+    Elapsed,
+    /// Seconds until the state changes again (`@x.remaining`); for a
+    /// lifecycle, until its last line.
+    Remaining,
 }
 
 impl SignalView {
@@ -195,6 +202,8 @@ impl SignalView {
             "state" => Some(SignalView::State),
             "event" => Some(SignalView::Event),
             "changed" => Some(SignalView::Changed),
+            "elapsed" => Some(SignalView::Elapsed),
+            "remaining" => Some(SignalView::Remaining),
             _ => None,
         }
     }
@@ -371,6 +380,40 @@ pub struct SignalSeries {
     life: Option<Arc<Lifecycles>>,
     /// The state where no event set it (in its lifecycle, or its file).
     default: Option<SignalValue>,
+    /// Where its states start, made once ([`Self::runs`]); shared by its
+    /// clones (the cache's and a query's).
+    runs: Arc<OnceLock<Runs>>,
+}
+
+/// Where each state of a signal starts in a source, and when, for
+/// `.elapsed` and `.remaining` (owner, 2026-12-11: from the value's last
+/// change, not its last event). A state starts where the value changes,
+/// where a lifecycle the signal is bound to starts, and where a file starts
+/// (a state doesn't carry into the next one); one no event set (without a
+/// default) has no value.
+#[derive(Debug, Default)]
+pub struct Runs {
+    /// Rows of the whole source, ascending.
+    starts: Vec<LineNo>,
+    /// The time of each start's row, if it has one.
+    times: Vec<Option<f64>>,
+    /// Whether the state has a value.
+    valued: Vec<bool>,
+}
+
+impl Runs {
+    /// Seconds row `row` (at time `t`) is into its state (`Elapsed`), or
+    /// before the next one starts (`Remaining`; none after the last).
+    pub fn at(&self, row: LineNo, t: f64, view: SignalView) -> Option<f64> {
+        let i = self.starts.partition_point(|&s| s <= row).checked_sub(1)?;
+        if !self.valued[i] {
+            return None;
+        }
+        match view {
+            SignalView::Remaining => Some(self.times.get(i + 1).copied().flatten()? - t),
+            _ => Some(t - self.times[i]?),
+        }
+    }
 }
 
 impl SignalSeries {
@@ -382,6 +425,56 @@ impl SignalSeries {
             return Some((i, row - self.parts[i].0));
         }
         self.parts.iter().position(|p| p.1 == key).map(|i| (i, row))
+    }
+
+    /// Row `line` of `src` (the whole source or one of its files, as the
+    /// engine scans them) as a row of the whole source.
+    pub fn whole_row(&self, src: &dyn LogSource, line: LineNo) -> Option<LineNo> {
+        let (p, local) = self.locate_part(source_key(src), line)?;
+        Some(self.parts[p].0 + local)
+    }
+
+    /// Where its states start ([`Runs`]), made once from `source`, the
+    /// whole source it was collected from; `None` if they aren't made yet
+    /// and `source` is one of its files.
+    pub fn runs(&self, source: &dyn LogSource) -> Option<&Runs> {
+        if let Some(r) = self.runs.get() {
+            return Some(r);
+        }
+        if source_key(source) != self.key {
+            return None;
+        }
+        Some(self.runs.get_or_init(|| self.make_runs(source)))
+    }
+
+    fn make_runs(&self, source: &dyn LogSource) -> Runs {
+        // Bound to a lifecycle, a state carries over into the next file
+        // once one has started; before that, and unbound, it doesn't.
+        let mut resets: Vec<LineNo> = match &self.life {
+            Some(l) => {
+                let first = l.lives.first().map_or(LineNo::MAX, |x| x.first);
+                let files = self.parts.iter().map(|p| p.0).filter(|&r| r < first);
+                files.chain(l.lives.iter().map(|x| x.first)).collect()
+            }
+            None => self.parts.iter().map(|p| p.0).collect(),
+        };
+        resets.sort_unstable();
+        resets.dedup();
+        let mut rows: Vec<LineNo> = self.iter().map(|(r, _)| r).chain(resets.iter().copied()).collect();
+        rows.sort_unstable();
+        rows.dedup();
+        let mut runs = Runs::default();
+        let mut last: Option<SignalValue> = None;
+        for r in rows {
+            let now = self.state_at(r).map(|(_, v)| v.to_value());
+            if runs.starts.is_empty() || now != last || resets.binary_search(&r).is_ok() {
+                runs.starts.push(r);
+                runs.times.push(source.time(r));
+                runs.valued.push(now.is_some());
+                last = now;
+            }
+        }
+        runs
     }
 
     /// The lifecycles it is bound to.
@@ -421,8 +514,12 @@ impl SignalSeries {
         let default = self.default.as_ref().map(SignalValue::as_ref);
         let bound = self.bound(p, local);
         Some(match (view, bound) {
-            (SignalView::State, None) => view_at(ev, local, view).or(default),
-            (SignalView::State, Some(first)) => self.state_since(p, local, first, true).map(|x| x.1).or(default),
+            (SignalView::State | SignalView::Elapsed | SignalView::Remaining, None) => {
+                view_at(ev, local, SignalView::State).or(default)
+            }
+            (SignalView::State | SignalView::Elapsed | SignalView::Remaining, Some(first)) => {
+                self.state_since(p, local, first, true).map(|x| x.1).or(default)
+            }
             (SignalView::Event, _) => view_at(ev, local, view),
             (SignalView::Changed, None) => view_at(ev, local, view),
             (SignalView::Changed, Some(first)) => {
@@ -521,7 +618,13 @@ impl SignalSeries {
                 (*first, *key, Arc::new(ev.within(&local)))
             })
             .collect();
-        SignalSeries { key: self.key, parts, life: self.life.clone(), default: self.default.clone() }
+        SignalSeries {
+            key: self.key,
+            parts,
+            life: self.life.clone(),
+            default: self.default.clone(),
+            runs: Default::default(),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -532,7 +635,7 @@ impl SignalSeries {
 /// Look up `row` of the source `key` in `events`: the value of `view`.
 pub(crate) fn view_at(events: &Events, row: LineNo, view: SignalView) -> Option<ValueRef<'_>> {
     match view {
-        SignalView::State => events.state(row).map(|i| events.get(i).1),
+        SignalView::State | SignalView::Elapsed | SignalView::Remaining => events.state(row).map(|i| events.get(i).1),
         SignalView::Event => events.event(row).map(|i| events.get(i).1),
         SignalView::Changed => events.event(row).filter(|&i| events.changed(i)).map(|i| events.get(i).1),
     }
@@ -933,6 +1036,29 @@ impl SignalDef {
         }
     }
 
+    /// Seconds `line` of `src` is into its state (`Elapsed`), or before
+    /// it ends (`Remaining`), from `series` (this signal's, in `src` or the
+    /// whole source `src` belongs to): for a lifecycle, from its first line
+    /// to its last own line (none after it); else from the value's last
+    /// change to the next ([`Runs`]). None without a time or a state, and
+    /// for other views.
+    pub fn timing(&self, series: &SignalSeries, src: &dyn LogSource, line: LineNo, view: SignalView) -> Option<f64> {
+        if !matches!(view, SignalView::Elapsed | SignalView::Remaining) {
+            return None;
+        }
+        let t = src.time(line)?;
+        let row = series.whole_row(src, line)?;
+        if self.as_lifecycle().is_some() {
+            let (_, life) = series.lifecycles()?.at(row)?;
+            return match view {
+                SignalView::Remaining if row > life.last => None,
+                SignalView::Remaining => Some(life.last_time? - t),
+                _ => Some(t - life.first_time?),
+            };
+        }
+        series.runs(src)?.at(row, t, view)
+    }
+
     /// The lifecycle, for one made by [`Self::lifecycle`].
     pub fn as_lifecycle(&self) -> Option<&Arc<LifecycleDef>> {
         match &self.builtin {
@@ -1196,13 +1322,19 @@ impl SignalDef {
         match &self.builtin {
             // Every line is an event: the source answers directly.
             Builtin::Time | Builtin::Line => {
-                return Ok(SignalSeries { key: source_key(source), parts, life: None, default: None });
+                return Ok(SignalSeries {
+                    key: source_key(source),
+                    parts,
+                    life: None,
+                    default: None,
+                    runs: Default::default(),
+                });
             }
             // Events where lifecycles start, or the check's occurrences.
             Builtin::Life(_) | Builtin::Check(_) => {
                 let parts = self.built_parts(source, life.as_ref());
                 let default = if matches!(self.builtin, Builtin::Check(_)) { default } else { None };
-                return Ok(SignalSeries { key: source_key(source), parts, life, default });
+                return Ok(SignalSeries { key: source_key(source), parts, life, default, runs: Default::default() });
             }
             Builtin::No => {}
         }
@@ -1215,7 +1347,7 @@ impl SignalDef {
             }
             None => parts.push((0, source_key(source), self.events(source, progress)?)),
         }
-        Ok(SignalSeries { key: source_key(source), parts, life, default })
+        Ok(SignalSeries { key: source_key(source), parts, life, default, runs: Default::default() })
     }
 
     /// Why it has no series on `source` and won't get one: the lifecycle
@@ -1240,7 +1372,13 @@ impl SignalDef {
             .into_iter()
             .map(|(first, _, key)| self.cached(key).map(|ev| (first, key, ev)))
             .collect::<Option<Vec<_>>>()?;
-        Some(SignalSeries { key: source_key(source), parts, life, default: self.default.clone() })
+        Some(SignalSeries {
+            key: source_key(source),
+            parts,
+            life,
+            default: self.default.clone(),
+            runs: Default::default(),
+        })
     }
 
     /// Progress units [`Self::series`] still has to do on `source`.

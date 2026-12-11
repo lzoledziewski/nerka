@@ -21,7 +21,14 @@ DUR     := NUMBER [ ms | s | m | h ]  -- default seconds
 FIELD   := raw | level | WORD         -- WORD: a field the source supplies
 SIGNAL  := "@" NAME [ "." VIEW ]      -- a signal the tab defines
 VIEW    := state | event | changed    -- default state; event and
-                                         changed may stand alone
+         | elapsed | remaining          changed may stand alone; elapsed
+                                         and remaining are seconds into the
+                                         state (since the value last
+                                         changed; a lifecycle: since its
+                                         start) and until it changes (a
+                                         lifecycle: until its last line),
+                                         compared with a DUR: @ecu1.elapsed
+                                         <= 12s
 OP      := == | != | >= | <= | > | < | ~ | !~
 VALUE   := REGEX | STRING | WORD      -- numbers are WORDs: 42, 0x2a
 REGEX   := /pattern/flags             -- flags: i (ignore case); a slash

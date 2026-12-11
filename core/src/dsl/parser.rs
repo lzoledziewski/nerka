@@ -100,7 +100,10 @@ impl<'a> Lexer<'a> {
                 let vlen = after.find(|ch: char| !ch.is_ascii_alphabetic()).unwrap_or(after.len());
                 let vpos = self.pos + 1;
                 view = SignalView::parse(&after[..vlen]).ok_or_else(|| DslError {
-                    msg: format!("unknown signal view '.{}' (state, event, changed)", &after[..vlen]),
+                    msg: format!(
+                        "unknown signal view '.{}' (state, event, changed, elapsed, remaining)",
+                        &after[..vlen]
+                    ),
                     pos: vpos,
                 })?;
                 self.pos = vpos + vlen;
