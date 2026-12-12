@@ -15,7 +15,7 @@ name = "nerka"
 path = "src/main.rs"
 
 [dependencies]
-nerka-core.workspace = true
+nerka-core = { workspace = true, features = ["args"] }
 clap.workspace = true
 anyhow.workspace = true
 

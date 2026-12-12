@@ -570,7 +570,7 @@ pub(crate) fn cmd_search(
     let pattern = if picks.is_empty() { args.first().cloned() } else { None };
     let files: Vec<PathBuf> = args.iter().skip(usize::from(pattern.is_some())).map(PathBuf::from).collect();
     if !picks.is_empty() && !files.is_empty() && !files[0].exists() {
-        anyhow::bail!("give either a PATTERN or pack picks (-q, -l, -x, -X), not both");
+        anyhow::bail!("give either a PATTERN or pack picks (--pick, -l, -x, -X), not both");
     }
     if files.is_empty() {
         anyhow::bail!("missing FILE (search PATTERN FILE…, or search FILE… with pack picks)");
@@ -592,7 +592,7 @@ pub(crate) fn cmd_search(
             if ignore_case || fixed || invert {
                 anyhow::bail!("-i, -F and -v apply to a PATTERN, not to pack picks");
             }
-            let e = picks.expand(&library(run, packs)?)?;
+            let e = expand(&picks, &library(run, packs)?)?;
             let names: Vec<String> = e.parts_with(Role::Include).map(|p| p.query.clone()).collect();
             found = run_search_within(run, &files, within.as_deref(), e.search_set()?, &names, &o, &mut out)? > 0;
         }
@@ -772,9 +772,9 @@ pub(crate) fn cmd_expand(
     out: &mut impl Write,
 ) -> Result<()> {
     if picks.is_empty() {
-        anyhow::bail!("nothing picked: use -q ID, -l LABEL, -r ID, -R LABEL, -x ID or -X LABEL");
+        anyhow::bail!("nothing picked: use --pick ID, -l LABEL, --require ID, -R LABEL, -x ID or -X LABEL");
     }
-    let e = picks.expand(&library(run, packs)?)?;
+    let e = expand(&picks, &library(run, packs)?)?;
     writeln!(out, "{}", e.nfd)?;
     if parts {
         for p in &e.parts {

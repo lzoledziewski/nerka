@@ -399,6 +399,27 @@ fn search_like_grep() {
     assert_eq!(out(&o), "2\n");
 }
 
+/// Owner, 2026-12-12: `-q` is the filter, in nerka as in nerka-gui (`--in`
+/// is the same); a library query is picked with `--pick`, as in the GUI.
+#[test]
+fn q_is_the_filter_and_pick_a_library_query() {
+    let d = dir("shared-args");
+    let f = log_file(&d);
+    let o = nerka(&["search", "-q", "level >= ERROR", "-c", "timeout", s(&f)]);
+    assert_eq!(out(&o), "2\n");
+    let o = nerka(&["search", "--query", "level >= ERROR", "-c", "timeout", s(&f)]);
+    assert_eq!(out(&o), "2\n");
+    let pack = d.join("net.nerka-pack");
+    std::fs::write(&pack, "pack net\nquery timeouts  labels: net\n    /timeout/\n").unwrap();
+    let picked = nerka(&["--pack", s(&pack), "expand", "--pick", "net.timeouts"]);
+    assert_eq!(out(&picked), "(/timeout/)\n");
+    let labelled = nerka(&["--pack", s(&pack), "expand", "--pick-label", "net"]);
+    assert_eq!(out(&labelled), out(&picked));
+    // The old `-r ID` (require) is gone: an error, not a silent filter.
+    let o = nerka(&["--pack", s(&pack), "expand", "-r", "net.timeouts"]);
+    assert_eq!(o.status.code(), Some(2));
+}
+
 #[test]
 fn lines_prints_a_one_based_range() {
     let d = dir("lines");
@@ -1265,7 +1286,7 @@ fn several_values_of_a_parameter_on_the_command_line() {
         s(&pack),
         "expand",
         "--parts",
-        "-q",
+        "--pick",
         "cam.slow",
         "-x",
         "cam.drops",

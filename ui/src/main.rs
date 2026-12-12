@@ -12,6 +12,7 @@
 //!     nerka-gui app.log --regex 'timeout|refused'
 //!     nerka-gui --new-window --name 'OTA crash' trace.dlt   (else files go to the window focused last)
 //!     nerka-gui app.log --pack packs/ --pick vision.cam_scope --search-pick vision.frame_drops --param cam=CAM1 --highlight vision.cam_scope
+//! Options: `nerka-gui --help` (ui/src/args.rs; those shared with nerka in core/src/args.rs).
 //! Keys: Ctrl+F filter · Enter run · n/N next/prev search hit · Ctrl+G go to
 //! line (the nearest kept line when filtered) · Ctrl+Shift+L library
 //! · m toggle bookmark · b/B next/prev bookmark · Ctrl+C copy selection
@@ -32,6 +33,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent;
+mod args;
 mod bundles;
 mod checks;
 mod chips;
@@ -90,252 +92,120 @@ use std::time::Duration;
 use tab::*;
 use view::{Columns, Highlight, NoteMode, SearchMarks, ViewOutput, ViewState, log_view};
 
-/// `nerka-gui --help`.
-const USAGE: &str = "\
-Usage: nerka-gui [OPTIONS] [FILE]...
-
-Opens log files (several: one view) in a window. With only files given, a
-nerka window already open takes them.
-
-Options:
-  -q, --query NFD          Filter with a query
-  -r, --regex RE           Filter with a regex
-  -t, --text TEXT          Filter with plain text
-      --pack PATH          Load a library pack (file or folder)
-      --pick PACK.QUERY    Select a library query (Include)
-      --exclude PACK.QUERY Select a library query (Exclude)
-      --signal-pick PACK.QUERY  Select a library query (Signal)
-      --search-pick PACK.QUERY  Put a library query in the Search box
-      --highlight NFD      Colour the lines a query matches
-      --param NAME=VALUE   A library parameter's value (again: another value, an
-                           instance of each query using it)
-      --library            Show the library
-      --signal SPEC        A signal for this session (as `nerka --signal`)
-      --lifecycle SPEC     A lifecycle for this session (as `nerka --lifecycle`)
-      --check SPEC         A check for this session (as `nerka --check`)
-      --plot NAME          Plot a signal
-      --plot-window        The plot in a window of its own
-      --patterns           Open the Patterns window and run it
-      --marker NAME=VALUE[:LABEL]  A horizontal line in a plotted lane
-      --cursor TIME        A time cursor in the plot
-      --fibex FILE         FIBEX file for DLT non-verbose messages
-      --new-window         A new window, even if one is open
-      --name NAME          The window's name
-      --restore            Open the newest recent session (a window is kept
-                           as one when it closes: 🕘 Recent)
-      --session FILE       Open a session file (*.nerka-session)
-      --screenshot PATH    Once loaded and drawn, save the window as a PNG
-                           and close (checks and CI); the plot's own window
-                           goes to PATH-plot.png, the Patterns window to
-                           PATH-patterns.png
-  -h, --help               This text
-  -V, --version            The version
-";
-
 fn main() -> eframe::Result {
-    let mut initial: Vec<PathBuf> = Vec::new();
+    use clap::Parser;
+    let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let cli = match args::GuiArgs::try_parse_from(std::iter::once("nerka-gui".into()).chain(raw.iter().cloned())) {
+        Ok(a) => a,
+        // A release build on Windows has no console of its own: `console`
+        // finds the one it was started from.
+        Err(e) => {
+            let text = e.render().to_string();
+            match e.kind() {
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion => {
+                    console::print(&text);
+                    return Ok(());
+                }
+                _ => {
+                    console::error(&text);
+                    std::process::exit(2);
+                }
+            }
+        }
+    };
     // (history tag, pattern): the same tags the search history uses.
-    let mut preset: Option<(&str, String)> = None;
+    let preset = cli.filter();
+    let initial = cli.files.clone();
     // Library options: packs to load, selected queries and parameters for
-    // every file.
-    let (mut packs, mut show_library) = (Vec::new(), false);
-    let mut startup: Vec<(Use, String)> = Vec::new();
-    let mut searches: Vec<String> = Vec::new();
-    let mut highlight: Vec<String> = Vec::new();
-    let mut params = std::collections::BTreeMap::new();
+    // every file; a label's queries are known once the library is loaded.
+    let (packs, show_library) = (cli.spec.pack.clone(), cli.library);
+    let picked = &cli.picks;
+    let startup: Vec<(Use, String)> = [
+        (Use::Include, &picked.pick),
+        (Use::Require, &picked.require),
+        (Use::Exclude, &picked.exclude),
+        (Use::Signal, &cli.signal_pick),
+    ]
+    .into_iter()
+    .flat_map(|(role, ids)| ids.iter().map(move |id| (role, id.clone())))
+    .collect();
+    let labels: Vec<(Use, String)> = [
+        (Use::Include, &picked.pick_label),
+        (Use::Require, &picked.require_label),
+        (Use::Exclude, &picked.exclude_label),
+    ]
+    .into_iter()
+    .flat_map(|(role, ls)| ls.iter().map(move |l| (role, l.clone())))
+    .collect();
+    let searches = cli.search_pick.clone();
+    let highlight = cli.highlight.clone();
+    // A --signal, --lifecycle, --check or --param that doesn't parse: said on
+    // the terminal and in a window (a release build on Windows has no console
+    // of its own, so eprintln! went nowhere; a tab's status hid the app's).
+    let mut spec_errors: Vec<String> = Vec::new();
+    // Again for a name: another value (instances).
+    let params: std::collections::BTreeMap<String, Vec<(String, bool)>> = match picked.values() {
+        Ok(v) => v.into_iter().map(|(k, vs)| (k, vs.into_iter().map(|p| (p.value, p.raw)).collect())).collect(),
+        Err(e) => {
+            spec_errors.push(format!("--param: {e}"));
+            Default::default()
+        }
+    };
     // `--signal SPEC` (as for the CLI): signals for this session (saved
     // with the others once the Signals panel changes them).
     let mut signals = Signals::default();
+    for spec in &cli.spec.signal {
+        match nerka_core::SignalDef::parse_spec(spec) {
+            Ok(d) => signals.set(d),
+            Err(e) => spec_errors.push(format!("--signal {spec}: {e}")),
+        }
+    }
+    // A lifecycle is a signal (`@name`): this session's, as with --signal,
+    // so a CLI command line's `per(NAME)` works here too.
+    for spec in &cli.spec.lifecycle {
+        match nerka_core::lifecycle::LifecycleDef::parse_spec(spec) {
+            Ok(d) => signals.set(nerka_core::SignalDef::lifecycle(d)),
+            Err(e) => spec_errors.push(format!("--lifecycle {spec}: {}", e.at(spec))),
+        }
+    }
     // Checks given with --check: this session only (not saved unless edited).
     let mut startup_checks = nerka_core::check::Checks::default();
-    // A --signal, --lifecycle or --check that doesn't parse: said on the
-    // terminal and in a window (a release build on Windows has no console
-    // of its own, so eprintln! went nowhere; a tab's status hid the app's).
-    let mut spec_errors: Vec<String> = Vec::new();
-    // `--plot NAME`: plot these signals.
-    let mut plotted: Vec<String> = Vec::new();
-    // `--fibex FILE`: FIBEX files for DLT non-verbose messages.
-    let mut fibex: Vec<PathBuf> = Vec::new();
-    // `--cursor TIME`: time cursors in the plot.
-    let mut cursors: Vec<f64> = Vec::new();
-    // `--marker NAME=VALUE[:LABEL]`: horizontal lines in a plotted lane.
-    let mut markers: Vec<(String, plot::Marker)> = Vec::new();
-    // `--plot-window`: the plot starts in a window of its own.
-    let mut plot_window = false;
-    // `--patterns`: the Patterns window opens and runs once the file is read.
-    let mut patterns_at_start = false;
-    // `--screenshot PATH`: the window as a PNG once loaded, then close.
-    let mut screenshot: Option<PathBuf> = None;
-    let (mut window_name, mut preset_file) = (None, None);
-    // `--restore` (the newest recent session) or `--session FILE`.
-    let (mut restore_last, mut session_file) = (false, None);
-    // Options given (anything but files): with none, a running window opens
-    // the files (review 2026-11-09, R7: an option left out of a list of
-    // them handed the files over and dropped the option).
-    let mut options_given = 0usize;
-    let mut args = std::env::args_os().skip(1);
-    while let Some(a) = args.next() {
-        options_given += 1;
-        let mut value = || args.next().map(|v| v.to_string_lossy().into_owned()).unwrap_or_default();
-        let tag = match a.to_str() {
-            Some("--help" | "-h") => {
-                console::print(USAGE);
-                return Ok(());
-            }
-            Some("--version" | "-V") => {
-                console::print(&format!("nerka-gui {}\n", env!("CARGO_PKG_VERSION")));
-                return Ok(());
-            }
-            Some("--query" | "-q") => "query",
-            Some("--regex" | "-r") => "regex",
-            Some("--text" | "-t") => "text",
-            Some("--pack") => {
-                packs.push(PathBuf::from(value()));
-                continue;
-            }
-            Some("--pick") => {
-                startup.push((Use::Include, value()));
-                continue;
-            }
-            Some("--exclude") => {
-                startup.push((Use::Exclude, value()));
-                continue;
-            }
-            Some("--signal-pick") => {
-                startup.push((Use::Signal, value()));
-                continue;
-            }
-            Some("--highlight") => {
-                highlight.push(value());
-                continue;
-            }
-            Some("--search-pick") => {
-                searches.push(value());
-                continue;
-            }
-            Some("--param") => {
-                if let Some((k, v)) = value().split_once('=') {
-                    // Again for a name: another value (instances).
-                    params.entry(k.to_owned()).or_insert_with(Vec::new).push((v.to_owned(), false));
-                }
-                continue;
-            }
-            Some("--library") => {
-                show_library = true;
-                continue;
-            }
-            Some("--plot") => {
-                plotted.push(value());
-                continue;
-            }
-            Some("--fibex") => {
-                fibex.push(PathBuf::from(value()));
-                continue;
-            }
-            Some("--marker") => {
-                // NAME=VALUE[:LABEL]
-                let v = value();
-                let parsed = v.split_once('=').and_then(|(name, rest)| {
-                    let (num, label) = rest.split_once(':').unwrap_or((rest, ""));
-                    Some((name.to_owned(), plot::Marker { value: num.trim().parse().ok()?, label: label.to_owned() }))
-                });
-                match parsed {
-                    Some(m) => markers.push(m),
-                    None => eprintln!("nerka-gui: --marker {v}: expected NAME=VALUE[:LABEL]"),
-                }
-                continue;
-            }
-            Some("--cursor") => {
-                // A time (2026-10-17 10:00:01.5, 10:00:01, seconds) or a line number.
-                match nerka_core::time::parse_time(&value()) {
-                    Some(x) => cursors.push(x),
-                    None => eprintln!("nerka-gui: --cursor: expected a time or a number"),
-                }
-                continue;
-            }
-            Some("--screenshot") => {
-                screenshot = Some(PathBuf::from(value()));
-                continue;
-            }
-            Some("--plot-window") => {
-                plot_window = true;
-                continue;
-            }
-            Some("--patterns") => {
-                patterns_at_start = true;
-                continue;
-            }
-            Some("--signal") => {
-                let spec = value();
-                match nerka_core::SignalDef::parse_spec(&spec) {
-                    Ok(d) => signals.set(d),
-                    Err(e) => spec_errors.push(format!("--signal {spec}: {e}")),
-                }
-                continue;
-            }
-            // A lifecycle is a signal (`@name`): this session's, as with
-            // --signal, so a CLI command line's `per(NAME)` works here too
-            // (review 2026-11-09 R7 e; owner, 2026-11-11: --lifecycle only).
-            Some("--lifecycle") => {
-                let spec = value();
-                match nerka_core::lifecycle::LifecycleDef::parse_spec(&spec) {
-                    Ok(d) => signals.set(nerka_core::SignalDef::lifecycle(d)),
-                    Err(e) => spec_errors.push(format!("--lifecycle {spec}: {}", e.at(&spec))),
-                }
-                continue;
-            }
-            Some("--check") => {
-                let spec = value();
-                match nerka_core::check::CheckDef::parse_spec(&spec) {
-                    Ok(c) => startup_checks.set(c),
-                    Err(e) => spec_errors.push(format!("--check {spec}: {}", e.at(&spec))),
-                }
-                continue;
-            }
-            // An option: the files aren't handed to a running window.
-            Some("--new-window") => continue,
-            Some("--name") => {
-                window_name = Some(value());
-                continue;
-            }
-            // A tab moved from another window: its filter, search and
-            // selection, as a preset file (deleted once read).
-            Some("--restore") => {
-                restore_last = true;
-                continue;
-            }
-            Some("--session") => {
-                session_file = Some(PathBuf::from(value()));
-                continue;
-            }
-            Some("--preset-file") => {
-                preset_file = Some(PathBuf::from(value()));
-                continue;
-            }
-            // `--` ends the options: a file named `-x` follows.
-            Some("--") => {
-                options_given -= 1;
-                initial.extend(args.by_ref().map(PathBuf::from));
-                continue;
-            }
-            // Not a file (R7: `--help` was opened as one).
-            Some(o) if o.starts_with('-') && o.len() > 1 && !Path::new(o).exists() => {
-                console::error(&format!("nerka-gui: unknown option {o}\n\n{USAGE}"));
-                std::process::exit(2);
-            }
-            _ => {
-                options_given -= 1;
-                initial.push(PathBuf::from(a));
-                continue;
-            }
-        };
-        preset = args.next().map(|v| (tag, v.to_string_lossy().into_owned()));
+    for spec in &cli.spec.check {
+        match nerka_core::check::CheckDef::parse_spec(spec) {
+            Ok(c) => startup_checks.set(c),
+            Err(e) => spec_errors.push(format!("--check {spec}: {}", e.at(spec))),
+        }
     }
+    let plotted = cli.plot.clone();
+    let fibex = cli.spec.fibex.clone();
+    // A time (2026-10-17 10:00:01.5, 10:00:01, seconds) or a line number.
+    let mut cursors: Vec<f64> = Vec::new();
+    for c in &cli.cursor {
+        match nerka_core::time::parse_time(c) {
+            Some(x) => cursors.push(x),
+            None => spec_errors.push(format!("--cursor {c}: expected a time or a number")),
+        }
+    }
+    // NAME=VALUE[:LABEL]: horizontal lines in a plotted lane.
+    let mut markers: Vec<(String, plot::Marker)> = Vec::new();
+    for v in &cli.marker {
+        let parsed = v.split_once('=').and_then(|(name, rest)| {
+            let (num, label) = rest.split_once(':').unwrap_or((rest, ""));
+            Some((name.to_owned(), plot::Marker { value: num.trim().parse().ok()?, label: label.to_owned() }))
+        });
+        match parsed {
+            Some(m) => markers.push(m),
+            None => spec_errors.push(format!("--marker {v}: expected NAME=VALUE[:LABEL]")),
+        }
+    }
+    let (plot_window, patterns_at_start, screenshot) = (cli.plot_window, cli.patterns, cli.screenshot.clone());
+    let (window_name, preset_file) = (cli.name.clone(), cli.preset_file.clone());
+    let (restore_last, session_file) = (cli.restore, cli.session.clone());
     for e in &spec_errors {
         console::error(&format!("nerka-gui: {e}\n"));
     }
     // Plain `nerka-gui FILE…`: the window focused last opens them.
-    if options_given == 0 && !initial.is_empty() && instance::hand_off(&initial) {
+    if !args::options_given(&raw) && !initial.is_empty() && instance::hand_off(&initial) {
         return Ok(());
     }
     // Its threads now, not while the first filter runs.
@@ -403,6 +273,11 @@ fn main() -> eframe::Result {
             picks.params = params;
             for (role, id) in &startup {
                 picks.add(&app.library, id, *role, None);
+            }
+            for (role, label) in &labels {
+                for id in app.library.with_label(label) {
+                    picks.add(&app.library, &id, *role, None);
+                }
             }
             for id in &highlight {
                 picks.light_source(id);

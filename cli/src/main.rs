@@ -10,9 +10,9 @@
 //! nerka help nfd                                    (the query language)
 //! nerka marks  app.log
 //! nerka packs                                       (list loaded query packs)
-//! nerka expand -q vision.frame_drops -p cam=CAM1    (pack picks -> plain NFD)
-//! nerka search --in 'level >= WARN' timeout app.log (search inside a filter)
-//! nerka search --in 'ecu == SOCB' -l ota app.log     (per pack query)
+//! nerka expand --pick vision.frame_drops -p cam=CAM1   (pack picks -> plain NFD)
+//! nerka search -q 'level >= WARN' timeout app.log  (search inside a filter)
+//! nerka search -q 'ecu == SOCB' -l ota app.log      (per pack query)
 //! nerka --signal 'v=/v=(?<v>\d+)/' filter '@v > 100' app.log   (signals)
 //! nerka --fibex ecu1.xml filter 'apid == NAV' trace.dlt         (non-verbose DLT)
 //! nerka --lifecycle 'ecu1: lines ecu == ECU1; reset uptime' lifecycles trace.dlt   (ECU1's boots)
@@ -24,9 +24,10 @@
 use anyhow::{Context, Result};
 use clap::{CommandFactory, Parser, Subcommand};
 use nerka_core::agent;
+use nerka_core::args::{PickArgs, SpecArgs};
 use nerka_core::bundle::{Bundle, Choice, Item, Kind, Status, Store};
 use nerka_core::json::{Value, string as js};
-use nerka_core::pack::{self, Expansion, Library, ParamValue, Pick, Role, Selection};
+use nerka_core::pack::{self, Expansion, Library, Role, Selection};
 use nerka_core::pattern::{self, PatternConfig, PatternOptions};
 use nerka_core::{
     Bookmarks, Filter, LineNo, LogSource, Matcher, MatcherOptions, Progress, Query, SearchSet, SignalDef, Signals,
@@ -59,10 +60,9 @@ use summary::summary;
     disable_help_subcommand = true
 )]
 struct Cli {
-    /// Load query packs from a .nerka-pack file or a directory of them
-    /// (repeatable), besides the per-user pack directory.
-    #[arg(long, global = true, value_name = "DIR|FILE")]
-    pack: Vec<PathBuf>,
+    /// --pack, --fibex, --signal, --lifecycle, --check: as nerka-gui's.
+    #[command(flatten)]
+    spec: SpecArgs,
     /// Leave out what is saved in the config folder (what nerka-gui saved:
     /// checks, signals, lifecycles, the user's packs, profiles, pattern
     /// settings, how captures and files are read): only this command line
@@ -106,29 +106,6 @@ struct Cli {
     /// cache folder); unpacked once, reused when the file is opened again.
     #[arg(long = "unpack-dir", global = true, value_name = "DIR")]
     unpack_dir: Option<PathBuf>,
-    /// FIBEX file describing DLT non-verbose messages (repeatable): their
-    /// payload is shown as text, and their APID / CTID / level come from it.
-    /// Default: the files nerka-gui loads at start (Load at start), if any.
-    #[arg(long, global = true, value_name = "FILE")]
-    fibex: Vec<PathBuf>,
-    /// Define a signal for `@name` in queries (repeatable):
-    /// `NAME[(GROUP)][:num|enum|time][:all|filtered][:per(LIFECYCLE)][:default(VALUE)]=QUERY`,
-    /// e.g. `'speed=/speed=(?<speed>\d+)/'`.
-    #[arg(long, global = true, value_name = "SPEC")]
-    signal: Vec<String>,
-    /// Define a lifecycle of one entity (repeatable): NAME: CLAUSES, e.g.
-    /// 'ecu1: lines ecu == ECU1; reset uptime; planned {sys.shutdown}'
-    /// (`{pack.query}`: a library query, from --pack). It is a signal too
-    /// (`@ecu1`, its number); signals reset with it with `:per(ecu1)`.
-    #[arg(long, global = true, value_name = "SPEC")]
-    lifecycle: Vec<String>,
-    /// Define a check (repeatable): NAME: lines QUERY; TEST[; per
-    /// LIFECYCLE], e.g. 'storm: lines raw ~ /retry/; rate 20 per 10s'.
-    /// Tests: exists, count [OP N], rate N per DUR, gap DUR, then QUERY
-    /// within DUR, missing QUERY within DUR, value first|last|min|max. Rate,
-    /// gap, then and missing expect lines in time order (several files: --merge).
-    #[arg(long, global = true, value_name = "SPEC")]
-    check: Vec<String>,
     /// Show times (DLT's time column, signals) in this computer's local
     /// time and read times without a zone as local. Default: as saved in
     /// nerka-gui's Settings (Times → Show), else local. JSON is UTC always.
@@ -212,15 +189,15 @@ enum Cmd {
         #[arg(value_name = "TOPIC")]
         topic: Vec<String>,
     },
-    /// Print lines matching a regex (like grep -n). With --in, search only
-    /// the lines of a filter. With pack picks (-q, -l, -x, -X) instead of a
+    /// Print lines matching a regex (like grep -n). With -q, search only
+    /// the lines of a filter. With pack picks (--pick, -l, -x, -X) instead of a
     /// pattern, print which query matched each line. Several files: one
     /// view, each line as FILE:LINE:.
     Search {
         #[arg(required = true, num_args = 1.., value_names = ["PATTERN", "FILE"])]
         args: Vec<String>,
         /// Only search the lines matching this NFD filter.
-        #[arg(long = "in", value_name = "FILTER")]
+        #[arg(short = 'q', long = "query", visible_alias = "in", value_name = "NFD")]
         within: Option<String>,
         #[command(flatten)]
         picks: PickArgs,
@@ -263,7 +240,7 @@ enum Cmd {
         #[arg(required = true, value_name = "FILE")]
         files: Vec<PathBuf>,
         /// Only the lines matching this NFD filter.
-        #[arg(long = "in", value_name = "FILTER")]
+        #[arg(short = 'q', long = "query", visible_alias = "in", value_name = "NFD")]
         within: Option<String>,
         #[command(flatten)]
         engine: PatternArgs,
@@ -303,7 +280,7 @@ enum Cmd {
         #[arg(short = 'o', long, value_name = "OUT")]
         output: PathBuf,
         /// Only the lines matching this NFD filter.
-        #[arg(long = "in", value_name = "FILTER")]
+        #[arg(short = 'q', long = "query", visible_alias = "in", value_name = "NFD")]
         within: Option<String>,
         /// A word to keep as it is (repeatable; any case).
         #[arg(long, value_name = "WORD")]
@@ -331,7 +308,7 @@ enum Cmd {
         #[arg(long = "b", value_name = "FILTER")]
         b: Option<String>,
         /// Both sets: only the lines matching this NFD filter.
-        #[arg(long = "in", value_name = "FILTER")]
+        #[arg(short = 'q', long = "query", visible_alias = "in", value_name = "NFD")]
         within: Option<String>,
         #[command(flatten)]
         engine: PatternArgs,
@@ -621,68 +598,11 @@ struct OutputArgs {
     stats: bool,
 }
 
-/// Queries picked from the packs.
-#[derive(clap::Args)]
-struct PickArgs {
-    /// Include a query (pack.query); repeatable.
-    #[arg(short = 'q', long = "query", value_name = "ID")]
-    queries: Vec<String>,
-    /// Include every query with this label (or one below it).
-    #[arg(short = 'l', long = "label")]
-    labels: Vec<String>,
-    /// Require a query (AND): kept lines must match it too.
-    #[arg(short = 'r', long = "require", value_name = "ID")]
-    require: Vec<String>,
-    /// Require every query with this label (each one ANDed).
-    #[arg(short = 'R', long = "require-label", value_name = "LABEL")]
-    require_labels: Vec<String>,
-    /// Exclude a query (AND NOT).
-    #[arg(short = 'x', long = "exclude", value_name = "ID")]
-    exclude: Vec<String>,
-    /// Exclude every query with this label.
-    #[arg(short = 'X', long = "exclude-label", value_name = "LABEL")]
-    exclude_labels: Vec<String>,
-    /// Parameter value, escaped where it is used: NAME=VALUE. Given again for
-    /// a name: another value, and each query using it an instance per value.
-    #[arg(short = 'p', long = "param", value_name = "NAME=VALUE")]
-    params: Vec<String>,
-    /// Parameter value inserted as regex syntax inside regexes: NAME=VALUE.
-    #[arg(long = "raw-param", value_name = "NAME=VALUE")]
-    raw_params: Vec<String>,
-}
-
-impl PickArgs {
-    fn is_empty(&self) -> bool {
-        self.queries.is_empty()
-            && self.labels.is_empty()
-            && self.require.is_empty()
-            && self.require_labels.is_empty()
-            && self.exclude.is_empty()
-            && self.exclude_labels.is_empty()
-    }
-
-    /// Queries come before labels, each in command-line order. A parameter
-    /// given several times has several values: each query using it is an
-    /// instance per value.
-    fn expand(&self, lib: &Library) -> Result<Expansion> {
-        let picks = |ids: &[String], labels: &[String]| -> Vec<Pick> {
-            ids.iter().map(|q| Pick::Query(q.clone())).chain(labels.iter().map(|l| Pick::Label(l.clone()))).collect()
-        };
-        let sel = Selection {
-            include: picks(&self.queries, &self.labels),
-            require: picks(&self.require, &self.require_labels),
-            exclude: picks(&self.exclude, &self.exclude_labels),
-            signal: Vec::new(),
-        };
-        let mut values = pack::ParamValues::new();
-        for (list, raw) in [(&self.params, false), (&self.raw_params, true)] {
-            for kv in list {
-                let (k, v) = kv.split_once('=').with_context(|| format!("expected NAME=VALUE, got '{kv}'"))?;
-                values.entry(k.to_owned()).or_default().push(ParamValue { value: v.to_owned(), raw });
-            }
-        }
-        Ok(pack::expand_values(&sel, lib, &values)?)
-    }
+/// The picks expanded against the library. A parameter given several
+/// times has several values: each query using it is an instance per value.
+fn expand(picks: &PickArgs, lib: &Library) -> Result<Expansion> {
+    let values = picks.values().map_err(anyhow::Error::msg)?;
+    Ok(pack::expand_values(&picks.selection(), lib, &values)?)
 }
 
 /// Whether `name` was given on this command line (`--check`,
@@ -780,7 +700,7 @@ fn run() -> Result<()> {
     let mut run = Run { saved: !cli.no_saved, ..Run::default() };
     // Packs are read only by the commands that use them: a typo in a path
     // would otherwise look like a query that isn't there (review 2026-11-29 R8).
-    if let Some(p) = cli.pack.iter().find(|p| !p.exists()) {
+    if let Some(p) = cli.spec.pack.iter().find(|p| !p.exists()) {
         anyhow::bail!("--pack {}: no such file or folder", p.display());
     }
     // A config folder written by an earlier nerka: to this one's formats.
@@ -823,8 +743,8 @@ fn run() -> Result<()> {
         };
         run.offsets.push((file.to_owned(), (d * 1e9).round() as i64));
     }
-    if !cli.fibex.is_empty() {
-        options.fibex = Some(std::sync::Arc::new(nerka_core::Fibex::load(&cli.fibex)?));
+    if !cli.spec.fibex.is_empty() {
+        options.fibex = Some(std::sync::Arc::new(nerka_core::Fibex::load(&cli.spec.fibex)?));
     } else if !reading.fibex_at_start().is_empty() {
         // nerka-gui's Load at start: the files there are, said if one isn't.
         let (there, gone): (Vec<&PathBuf>, Vec<&PathBuf>) = reading.fibex_at_start().iter().partition(|f| f.is_file());
@@ -843,30 +763,30 @@ fn run() -> Result<()> {
     run.merge = cli.merge || (!cli.keep_order && reading.merge_by_time == Some(true));
     // The saved signals and lifecycles (those on), then this command
     // line's, which replace saved ones of the same name.
-    let mut signals = if run.saved { saved_signals(&run, &cli.pack) } else { Signals::default() };
+    let mut signals = if run.saved { saved_signals(&run, &cli.spec.pack) } else { Signals::default() };
     let mut given = Vec::new();
-    for spec in &cli.signal {
+    for spec in &cli.spec.signal {
         let def = SignalDef::parse_spec(spec).with_context(|| format!("--signal {spec}"))?;
         given.push(def.name().to_owned());
         signals.set(def);
     }
-    for spec in &cli.lifecycle {
+    for spec in &cli.spec.lifecycle {
         let def = nerka_core::lifecycle::LifecycleDef::parse_spec(spec)
             .map_err(|e| anyhow::anyhow!("--lifecycle: {}\n  {spec}\n  {}^", e.msg, " ".repeat(e.column(spec) - 1)))?;
         given.push(def.name().to_owned());
         signals.set(SignalDef::lifecycle(def));
     }
-    let checks_given = cli.check.iter().filter_map(|c| nerka_core::check::CheckDef::parse_spec(c).ok());
+    let checks_given = cli.spec.check.iter().filter_map(|c| nerka_core::check::CheckDef::parse_spec(c).ok());
     given.extend(checks_given.map(|d| d.name().to_owned()));
     run.given = given;
     // Library queries in lifecycles, from the packs.
     if signals.lifecycles().any(|l| !l.unresolved().is_empty())
-        && let Some(e) = signals.resolve_lifecycles(&library(&run, &cli.pack)?).into_iter().next()
+        && let Some(e) = signals.resolve_lifecycles(&library(&run, &cli.spec.pack)?).into_iter().next()
     {
         anyhow::bail!("{e}");
     }
     run.signals = signals;
-    run.checks = cli.check.clone();
+    run.checks = cli.spec.check.clone();
     let run = &run;
     let stdout = std::io::stdout().lock();
     let mut out = BufWriter::with_capacity(1 << 16, stdout);
@@ -874,7 +794,7 @@ fn run() -> Result<()> {
     // Filter and search: whether a line was found (exit status 1 if not).
     let mut found = true;
     match cli.cmd {
-        Cmd::Help { topic } => help(run, &topic, &cli.pack, &mut out)?,
+        Cmd::Help { topic } => help(run, &topic, &cli.spec.pack, &mut out)?,
         Cmd::Mcp { window, config, install } => {
             let exe = std::env::current_exe().context("finding nerka's own path")?;
             let exe = exe.display().to_string();
@@ -915,7 +835,7 @@ fn run() -> Result<()> {
         }
         Cmd::Open { files, json: false } => cmd_open(run, files, &mut out)?,
         Cmd::Search { args, within, picks, ignore_case, fixed, invert, out: o } => {
-            found = cmd_search(run, &cli.pack, args, within, picks, ignore_case, fixed, invert, o, &mut out)?
+            found = cmd_search(run, &cli.spec.pack, args, within, picks, ignore_case, fixed, invert, o, &mut out)?
         }
         Cmd::Filter { query, files, before, after, out: o } => {
             found = cmd_filter(run, query, files, before, after, o, &mut out)?
@@ -942,22 +862,22 @@ fn run() -> Result<()> {
                 &mut out,
             )?;
         }
-        Cmd::Expand { picks, parts } => cmd_expand(run, &cli.pack, picks, parts, &mut out)?,
-        Cmd::Packs => cmd_packs(run, &cli.pack, &mut out)?,
+        Cmd::Expand { picks, parts } => cmd_expand(run, &cli.spec.pack, picks, parts, &mut out)?,
+        Cmd::Packs => cmd_packs(run, &cli.spec.pack, &mut out)?,
         Cmd::Export { output, only } => export(output.as_deref(), &only, &mut out)?,
         Cmd::Import { file, dry_run, conflicts } => import(&file, dry_run, conflicts, &mut out)?,
         Cmd::Marks { file, json, add, note, name, by, remove } => {
             cmd_marks(run, file, json, add, note, name, by, remove, &mut out)?
         }
         Cmd::Check { files, name, json, strict, evidence } => {
-            let issues = checks(run, &files, name.as_deref(), json, evidence, &cli.pack, &mut out)?;
+            let issues = checks(run, &files, name.as_deref(), json, evidence, &cli.spec.pack, &mut out)?;
             if strict && issues > 0 {
                 out.flush()?;
                 return Err(status1(format!("{issues} issue{} found", if issues == 1 { "" } else { "s" })));
             }
         }
         Cmd::Summary { files, preset, json, strict, evidence } => {
-            let issues = summary(run, &files, preset.as_deref(), json, evidence, &cli.pack, &mut out)?;
+            let issues = summary(run, &files, preset.as_deref(), json, evidence, &cli.spec.pack, &mut out)?;
             if strict && issues > 0 {
                 out.flush()?;
                 return Err(status1(format!("{issues} issue{} found", if issues == 1 { "" } else { "s" })));

@@ -16,7 +16,9 @@ name = "nerka-gui"
 path = "src/main.rs"
 
 [dependencies]
-nerka-core.workspace = true
+nerka-core = { workspace = true, features = ["args"] }
+# The command line, with the options shared with the CLI (core/src/args.rs).
+clap.workspace = true
 eframe.workspace = true
 rfd.workspace = true
 # PNG for `--screenshot` (ui/src/shot.rs); already built for core (MF4).

@@ -290,10 +290,11 @@ nerka-gui [OPTIONS] [FILE]...
 |---|---|
 | `-q, --query NFD` / `-r, --regex RE` / `-t, --text TEXT` | filter the first tab (this wins over the filter of the queries picked with it, which still colour lines and give signals) |
 | `--pack PATH` | load a query pack (file or folder) |
-| `--pick PACK.QUERY`, `--exclude PACK.QUERY`, `--signal-pick PACK.QUERY` | put a library query in the selection (Include, Exclude, Signal); `PACK.QUERY(NAME=VALUE, …)` adds an instance of it (repeat for several) |
-| `--search-pick PACK.QUERY` | put a library query in the Search box |
-| `--param NAME=VALUE` | a library parameter's value |
-| `--highlight NFD` | colour the lines a query matches |
+| `--pick ID`, `--require ID`, `-x, --exclude ID`, `--signal-pick ID` | put a library query (`pack.query`) in the selection (Include, Require, Exclude, Signal); `PACK.QUERY(NAME=VALUE, …)` adds an instance of it (repeat for several) |
+| `-l, --pick-label LABEL`, `-R, --require-label LABEL`, `-X, --exclude-label LABEL` | the same for every query with this label (or one below it) |
+| `--search-pick ID` | put a library query in the Search box |
+| `-p, --param NAME=VALUE`, `--raw-param NAME=VALUE` | a library parameter's value (again: another value, an instance of each query using it); `--raw-param`: as regex syntax inside regexes |
+| `--highlight ID` | colour the lines a picked library query matches |
 | `--library` | show the library |
 | `--signal SPEC`, `--lifecycle SPEC`, `--check SPEC` | a signal, lifecycle or check for this session (as the CLI's; not saved unless edited) |
 | `--plot NAME`, `--plot-window` | plot a signal (in a window of its own) |
@@ -305,7 +306,10 @@ nerka-gui [OPTIONS] [FILE]...
 | `--screenshot PATH` | once the files are loaded, the signals collected and the plot drawn, save the window as a PNG and close it (for checks without a person at the screen); a plot in its own window is saved too, as `PATH-plot.png` (`shot.png` → `shot-plot.png`), and the Patterns window as `PATH-patterns.png` |
 | `-h, --help`, `-V, --version` | |
 
-A `--signal`, `--lifecycle` or `--check` that doesn't parse is listed in an
+The picks, `--pack`, `--fibex`, `--signal`, `--lifecycle` and `--check`
+are [the CLI's](cli.md), spelled and read the same; one filter of `-q`,
+`-r` and `-t` is given at most. A `--signal`, `--lifecycle`, `--check`,
+`--param`, `--marker` or `--cursor` that doesn't parse is listed in an
 **Options not used** window. The CLI's options for opening captures
 (protocols, ports, records, merging) are settings in the GUI: ⚙ Settings,
 and a tab's **Records…** and **Files…**.

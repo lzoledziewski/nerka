@@ -116,7 +116,7 @@ whose lines' times go backward.
 | `-N, --no-line-numbers` | no line numbers |
 | `--stats` | timing on stderr |
 | `search -i`, `-F`, `-v` | ignore case, a literal pattern, the lines that don't match |
-| `search --in FILTER` | search only among the lines an NFD filter keeps |
+| `search -q, --query NFD` (or `--in`) | search only among the lines an NFD filter keeps |
 | `filter --before DUR`, `--after DUR` | also every line within that time before / after each match (`30s`, `500ms`, `2m`), the matches marked `>`, `--` between windows apart: what led to an error, for a person or an agent ([around a condition](queries.md#around-a-condition-by-time)) |
 
 Instead of a pattern, `search` and `expand` take **pack picks**, and
@@ -124,13 +124,16 @@ Instead of a pattern, `search` and `expand` take **pack picks**, and
 
 | Option | |
 |---|---|
-| `-q, --query ID` | include a query (`pack.query`) |
-| `-l, --label LABEL` | include every query with this label (or one below it) |
-| `-r, --require ID`, `-R, --require-label LABEL` | lines must match it too (AND) |
+| `--pick ID` | include a query (`pack.query`) |
+| `-l, --pick-label LABEL` (or `--label`) | include every query with this label (or one below it) |
+| `--require ID`, `-R, --require-label LABEL` | lines must match it too (AND) |
 | `-x, --exclude ID`, `-X, --exclude-label LABEL` | leave out what it matches (AND NOT) |
 | `-p, --param NAME=VALUE` | a parameter's value, escaped where it's used |
 | `--raw-param NAME=VALUE` | a parameter's value as regex syntax inside regexes |
 | `expand --parts` | also each picked query's part of the expansion |
+
+The picks, and `--pack`, `--fibex`, `--signal`, `--lifecycle` and
+`--check`, are spelled and read the same in [`nerka-gui`](gui.md#command-line-options).
 
 ```
 nerka --pack examples/packs/ expand -l ota -p cam=CAM1 --parts
@@ -225,7 +228,7 @@ first.
 
 | Option | |
 |---|---|
-| `--in FILTER` | only the lines an NFD filter keeps |
+| `-q, --query NFD` (or `--in`) | only the lines an NFD filter keeps |
 | `--rare` | the rarest patterns first: the odd message out |
 | `--values` | also each slot's values: lines, first and last line (read from the lines themselves where two of a message's templates differed; `(not read)`: lines whose value couldn't be read, never compared) |
 | `--queries` | also each pattern's NFD query, to `filter` its lines |
@@ -370,7 +373,7 @@ nerka --lifecycle 'ecu1: lines ecu == ECU1; reset uptime; planned payload ~ /shu
 | Option | |
 |---|---|
 | `--a FILTER`, `--b FILTER` | set A's, set B's lines: only those an NFD filter keeps (one file: both needed) |
-| `--in FILTER` | both sets: only the lines an NFD filter keeps |
+| `-q, --query NFD` (or `--in`) | both sets: only the lines an NFD filter keeps |
 | `--min-score S` | a change at least this sure is *changed*, a less sure one *same* (default 10.8, p = 0.001; 3.84 is p = 0.05) |
 | `--show LIST` | what to list, comma-separated: `new`, `gone`, `changed`, `same`, or `all` (default `new,gone,changed`) |
 | `--rows ROWS` | `all` (default), `patterns` (no slot values) or `values` (slot values only) |
@@ -398,7 +401,7 @@ The words are keyed at random each time, so nobody can map them back;
 | Option | |
 |---|---|
 | `-o, --output OUT` | the file to write (not one of those read) |
-| `--in FILTER` | only the lines an NFD filter keeps |
+| `-q, --query NFD` (or `--in`) | only the lines an NFD filter keeps |
 | `--keep WORD` | a word left as it is (repeatable, any case): `LOG:`, `Elapsed` |
 | `--seed TEXT` | the same seed, the same words |
 | `--ids` | make up DLT IDs too |
