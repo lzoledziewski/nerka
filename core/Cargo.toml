@@ -18,6 +18,11 @@ regex.workspace = true
 thiserror.workspace = true
 quick-xml.workspace = true
 miniz_oxide.workspace = true
+# The options nerka and nerka-gui share (src/args.rs); only with `args`.
+clap = { workspace = true, optional = true }
+
+[features]
+args = ["dep:clap"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true

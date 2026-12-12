@@ -36,6 +36,8 @@
 //!   written with [`json`], nerka's own JSON; [`link`] — the MCP bridge's
 //!   line to a window.
 //! * [`anonymize`] — logs made shareable, their patterns kept.
+//! * `args` (feature `args`) — the command-line options `nerka` and
+//!   `nerka-gui` share.
 //! * [`background`] — work nobody waits for gives way to work someone does.
 //! * [`workspace`] — saved sessions (a window's tabs, to open again).
 //! * [`bundle`] — settings bundles: export, import and upgrades of the
@@ -43,6 +45,8 @@
 
 pub mod agent;
 pub mod anonymize;
+#[cfg(feature = "args")]
+pub mod args;
 pub mod atomic;
 pub mod background;
 pub mod bookmarks;

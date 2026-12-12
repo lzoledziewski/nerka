@@ -4,7 +4,7 @@ Snapshot of where the project stands. Update this file whenever the state change
 
 Kept short, so that it reads in one go (review 2026-11-09, R4: the read stopped before "Decisions pending"). When the state changes, update it here and add a dated line at the top of `history.md`.
 
-_Last update: 2026-12-11 (time in a state, `@x.elapsed` / `@x.remaining`). The updates before it, each with its date, are in `history.md` (review 2026-11-28, R31: this line grew with each one)._
+_Last update: 2026-12-12 (one command line for nerka and nerka-gui). The updates before it, each with its date, are in `history.md` (review 2026-11-28, R31: this line grew with each one)._
 
 **Where the rest is:**
 - `docs/user/` (home `docs/index.md`): the user guide, shipped and on GitHub Pages; this folder (`docs/dev/`) is the ledger. What goes where: CLAUDE.md → "Documentation".
@@ -22,11 +22,10 @@ Don't settle these silently: ask.
 3. **DLT column widths:** resizable per tab but not saved. Save them (globally or per file)?
 4. **Releases / downloads:** `release.yml` (Linux + Windows pre-releases on `v*` tags, archives with the README and both licence files) is in place. macOS is built and tested in CI, non-voting (owner, 2026-11-14), and from 0.2.2 a release archive for Apple Silicon (`macos-aarch64`, unsigned, plain binaries, not holding the release back if it fails; owner, 2026-11-14). Open: signing and notarising (an Apple Developer account), an `.app` bundle, Intel Macs.
 5. **Copying multi-line messages (owner, 2026-10-19: action item, rethink later):** a decoded message's own line breaks and tabs show as spaces in the views and are kept only in the line window (Enter). Ctrl+C / Copy in the views copy the display text (formatting dropped); the line window's Copy message / Copy line keep it. The owner isn't fully happy with this, but neither single rule is good: always copying with the original formatting breaks the one-row-per-line, tab-separated paste (spreadsheets, grep), while always copying the display text loses stack traces and JSON. Revisit (e.g. a copy mode, or a second shortcut).
-6. **The CLI's open options in the GUI** (review 2026-11-09, R7 e; owner, 2026-11-11: `--lifecycle` only, done): the other 12 (`--protocol`, `--route`, ports, `--records`, `--merge`, times, `--unpack-dir`) and one parser both binaries share are open; `-q` / `-r` mean different things in the two (a pack query / a filter, `--require` / `--regex`).
-7. **Pulling a needed query into the Selection** (review 2026-11-09, U7; owner: needs a discussion first) and **query signals with saved signals' options** (U6: a feature of its own, later).
-8. **Patterns: presence on Compare rows** (`A 3/3 · B 0/5`): unclear to the owner on review (2026-11-24), explained; to confirm. The other assumptions are answered (`patterns.md` → Reviewed by the owner), some to follow up later.
-9. **After the review of workflow B** (2026-11-25): the stack-dump design's questions (`stack-dumps.md`: a split or a profile, which formats, the saved records format, a wait-for view); postponed by the owner (2026-11-25): not now, nothing built.
-10. **Records** (2026-11-25, `records.md`, built): where a record ends (`end=`), lines outside records (`outside=one|rows` and an `outside` field; the head back to one record for `start=` alone: all five answered: build in 0.3.0), file-line numbering everywhere, the matching line under a folded record; five questions there.
+6. **Pulling a needed query into the Selection** (review 2026-11-09, U7; owner: needs a discussion first) and **query signals with saved signals' options** (U6: a feature of its own, later).
+7. **Patterns: presence on Compare rows** (`A 3/3 · B 0/5`): unclear to the owner on review (2026-11-24), explained; to confirm. The other assumptions are answered (`patterns.md` → Reviewed by the owner), some to follow up later.
+8. **After the review of workflow B** (2026-11-25): the stack-dump design's questions (`stack-dumps.md`: a split or a profile, which formats, the saved records format, a wait-for view); postponed by the owner (2026-11-25): not now, nothing built.
+9. **Records** (2026-11-25, `records.md`, built): where a record ends (`end=`), lines outside records (`outside=one|rows` and an `outside` field; the head back to one record for `start=` alone: all five answered: build in 0.3.0), file-line numbering everywhere, the matching line under a folded record; five questions there.
 
 ## State
 

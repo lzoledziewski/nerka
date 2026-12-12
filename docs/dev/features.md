@@ -108,6 +108,26 @@ Design agreed with the owner on 2026-10-18 after mockups: **`search-manager.md`*
 - Parked: scenarios / skill export, pack collaboration (dirty / clean, push / pull), the details view with replace / extract.
 - Still not a copy of klogg's saved filters / highlighters lists.
 
+## Command line (one parser, built 2026-12-12: core, CLI, GUI)
+
+The owner's decisions (2026-12-12; review 2026-11-09 R7 e):
+
+- **Defined once:** the options both programs take are `core/src/args.rs`
+  (feature `args`), flattened into each parser (clap in both): the library
+  picks, and `--pack`, `--fibex`, `--signal`, `--lifecycle`, `--check`.
+- **The GUI takes none of the CLI's options for reading files** (capture
+  ports, `--protocol`, `--route`, `--records`, `--profile`, `--merge`,
+  `--offset`, times, `--unpack-dir`): Settings and the tab's menus have
+  them, and an option beside a setting would be two sources for one thing.
+- **Short options for the basic operation:** `-q, --query NFD` is the
+  filter in both (in the CLI the `--in` of `search`, `patterns`,
+  `compare`, `anonymize`, kept as an alias); `-r` / `-t` stay the GUI's
+  regex / text filter. A library query is picked with long names, the
+  Selection's roles: `--pick`, `-l, --pick-label` (`--label` kept),
+  `--require`, `-R`, `-x`, `-X`, `-p`, `--raw-param`, the same in both.
+  The CLI's `-q ID` / `-r ID` went: a breaking change, for the release
+  notes.
+
 ## Summary of a file (built 2026-11-28: core, CLI)
 
 - **Owner (2026-11-28):** a summary from the command line, of lifecycles and checks, with a preset to choose. The choices below are open, to confirm:

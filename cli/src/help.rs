@@ -59,7 +59,7 @@ pub(crate) fn library_for_agents(run: &Run, packs: &[PathBuf]) -> String {
     }
     format!(
         "\n## The user's query library\n\nQueries saved in the user's packs, each with its note: what they \
-         know about these logs. Pick one by name (`nerka --pack DIR search -q pack.query FILE`, `-p NAME=VALUE` \
+         know about these logs. Pick one by name (`nerka --pack DIR search --pick pack.query FILE`, `-p NAME=VALUE` \
          for a parameter) or use its NFD. Propose new or better ones to the user; don't edit their packs.\n\n{out}"
     )
 }
