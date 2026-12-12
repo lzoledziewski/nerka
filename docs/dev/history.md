@@ -4,6 +4,14 @@ The dated log of the project, newest first; append-only: add an entry at the top
 
 ## 2026-12-12
 
+0.4.1-alpha.1 prepared (a pre-release of what is on `main`; owner: PR,
+merge and tag `v0.4.1-alpha.1` once CI is green; 0.4.0 stays GitHub's
+Latest): how long a state lasts (`@x.elapsed`, `@x.remaining`), one
+command line for `nerka` and `nerka-gui`, a filter given at start winning
+over the picks', the README and guide showing a session from report to
+cause, the refactorings and review fixes since 0.4.0. Work goes on toward
+0.5.0 (owner).
+
 One command line for `nerka` and `nerka-gui` (pending decision 6 closed;
 owner): the shared options defined once in core, `-q` the filter in both,
 library picks by `--pick` and the Selection's roles; the GUI keeps reading

@@ -2032,7 +2032,7 @@ dependencies = [
 
 [[package]]
 name = "nerka-cli"
-version = "0.4.0"
+version = "0.4.1-alpha.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2041,7 +2041,7 @@ dependencies = [
 
 [[package]]
 name = "nerka-core"
-version = "0.4.0"
+version = "0.4.1-alpha.1"
 dependencies = [
  "clap",
  "libc",
@@ -2056,7 +2056,7 @@ dependencies = [
 
 [[package]]
 name = "nerka-gui"
-version = "0.4.0"
+version = "0.4.1-alpha.1"
 dependencies = [
  "clap",
  "eframe",
