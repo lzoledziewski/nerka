@@ -52,6 +52,7 @@
 //! need the lines' times: the source's, or a `time` signal of the tab.
 //! A check's queries may use the tab's `@signals` (the ones switched on).
 
+use crate::dsl::spec_line::{Clause, split};
 use crate::dsl::{DslError, Query};
 use crate::engine::search::{Filter, scan};
 use crate::lifecycle::{Lifecycles, Rule, parse_duration};
@@ -369,15 +370,12 @@ impl CheckDef {
         if let Some(rest) = spec.strip_prefix("off ") {
             return CheckDef::parse_spec(rest).map(|d| d.with_on(false)).map_err(|e| err(e.msg, e.pos + 4));
         }
-        let Some(colon) = spec.find(':') else {
-            return Err(err("expected NAME: followed by clauses (lines, per, and a test)".into(), 0));
-        };
-        let lead = spec.len() - spec.trim_start().len();
-        let name = spec[..colon].trim();
-        // Any text names a check (owner, 2026-11-07: "Fusa Faults from
-        // aurix"); `:` and `;` end it and its clauses.
+        let line = split(spec, "expected NAME: followed by clauses (lines, per, and a test)")?;
+        let name = line.name.trim();
+        // Any text names a check (owner, 2026-11-07: "Brake Faults from
+        // gateway"); `:` and `;` end it and its clauses.
         if name.is_empty() || name.contains(';') {
-            return Err(err("a check needs a name before ':'".into(), lead));
+            return Err(err("a check needs a name before ':'".into(), line.name_at));
         }
         let (mut lines, mut per, mut parts, mut any): (_, _, Vec<Part>, _) = (None, None, Vec::new(), false);
         let (mut kind, mut labels): (Option<Kind>, Vec<String>) = (None, Vec::new());
@@ -391,17 +389,7 @@ impl CheckDef {
                 n.trim().parse().map_err(|_| err(format!("expected a number but found '{}'", n.trim()), n_at))?;
             Ok((op, n))
         };
-        let mut at = colon + 1;
-        for clause in crate::lifecycle::clauses(&spec[colon + 1..]) {
-            let start = at + clause.len() - clause.trim_start().len();
-            at += clause.len() + 1;
-            let c = clause.trim();
-            if c.is_empty() {
-                continue;
-            }
-            let (word, rest) = c.split_once(char::is_whitespace).unwrap_or((c, ""));
-            let rest_at = start + word.len() + (rest.len() - rest.trim_start().len()) + usize::from(!rest.is_empty());
-            let rest = rest.trim();
+        for Clause { word, at: start, rest, rest_at } in line.clauses {
             let rule = |text: &str, pos: usize| Rule::parse(text).map_err(|e| err(e.msg, pos + e.pos));
             let dur = |text: &str, pos: usize| {
                 parse_duration(text)
@@ -1211,30 +1199,30 @@ impl Checks {
             .collect();
         Ok(CheckRun { results, signals: sig })
     }
+}
 
-    pub fn to_text(&self) -> String {
-        let mut out = String::from("# nerka checks: [off] NAME: lines QUERY; TEST[; per LIFECYCLE], one per line\n");
-        for c in &self.0 {
-            out += &c.spec();
-            out.push('\n');
-        }
-        out
+impl crate::saved::SpecList for Checks {
+    type Item = CheckDef;
+    fn header() -> &'static str {
+        "# nerka checks: [off] NAME: lines QUERY; TEST[; per LIFECYCLE], one per line"
     }
-
-    /// Read a saved file: the checks, and an error per line that isn't one.
-    pub fn parse_text(text: &str) -> (Checks, Vec<String>) {
-        let (mut s, mut errors) = (Checks::default(), Vec::new());
-        for (i, line) in text.lines().enumerate() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            match CheckDef::parse_spec(line) {
-                Ok(c) => s.set(c),
-                Err(e) => errors.push(format!("line {}: {}", i + 1, e.at(line))),
-            }
-        }
-        (s, errors)
+    fn parse_item(line: &str) -> Result<CheckDef, String> {
+        CheckDef::parse_spec(line).map_err(|e| e.at(line))
+    }
+    fn item_name(item: &CheckDef) -> &str {
+        item.name()
+    }
+    fn get_item(&self, name: &str) -> Option<CheckDef> {
+        self.get(name).cloned()
+    }
+    fn set_item(&mut self, item: CheckDef) {
+        self.set(item);
+    }
+    fn remove_item(&mut self, name: &str) {
+        self.remove(name);
+    }
+    fn saved(&self) -> Vec<(String, String)> {
+        self.iter().map(|c| (c.name().to_owned(), c.spec())).collect()
     }
 }
 

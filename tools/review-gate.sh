@@ -96,7 +96,7 @@ if [ -n "$big" ]; then warn ARCH-2 "files over 2500 non-test lines: $(echo $big)
 m=$(awk '/^pub trait LogSource/{f=1} f&&/^    fn /{n++} f&&/^}/{print n; exit}' core/src/input/mod.rs)
 if [ "${m:-0}" -gt 20 ]; then warn ARCH-3 "LogSource has $m methods (split into capabilities, status.md)"; else pass ARCH-3 "LogSource has $m methods"; fi
 # ARCH-4: GUI Tab size.
-t=$(awk '/^(pub )?struct Tab \{/{f=1;next} f&&/^\}/{print c; exit} f&&/^    (pub )?[a-z_]+:/{c++}' ui/src/main.rs)
+t=$(awk '/^(pub(\(crate\))? )?struct Tab \{/{f=1;next} f&&/^\}/{print c; exit} f&&/^    (pub(\(crate\))? )?[a-z_0-9]+:/{c++}' ui/src/tab.rs)
 if [ "${t:-0}" -gt 40 ]; then warn ARCH-4 "Tab has $t fields (move state into core::Session)"; else pass ARCH-4 "Tab has ${t:-?} fields"; fi
 # ARCH-5: unsafe stays where it is reviewed.
 u=$(grep -rlE '\bunsafe\b' --include='*.rs' core cli ui | sort | tr '\n' ' ')

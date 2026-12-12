@@ -9,7 +9,7 @@ A **lifecycle** is one run of something: a boot of an ECU, a start of an
 app. nerka finds where each starts and how it ended, and reports where the
 log and the definition disagree.
 
-![a DLT trace of a drive: ECU1's three boots listed with their outcomes and what checks found in each](img/lifecycles-checks.png)
+![a DLT trace of a drive: ECU1's three boots in the Signals panel, each with its duration, its outcome (planned, crash, open) and the issues found in it; the Checks pane with five checks, each overall and per boot](img/lifecycles-checks.png)
 
 ## Defining one
 
@@ -69,6 +69,15 @@ how often.
 - **In queries:** `@ecu1` is the number of the lifecycle a line is in:
   `@ecu1 == 2 AND ecu == GW` is GW's lines during ECU1's second boot;
   `@ecu1.event` is a line where one starts.
+- **Time into a lifecycle:** `@ecu1.elapsed` is how many seconds a line is
+  after its lifecycle's first line, `@ecu1.remaining` how many before its
+  last line (none after it): `@ecu1.elapsed <= 12s` is the first 12 s of
+  every boot, `@ecu1.remaining <= 10s` the last 10 s of each. A crash 12 s
+  into a boot: in the Patterns window's **⚖ Compare**, A every `crash`
+  lifecycle, B every `planned` one, and **Only** `@ecu1.elapsed <= 12.5s`
+  compare the same 12.5 s of each ([How long a state
+  lasts](signals.md#how-long-a-state-lasts)). The line window (`Enter`)
+  shows both for the line.
 - **Signals per lifecycle:** `ota(s):enum:per(ecu1):default(idle)=…`
   resets at each start ([Signals](signals.md)), so a state doesn't leak
   from one boot into the next.

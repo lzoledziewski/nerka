@@ -1,5 +1,7 @@
 use super::*;
+use crate::dsl::spec_line::clauses;
 use crate::event::{FieldDef, FieldId, FieldKind, FieldValue};
+use crate::saved::SpecList;
 use crate::signal::SignalDef;
 use std::borrow::Cow;
 
@@ -341,6 +343,27 @@ mod signals {
         assert_eq!(run_on(&src, &filter("@a == 2", &sig)), [4, 5, 6, 7]);
         assert_eq!(run_on(&src, &filter("@a.event", &sig)), [0, 4]);
         assert_eq!(run_on(&src, &filter("@a == 1 AND ecu == B", &sig)), [1, 3]);
+    }
+
+    /// `.elapsed` / `.remaining` (owner, 2026-12-11): a lifecycle from its
+    /// first line to its last own line; a bound signal's state from its
+    /// value's last change or the lifecycle's start.
+    #[test]
+    fn seconds_into_a_lifecycle_and_a_state() {
+        let src = ota();
+        let sig = signals(&[ECU_A, OTA]);
+        // A's first life: rows 0 to 2 (100 s to 111 s); its second: 4 to 7.
+        assert_eq!(run_on(&src, &filter("@a.elapsed >= 10s", &sig)), [2]);
+        assert_eq!(run_on(&src, &filter("@a.elapsed < 1", &sig)), [0, 1, 4]);
+        assert_eq!(run_on(&src, &filter("@a.remaining <= 1s", &sig)), [2, 6, 7]);
+        // B's line after A's last line in its first life: nothing remains.
+        assert_eq!(run_on(&src, &filter("@a == 1 AND NOT @a.remaining >= 0", &sig)), [3]);
+        // idle (the default) from each start, downloading from row 2.
+        assert_eq!(run_on(&src, &filter("@ota == idle AND @ota.elapsed >= 1s", &sig)), [5, 6]);
+        assert_eq!(run_on(&src, &filter("@ota.remaining > 10s", &sig)), [0, 1, 2, 3]);
+        assert_eq!(run_on(&src, &filter("@ota.remaining <= 3s", &sig)), [4, 5, 6]);
+        // B's row 3 is earlier than row 2: time going back gives less than 0.
+        assert_eq!(run_on(&src, &filter("@ota == downloading AND @ota.elapsed < 0", &sig)), [3]);
     }
 
     #[test]

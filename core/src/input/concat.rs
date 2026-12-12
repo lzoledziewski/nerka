@@ -686,6 +686,23 @@ fn open_all(
     opened.into_iter().collect()
 }
 
+/// Open `paths` as one view, as nerka opens files given together: one
+/// file as it is; several that know their times in the order they start
+/// ([`open_many_by_time`]), their lines interleaved by time with `merge`
+/// ([`open_merged_by_time`]). Returns the view and its files in its order.
+pub fn open_view(
+    paths: &[std::path::PathBuf],
+    options: &super::OpenOptions,
+    merge: bool,
+    progress: &crate::Progress,
+) -> Result<(Box<dyn LogSource>, Vec<std::path::PathBuf>)> {
+    match paths {
+        [one] => Ok((open_all(paths, options, progress)?.pop().expect("one"), vec![one.clone()])),
+        _ if merge => open_merged_by_time(paths, options, progress),
+        _ => open_many_by_time(paths, options, progress),
+    }
+}
+
 /// Like [`open_many`], but files that know their lines' times (DLT,
 /// captures) are put in the order they start: by the first time each
 /// holds. If any file has no time (a text log), the given order stays.

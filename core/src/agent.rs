@@ -78,6 +78,19 @@ pub fn raw_text(source: &dyn LogSource, row: LineNo) -> Option<String> {
     source.raw_bytes(row).map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
+/// The bookmark on `row` as `marks --json` and the MCP tools give it:
+/// `place` (its file and line) with its name, note, author (`ai`, or null
+/// for the user's) and whether its anchor didn't find its line when the
+/// bookmarks were read (`unsure`); the caller adds `raw` where it shows it.
+pub fn bookmark(mut place: Value, marks: &crate::Bookmarks, row: LineNo) -> Value {
+    place
+        .push("name", marks.name(row))
+        .push("note", marks.note(row))
+        .push("author", marks.author(row))
+        .push("unsure", marks.is_unsure(row));
+    place
+}
+
 /// Row `row` of `source` as `{"file", "line", "time", "level", "raw"}`
 /// and, when asked for, `"fields": {…}`. `file` and `line` are where the
 /// row is: its own file and its line there (0-based here, from 1 in the

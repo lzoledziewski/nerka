@@ -43,6 +43,7 @@
 //! 0`: a writer's messages logged with no uptime don't reset it); the
 //! others stay its lines, for `start`, `planned`, `crash` and its filter.
 
+use crate::dsl::spec_line::{Clause, split};
 use crate::dsl::{DslError, Query};
 use crate::engine::search::{Filter, scan};
 use crate::pack::{Library, ParamValue, Params, Pick, Selection};
@@ -200,43 +201,6 @@ impl Rule {
 /// not when it is read: a saved one written before stays in its file
 /// (review 2026-12-03: refused when read, the GUI's next save dropped it).
 pub(crate) const NO_BOOKMARKS: &str = "'bookmark' can't be used here, only in a filter (checks, lifecycles and signals are worked out from the file, without the bookmarks)";
-
-/// A spec's clauses: its text split at each `;` that isn't inside a library
-/// query `{…}`, a string `"…"` or a regex `/…/` (a `;` in a regex or in a
-/// query's name cut the clause; checks use it too).
-pub(crate) fn clauses(text: &str) -> Vec<&str> {
-    let (mut out, mut start, mut braces) = (Vec::new(), 0, 0usize);
-    let (mut quote, mut escaped, mut prev) = (None::<char>, false, ' ');
-    for (i, c) in text.char_indices() {
-        let before = std::mem::replace(&mut prev, c);
-        if let Some(q) = quote {
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == q {
-                quote = None;
-            }
-            continue;
-        }
-        match c {
-            '"' => quote = Some('"'),
-            // A regex starts where a value does: a `/` inside `{…}` is a
-            // parameter's value (`path=/a/b`), one after a word a label's
-            // level (`labels system/vision`).
-            '/' if braces == 0 && (before.is_whitespace() || "(~!=&|<>".contains(before)) => quote = Some('/'),
-            '{' => braces += 1,
-            '}' => braces = braces.saturating_sub(1),
-            ';' if braces == 0 => {
-                out.push(&text[start..i]);
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    out.push(&text[start..]);
-    out
-}
 
 /// The words of `text` with their byte offsets.
 fn words_at(text: &str) -> impl Iterator<Item = (usize, &str)> {
@@ -478,25 +442,10 @@ impl LifecycleDef {
     /// in `spec`.
     pub fn parse_spec(spec: &str) -> Result<LifecycleDef, DslError> {
         let err = |msg: String, pos: usize| DslError { msg, pos };
-        let Some(colon) = spec.find(':') else {
-            return Err(err(
-                "expected NAME: followed by clauses (lines, uptime, start, reset, gap, planned, crash)".into(),
-                0,
-            ));
-        };
-        let lead = spec.len() - spec.trim_start().len();
-        let mut def = LifecycleDef::new(&spec[..colon]).map_err(|m| err(m, lead))?;
-        let mut at = colon + 1;
-        for clause in clauses(&spec[colon + 1..]) {
-            let start = at + clause.len() - clause.trim_start().len();
-            at += clause.len() + 1;
-            let c = clause.trim();
-            if c.is_empty() {
-                continue;
-            }
-            let (word, rest) = c.split_once(char::is_whitespace).unwrap_or((c, ""));
-            let rest_at = start + word.len() + (rest.len() - rest.trim_start().len()) + usize::from(!rest.is_empty());
-            let rest = rest.trim();
+        let line =
+            split(spec, "expected NAME: followed by clauses (lines, uptime, start, reset, gap, planned, crash)")?;
+        let mut def = LifecycleDef::new(line.name).map_err(|m| err(m, line.name_at))?;
+        for Clause { word, at: start, rest, rest_at } in line.clauses {
             let query = |what: &str| -> Result<Rule, DslError> {
                 if rest.is_empty() {
                     return Err(err(format!("'{what}' needs a query"), start + word.len()));

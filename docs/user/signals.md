@@ -70,6 +70,31 @@ the next file (unless the signal is `per` a lifecycle).
 @t < "00:00:30" AND level >= ERROR
 ```
 
+### How long a state lasts
+
+`@x.elapsed` is how many seconds the line is into the signal's state,
+since its value last changed (the same value again doesn't start it
+again; nor does a state start again where it carries on); `@x.remaining`
+is how many are left until it changes. Compare them with a duration
+(`500ms`, `12s`, `2m`, or a number of seconds):
+
+```
+@ota == downloading AND @ota.elapsed > 60s     # an update stuck downloading
+@gear.elapsed > 10s                            # whatever the gear, unchanged for 10 s
+@gear == D AND @gear.remaining <= 2s           # the last 2 s in D
+```
+
+A state also starts where its file starts, and, for a signal `per` a
+lifecycle, where the lifecycle starts. A line without a time, a line
+before the first value (with no default), and, for `.remaining`, a line in
+the last state have none. Where time goes back in the view (files one
+after another whose times overlap), the seconds can be less than 0.
+
+For a [lifecycle](lifecycles.md#using-lifecycles) they count from its
+start and to its last line: `@ecu1.elapsed <= 12s` is the first 12 s of
+each of ECU1's boots. The line window (`Enter`) shows both for each
+lifecycle and enum state on the line (`for 12.50 s · 17.50 s more`).
+
 A `time` signal reads dates in many forms (`2025-10-17 10:00:01`,
 `17 Oct 2025`, `Oct 17, 2025`, `17/Oct/2025:10:00:01 +0200`, `20251017T100001`),
 times of day (`10:00:01,250`, `9:05 PM`; a day is added at each midnight),

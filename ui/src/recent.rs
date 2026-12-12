@@ -102,7 +102,7 @@ impl App {
             let given = self.given_names();
             let Some(tab) = self.tabs.get_mut(self.active) else { continue };
             if let Some(p) = &t.preset {
-                tab.use_preset(ctx, &self.library, p, &self.saved_checks, &self.saved_signals, &given);
+                tab.use_preset(ctx, &self.library, p, &self.saved_checks.items, &self.saved_signals.items, &given);
             }
             tab.preset = t.preset_name.filter(|n| self.presets.find(n).is_some());
             {
@@ -312,8 +312,8 @@ mod tests {
         let signal = |s: &str| nerka_core::SignalDef::parse_spec(s).unwrap();
 
         let mut one = App::default();
-        one.saved_checks.set(spec("errs: lines level >= ERROR; exists"));
-        one.saved_checks.set(spec("warns: lines level == WARN; exists"));
+        one.saved_checks.items.set(spec("errs: lines level >= ERROR; exists"));
+        one.saved_checks.items.set(spec("warns: lines level == WARN; exists"));
         one.add_session_check(spec("mine: lines raw ~ /step 1/; exists"));
         one.add_session_signal(signal(r"v=/v=(?<v>\d+)/"));
         one.show_checks = true;
@@ -325,7 +325,7 @@ mod tests {
             let t = &mut one.tabs[0];
             t.set_filter("query", "level >= WARN");
             t.start_search(&ctx);
-            let on = t.checks_on(&one.saved_checks);
+            let on = t.checks_on(&one.saved_checks.items);
             on.remove("errs");
             plot::lock(&t.plot).toggle("v");
         }
@@ -342,8 +342,8 @@ mod tests {
         std::fs::remove_file(&gone).unwrap();
         let ws = nerka_core::workspace::parse("s", &text).unwrap();
         let mut two = App::default();
-        two.saved_checks.set(spec("errs: lines level >= ERROR; exists"));
-        two.saved_checks.set(spec("warns: lines level == WARN; exists"));
+        two.saved_checks.items.set(spec("errs: lines level >= ERROR; exists"));
+        two.saved_checks.items.set(spec("warns: lines level == WARN; exists"));
         let from = dir.join("from.nerka-session");
         two.restore(&ctx, ws, Some(from.clone()));
         settle(&mut two, &ctx);
@@ -351,7 +351,7 @@ mod tests {
         assert_eq!(two.tabs.len(), 2);
         assert_eq!((two.active, two.show_checks, two.restored_from.as_ref()), (1, true, Some(&from)));
         // The other window's `--check mine` isn't here: only saved ones come back.
-        assert!(two.saved_checks.get("mine").is_none() && two.session_checks.0.is_empty());
+        assert!(two.saved_checks.items.get("mine").is_none() && two.saved_checks.session.0.is_empty());
         let t = &two.tabs[0];
         assert_eq!(t.paths, vec![a.clone()]);
         assert_eq!(t.pattern, "level >= WARN");
@@ -444,7 +444,7 @@ mod tests {
         let ctx = egui::Context::default();
         let spec = |s: &str| nerka_core::check::CheckDef::parse_spec(s).unwrap();
         let mut app = App::default();
-        app.saved_checks.set(spec("errs: lines level >= ERROR; exists"));
+        app.saved_checks.items.set(spec("errs: lines level >= ERROR; exists"));
         app.add_session_check(spec("mine: lines raw ~ /step 1/; exists"));
         app.open_files(&ctx, vec![a.clone()]);
         settle(&mut app, &ctx);
@@ -457,7 +457,8 @@ lifecycles
 ",
         )
         .unwrap();
-        let (lib, checks, sigs) = (app.library.clone(), app.saved_checks.clone(), app.saved_signals.clone());
+        let (lib, checks, sigs) =
+            (app.library.clone(), app.saved_checks.items.clone(), app.saved_signals.items.clone());
         let given = app.given_names();
         app.tabs[0].use_preset(&ctx, &lib, &p, &checks, &sigs, &given);
         let on = app.tabs[0].checks_on.clone().unwrap();

@@ -804,6 +804,43 @@ last
         assert!(matches!(crate::Clock::of(&text, &both), crate::Clock::Signal(d) if d.name() == "t"));
     }
 
+    /// `.elapsed` / `.remaining` (owner, 2026-12-11): seconds since the
+    /// value last changed (a repeated value doesn't reset it), until it
+    /// changes again; none after the last change, or without a state.
+    #[test]
+    fn seconds_in_a_state() {
+        let src = Timed(vec![
+            (Some(0.0), "gear=P"),
+            (Some(5.0), "x"),
+            (Some(10.0), "gear=D"),
+            (Some(20.0), "gear=D"),
+            (None, "  no time"),
+            (Some(30.0), "y"),
+            (Some(40.0), "gear=N"),
+            (Some(41.0), "z"),
+        ]);
+        let sig = signals(&[r"gear:enum=/gear=(?<gear>\w)/"]);
+        let run = |s: &str| run_on(&src, &sq(s, &sig));
+        // A repeated D (row 3) doesn't start it again; row 4 has no time.
+        assert_eq!(run("@gear.elapsed >= 10s"), [3, 5]);
+        assert_eq!(run("@gear.elapsed < 500ms"), [0, 2, 6]);
+        assert_eq!(run("@gear == D AND @gear.elapsed > 15"), [5]);
+        assert_eq!(run("@gear.remaining <= 10s"), [0, 1, 5]);
+        assert_eq!(run("NOT @gear.remaining > 0"), [4, 6, 7]);
+        assert_eq!(run("@gear.elapsed == 1m"), Vec::<LineNo>::new());
+
+        // A state doesn't carry into the next file: b starts without one.
+        let part = |rows: Vec<(Option<f64>, &'static str)>| -> Box<dyn LogSource> { Box::new(Timed(rows)) };
+        let both = crate::input::concat::Concat::new(vec![
+            part(vec![(Some(0.0), "gear=D"), (Some(5.0), "x")]),
+            part(vec![(Some(10.0), "y"), (Some(12.0), "gear=D"), (Some(20.0), "z")]),
+        ])
+        .unwrap();
+        assert_eq!(run_on(&both, &sq("@gear.elapsed >= 0", &sig)), [0, 1, 3, 4]);
+        assert_eq!(run_on(&both, &sq("@gear.elapsed >= 8s", &sig)), [4]);
+        assert_eq!(run_on(&both, &sq("@gear.remaining <= 5s", &sig)), [1]);
+    }
+
     #[test]
     fn a_state_stays_in_its_file() {
         let part =

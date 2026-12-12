@@ -136,6 +136,19 @@ impl Bookmarks {
         Ok(Self { marks })
     }
 
+    /// Bookmarks of a view of `paths` as it shows them: one file's, each
+    /// file's one after another ([`Self::load_for_parts`]), or, merged by
+    /// time, the files' on the rows their lines are.
+    pub fn load_for_view(paths: &[PathBuf], source: &dyn LogSource) -> std::io::Result<Self> {
+        if let Some(r) = source.reordered() {
+            return Ok(Self::load_for_view(paths, r.inner)?.remapped(|l| r.row_of[l as usize]));
+        }
+        let Some(parts) = source.parts() else { return Self::load_for(&paths[0], source) };
+        let files: Vec<(&Path, LineNo, &dyn LogSource)> =
+            paths.iter().zip(&parts).map(|(p, part)| (p.as_path(), part.first, part.source.as_ref())).collect();
+        Self::load_for_parts(&files)
+    }
+
     /// Save a view of several files back to each file's sidecar, its lines
     /// as that file numbers them. `files` is `(log, first line, line count,
     /// the file's source)`.

@@ -41,6 +41,7 @@ use crate::pack::{PackError, is_name, parse_pack};
 use crate::pattern::PatternConfig;
 use crate::plot::parse_plot;
 use crate::preset::{parse_preset, quote, words};
+use crate::saved::SpecList;
 use crate::signal::SignalDef;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};

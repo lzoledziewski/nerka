@@ -11,10 +11,7 @@ use eframe::egui;
 use nerka_core::input::records::{Outside, RecordSplit};
 
 // The per-file memory is core's: the CLI reads it too.
-pub use nerka_core::saved::{
-    remember_offset, remember_profile, remember_split as remember, remembered_offset, remembered_profile,
-    remembered_split as remembered,
-};
+pub use nerka_core::saved::{remember_offset, remember_profile, remember_split as remember};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {

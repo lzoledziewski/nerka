@@ -2,6 +2,13 @@
 
 The dated log of the project, newest first; append-only: add an entry at the top when `status.md` changes. Moved from `status.md` on 2026-11-10, word for word: its "Last update" line (each update with the ones before it) and its "Next steps" as they stood then, which tell what was built when and why. Where the moved text says "above", "below" or "this file", it means the old `status.md`: its sections are now `status.md` (state, pending decisions, limitations, licensing), `gui-decisions.md`, `features.md` and `history.md`.
 
+## 2026-12-11
+
+Signals know how long a state lasts: `@x.elapsed` / `@x.remaining`
+(owner: from the value's last change; a lifecycle from its start to its
+last own line), in queries everywhere and in the line window
+(`features.md` → Signals, "Time in a state").
+
 ## 2026-12-03
 
 0.4.0 prepared (a release; PR, merge and tag `v0.4.0` once CI is green):

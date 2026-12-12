@@ -353,12 +353,9 @@ fn read(tool: &str, args: &Value, s: &Snap) -> Result<Value, String> {
             Ok(view.page(&rows, 0, s.limits.most, &fields, None))
         }
         "bookmarks" => {
-            let list = s.bookmarks.iter_named().map(|(l, name, note)| {
-                let mut v = view.place(l);
-                v.push("name", name)
-                    .push("note", note)
-                    .push("author", s.bookmarks.author(l))
-                    .push("raw", nerka_core::agent::raw_text(&*s.source, l));
+            let list = s.bookmarks.iter_named().map(|(l, _, _)| {
+                let mut v = nerka_core::agent::bookmark(view.place(l), &s.bookmarks, l);
+                v.push("raw", nerka_core::agent::raw_text(&*s.source, l));
                 v
             });
             Ok(Value::object([("bookmarks", Value::Array(list.collect()))]))
@@ -578,6 +575,7 @@ impl App {
         let on = |c: &nerka_core::check::CheckDef| t.check_on(c);
         let checks: Vec<Value> = self
             .saved_checks
+            .items
             .iter()
             .map(|c| {
                 Value::object([
@@ -589,7 +587,7 @@ impl App {
             })
             .collect();
         if let Some(w) = want
-            && !self.saved_checks.iter().any(|c| c.name().eq_ignore_ascii_case(w))
+            && !self.saved_checks.items.iter().any(|c| c.name().eq_ignore_ascii_case(w))
         {
             return Err(format!("no check '{w}' (checks lists them)"));
         }
@@ -644,7 +642,7 @@ impl App {
         if !notes.is_empty() {
             v.push("notes", Value::Array(notes));
         }
-        if self.saved_checks.iter().next().is_none() {
+        if self.saved_checks.items.iter().next().is_none() {
             v.push("note", "the user has no checks (✔ Checks in the window defines them)");
         }
         Ok(v)
@@ -885,10 +883,7 @@ impl App {
                     t.bookmarks.set_name(row, n);
                 }
                 t.save_bookmarks();
-                let mut v = snap.view().place(row);
-                v.push("name", t.bookmarks.name(row))
-                    .push("note", t.bookmarks.note(row))
-                    .push("author", t.bookmarks.author(row));
+                let v = nerka_core::agent::bookmark(snap.view().place(row), &t.bookmarks, row);
                 let what = format!("bookmarked line {}: {}", row_text(&v), t.bookmarks.note(row).unwrap_or_default());
                 (what, Some(Undo::Bookmark { paths: paths.clone(), row, before }), v)
             }
@@ -950,7 +945,7 @@ impl App {
                 let name = d.name().to_owned();
                 t.agent_signals.push(d);
                 t.remember_agent_signals();
-                t.refresh_signals(ctx, &self.library, &self.saved_signals, self.saved_gen);
+                t.refresh_signals(ctx, &self.library, &self.saved_signals.items, self.saved_signals.generation);
                 self.active = i;
                 let answer = with_warnings(
                     Value::object([
@@ -980,7 +975,7 @@ impl App {
                 };
                 let def = t.agent_signals.remove(k);
                 t.remember_agent_signals();
-                t.refresh_signals(ctx, &self.library, &self.saved_signals, self.saved_gen);
+                t.refresh_signals(ctx, &self.library, &self.saved_signals.items, self.saved_signals.generation);
                 self.active = i;
                 let undo = Undo::SignalBack { paths: paths.clone(), def: Box::new(def) };
                 (
@@ -1175,13 +1170,13 @@ impl App {
             Undo::Signal { name, .. } => {
                 t.agent_signals.retain(|d| d.name() != name);
                 t.remember_agent_signals();
-                t.refresh_signals(ctx, &self.library, &self.saved_signals, self.saved_gen);
+                t.refresh_signals(ctx, &self.library, &self.saved_signals.items, self.saved_signals.generation);
             }
             Undo::SignalBack { def, .. } => {
                 if t.signals.get(def.name()).is_none() {
                     t.agent_signals.push(*def);
                     t.remember_agent_signals();
-                    t.refresh_signals(ctx, &self.library, &self.saved_signals, self.saved_gen);
+                    t.refresh_signals(ctx, &self.library, &self.saved_signals.items, self.saved_signals.generation);
                 }
             }
         }

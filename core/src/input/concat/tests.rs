@@ -262,8 +262,20 @@ fn files_with_times_open_in_the_order_they_start() {
     std::fs::write(&a, "one\n").unwrap();
     std::fs::write(&b, "two\n").unwrap();
     let (s, order) = open_many_by_time(&[b.clone(), a.clone()], &o, &p).unwrap();
-    assert_eq!(order, [b, a]);
+    assert_eq!(order, [b.clone(), a.clone()]);
     assert_eq!(s.line_text(0).unwrap(), "two");
+
+    // A view as nerka opens one: by start, merged by time when asked.
+    let (_, order) = open_view(&[late.clone(), early.clone()], &o, false, &p).unwrap();
+    assert_eq!(order, [early.clone(), late.clone()]);
+    let (s, _) = open_view(&[late.clone(), early.clone()], &o, true, &p).unwrap();
+    assert_eq!(s.line_count(), 2);
+    assert!(s.line_text(0).unwrap().contains("EAR"), "merged by time");
+    let (s, order) = open_view(std::slice::from_ref(&a), &o, true, &p).unwrap();
+    assert_eq!((order, s.line_count()), (vec![a], 1));
+    let missing = dir.join("nope.log");
+    let Err(e) = open_view(std::slice::from_ref(&missing), &o, false, &p) else { panic!("a missing file") };
+    assert!(matches!(&e, crate::Error::Open { path, .. } if *path == missing), "{e:?}");
     std::fs::remove_dir_all(&dir).ok();
 }
 

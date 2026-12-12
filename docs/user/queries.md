@@ -88,6 +88,8 @@ so is a `profile` no file here is read with.
 @gear.changed                # a line where the value changed
 @time >= "2025-10-18 10:00:00"
 @ecu1 == 2                   # the line is in ECU1's second lifecycle
+@ecu1.elapsed <= 12s         # in the first 12 s of one of ECU1's lifecycles
+@ota.elapsed > 60s           # @ota's value unchanged for over a minute
 bookmark == B2               # the bookmark's name
 bookmark ~ /fan/             # its name or note
 ```

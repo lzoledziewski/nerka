@@ -642,7 +642,9 @@ impl Picks {
     }
 
     /// Replace the selection with `preset`'s. A library query that isn't
-    /// loaded becomes an empty local node, and the error says so.
+    /// loaded is left out, and the error says so, as `summary --preset`
+    /// does (owner, 2026-12-10; review 2026-11-28 R9: an empty node in its
+    /// place kept the whole selection from expanding).
     pub fn use_preset(&mut self, lib: &Library, preset: &Preset) {
         self.nodes.clear();
         self.error = None;
@@ -651,10 +653,13 @@ impl Picks {
             let key = self.next_key();
             let role = Use::from(pn.role);
             let mut n = match &pn.source {
-                NodeSource::Library(id) => Node::of_library(key, lib, id, role).unwrap_or_else(|| {
-                    missing.push(id.clone());
-                    Node { name: id.clone(), source: None, open: false, ..Node::blank(key, role) }
-                }),
+                NodeSource::Library(id) => match Node::of_library(key, lib, id, role) {
+                    Some(n) => n,
+                    None => {
+                        missing.push(id.clone());
+                        continue;
+                    }
+                },
                 NodeSource::Local { id, from, name } => {
                     let q = preset.local(id).expect("the preset parser checks local ids");
                     Node {
@@ -684,7 +689,7 @@ impl Picks {
             self.params.entry(p.name.clone()).or_default().push((p.value.clone(), p.raw));
         }
         if !missing.is_empty() {
-            self.error = Some(format!("Preset '{}': not loaded: {}", preset.name, missing.join(", ")));
+            self.error = Some(format!("Preset '{}': not loaded: {} (left out)", preset.name, missing.join(", ")));
         }
     }
 
@@ -2098,13 +2103,22 @@ mod tests {
         assert_eq!(shape(&q), shape(&p));
         assert_eq!(q.params, p.params);
         assert_eq!(q.expand(&lib).unwrap().exp.nfd, p.expand(&lib).unwrap().exp.nfd);
+        // Core expands it as the window does (`summary --preset`; review
+        // 2026-11-28 R9).
+        let core = |p: &nerka_core::preset::Preset| {
+            let s = p.selected(&lib).unwrap();
+            nerka_core::pack::expand_values(&s.selection, &s.library, &s.values).unwrap().nfd
+        };
+        assert_eq!(core(&back), q.expand(&lib).unwrap().exp.nfd);
 
-        // A query that isn't loaded any more is reported, not dropped.
+        // A query that isn't loaded any more is left out and said, in the
+        // window as in core (owner, 2026-12-10).
         let mut gone = back.clone();
         gone.nodes[0].source = NodeSource::Library("nope.gone".into());
         q.use_preset(&lib, &gone);
-        assert_eq!(q.nodes.len(), p.nodes.len());
-        assert!(q.error.as_deref().unwrap().contains("nope.gone"));
+        assert_eq!(q.nodes.len(), p.nodes.len() - 1);
+        assert!(q.error.as_deref().unwrap().contains("nope.gone (left out)"));
+        assert_eq!(core(&gone), q.expand(&lib).unwrap().exp.nfd);
     }
 
     #[test]

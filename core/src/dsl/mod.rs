@@ -78,6 +78,7 @@
 
 mod auto;
 mod parser;
+pub(crate) mod spec_line;
 
 /// The grammar above as text (`nerka help nfd`): one file, so the two can't
 /// drift apart. Change the grammar in `grammar.txt`.
@@ -577,6 +578,31 @@ impl SignalCond {
         let name = &self.name;
         let fail = |msg: String, pos| Err(DslError { msg, pos });
         let test = std::mem::replace(&mut self.test, FieldTest::Num(CmpOp::Eq, 0));
+        if matches!(self.view, SignalView::Elapsed | SignalView::Remaining) {
+            let view = if self.view == SignalView::Elapsed { "elapsed" } else { "remaining" };
+            if def.is_from_source() {
+                return fail(format!("'@{name}' changes on every line: it has no .{view}"), self.pos);
+            }
+            self.test = match test {
+                FieldTest::Literal(op, v, pos) => {
+                    match crate::lifecycle::parse_duration(&v).or_else(|| parse_f64(&v)) {
+                        Some(n) => FieldTest::Float(op, n),
+                        None => {
+                            return fail(
+                                format!("'@{name}.{view}' is a duration but '{v}' isn't (500ms, 12s, 2m)"),
+                                pos,
+                            );
+                        }
+                    }
+                }
+                FieldTest::Any => {
+                    return fail(format!("'@{name}.{view}' needs a comparison (@{name}.{view} > 10s)"), self.op_pos);
+                }
+                _ => return fail(format!("'@{name}.{view}' is a duration: use ==, !=, >=, <=, >, <"), self.op_pos),
+            };
+            self.def = Some(def.clone());
+            return Ok(());
+        }
         self.test = match (test, def.kind()) {
             (t @ (FieldTest::Match(_) | FieldTest::Str(..)), SignalKind::Enum)
             | (t @ FieldTest::Float(..), SignalKind::Num)
@@ -621,6 +647,9 @@ impl SignalCond {
     }
 
     fn eval(&self, ev: &mut Event<'_>) -> bool {
+        if matches!(self.view, SignalView::Elapsed | SignalView::Remaining) {
+            return self.test(self.timing(ev).map(ValueRef::Num));
+        }
         let Some(def) = &self.def else { return false };
         let line = ev.line();
         match ev.source() {
@@ -649,6 +678,25 @@ impl SignalCond {
                 self.test(v.as_ref().map(|v| v.as_ref()))
             }
         }
+    }
+
+    /// `.elapsed` / `.remaining` at the event's line, in seconds: none
+    /// without a time, outside a state with a value, or after the last
+    /// state (`.remaining`).
+    fn timing(&self, ev: &Event<'_>) -> Option<f64> {
+        let def = self.def.as_ref()?;
+        let src = ev.source()?;
+        let line = ev.line();
+        let cached;
+        let series = match &self.series {
+            Some(s) if s.whole_row(src, line).is_some() => s.as_ref(),
+            // Not prepared for this source: the definition's cache.
+            _ => {
+                cached = def.series(src, &Progress::new()).ok()?;
+                &cached
+            }
+        };
+        def.timing(series, src, line, self.view)
     }
 
     fn test(&self, v: Option<ValueRef<'_>>) -> bool {
@@ -779,7 +827,14 @@ impl Query {
                 Expr::Not(x) => walk(x, source, progress),
                 Expr::Cond(Cond::Signal(s)) => {
                     if let Some(def) = &s.def {
-                        s.series = Some(Arc::new(def.series(source, progress)?));
+                        let series = def.series(source, progress)?;
+                        // Where its states start, made here once, with the
+                        // whole source's times.
+                        if matches!(s.view, SignalView::Elapsed | SignalView::Remaining) && def.as_lifecycle().is_none()
+                        {
+                            series.runs(source);
+                        }
+                        s.series = Some(Arc::new(series));
                     }
                     Ok(())
                 }
@@ -906,7 +961,7 @@ impl Query {
                 Expr::Cond(Cond::RawMatch(re)) => Some(re),
                 // A state holds on rows without an event: no prefilter.
                 Expr::Cond(Cond::Signal(s)) => match (s.view, &s.test) {
-                    (SignalView::State, _)
+                    (SignalView::State | SignalView::Elapsed | SignalView::Remaining, _)
                     | (
                         _,
                         FieldTest::Float(CmpOp::Ne, _) | FieldTest::Str(CmpOp::Ne, _) | FieldTest::Time(CmpOp::Ne, ..),
@@ -1289,13 +1344,25 @@ mod tests {
         assert_eq!(e.pos, 8);
         // Views.
         let e = Query::compile("@gear.now == D").unwrap_err();
-        assert_eq!((e.pos, e.msg.as_str()), (6, "unknown signal view '.now' (state, event, changed)"));
+        assert_eq!(
+            (e.pos, e.msg.as_str()),
+            (6, "unknown signal view '.now' (state, event, changed, elapsed, remaining)")
+        );
         let e = Query::compile("@gear AND /x/").unwrap_err();
         assert_eq!(e.pos, 6);
         assert!(e.msg.contains("or @gear.event"), "{e}");
         let e = Query::compile("@gear.state").unwrap_err();
         assert_eq!(e.pos, 11);
         assert!(Query::compile("@gear.event AND NOT @gear.changed AND @gear.Changed == D").is_ok());
+        // .elapsed and .remaining: durations, whatever the signal's kind.
+        let ok = "@gear.elapsed > 12.5s AND @speed.remaining <= 500ms AND @gear.elapsed < 2m AND @gear.elapsed >= 3";
+        assert!(Query::compile_in(ok, &[], &sig).is_ok());
+        let e = c("@gear.elapsed > warm");
+        assert_eq!((e.pos, e.msg.as_str()), (16, "'@gear.elapsed' is a duration but 'warm' isn't (500ms, 12s, 2m)"));
+        let e = c("@gear.remaining ~ /x/");
+        assert_eq!((e.pos, e.msg.as_str()), (16, "'@gear.remaining' is a duration: use ==, !=, >=, <=, >, <"));
+        let e = c("/x/ AND @gear.elapsed");
+        assert_eq!((e.pos, e.msg.as_str()), (21, "'@gear.elapsed' needs a comparison (@gear.elapsed > 10s)"));
     }
 
     #[test]

@@ -32,6 +32,12 @@
 //! * [`saved`] — what the user saved in the GUI (checks, signals,
 //!   lifecycles, how captures and files are read), read by every front end.
 //! * [`atomic`] — [`write_atomic`] for every file nerka saves.
+//! * [`agent`] — results for scripts and agents (`--json`, the MCP tools),
+//!   written with [`json`], nerka's own JSON; [`link`] — the MCP bridge's
+//!   line to a window.
+//! * [`anonymize`] — logs made shareable, their patterns kept.
+//! * [`background`] — work nobody waits for gives way to work someone does.
+//! * [`workspace`] — saved sessions (a window's tabs, to open again).
 //! * [`bundle`] — settings bundles: export, import and upgrades of the
 //!   analysis setup (packs, presets, plots, checks, signals).
 
@@ -68,7 +74,7 @@ pub use engine::search::{Filter, Highlighter, Matcher, MatcherOptions, SearchRes
 pub use engine::within::{SearchHits, SearchSet, search_within};
 pub use event::{Event, FieldDef, FieldId, FieldKind, FieldValue, Level};
 pub use history::SearchHistory;
-pub use input::concat::{open_many, open_many_by_time, open_merged_by_time, start_time, without_times};
+pub use input::concat::{open_many, open_many_by_time, open_merged_by_time, open_view, start_time, without_times};
 pub use input::dlt::DltFile;
 pub use input::dlt::fibex::{ArgType, Argument, Fibex, FibexError};
 pub use input::merged::sort_by_time;

@@ -15,11 +15,12 @@
 //!   it, its times' offset (the Records… and Files windows).
 //! - `agent-signals`: per file, the signals an agent defined there.
 //!
-//! Parsing is the items' own ([`Checks::parse_text`],
-//! [`Signals::parse_text`], …); this module knows where they are and says
+//! Parsing is the items' own ([`SpecList`]: checks, signals, profiles;
+//! [`Reading::parse`], …); this module knows where they are and says
 //! what couldn't be read, by file and line. A missing file means none.
 
 use crate::check::Checks;
+use crate::input::OpenOptions;
 use crate::input::capture::route::Route;
 use crate::input::proto::ksy::KsyProtocol;
 use crate::input::proto::{LoadedProtocol, Protocol};
@@ -44,6 +45,52 @@ pub struct Loaded<T> {
     /// The file they came from (none: there's no config folder).
     pub path: Option<PathBuf>,
     pub errors: Vec<String>,
+}
+
+/// A saved list of named definitions, one spec a line (`#` comments):
+/// the checks, the signals and lifecycles, the profiles. Reading and
+/// writing the file is the same for each; what a line is, is the item's.
+pub trait SpecList: Default + Clone {
+    type Item: Clone;
+    /// The comment line the file starts with.
+    fn header() -> &'static str;
+    /// One line as an item; the error says where (`at`).
+    fn parse_item(line: &str) -> Result<Self::Item, String>;
+    fn item_name(item: &Self::Item) -> &str;
+    fn get_item(&self, name: &str) -> Option<Self::Item>;
+    /// Add `item`, in place of one of its name.
+    fn set_item(&mut self, item: Self::Item);
+    fn remove_item(&mut self, name: &str);
+    /// What the file holds, in order: each item's name and spec (signals
+    /// from queries, files or checks aren't the user's to save).
+    fn saved(&self) -> Vec<(String, String)>;
+
+    /// Read a saved file: the items, and an error per line that isn't one
+    /// (`line N: …`).
+    fn parse_text(text: &str) -> (Self, Vec<String>) {
+        let (mut out, mut errors) = (Self::default(), Vec::new());
+        for (i, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            match Self::parse_item(line) {
+                Ok(item) => out.set_item(item),
+                Err(e) => errors.push(format!("line {}: {e}", i + 1)),
+            }
+        }
+        (out, errors)
+    }
+
+    /// As the saved file holds them: the header, then a spec a line.
+    fn to_text(&self) -> String {
+        let mut out = format!("{}\n", Self::header());
+        for (_, spec) in self.saved() {
+            out += &spec;
+            out.push('\n');
+        }
+        out
+    }
 }
 
 /// A saved file's text; `None` when it doesn't exist (or there's no config
@@ -116,8 +163,10 @@ pub struct Reading {
     pub mf4_local_time: Option<bool>,
     /// The unpack cache's size limit, in bytes.
     pub unpack_limit: Option<u64>,
-    /// The FIBEX files loaded at every start (only with **Load at start**).
-    pub fibex: Vec<PathBuf>,
+    /// The Signals panel's FIBEX **Load at start**.
+    pub fibex_autoload: Option<bool>,
+    /// The FIBEX files last loaded there ([`Reading::fibex_at_start`]).
+    pub fibex_files: Vec<PathBuf>,
     /// Times shown, and read without a zone, in local time (Settings →
     /// Times → Show), else UTC (the CLI follows it).
     pub local_time: Option<bool>,
@@ -131,7 +180,6 @@ impl Reading {
     /// (as nerka-gui does: an old or hand-edited file never fails).
     pub fn parse(text: &str) -> Reading {
         let mut r = Reading::default();
-        let (mut autoload, mut fibex) = (false, Vec::new());
         for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
             let value = value.trim();
             match key.trim() {
@@ -144,15 +192,44 @@ impl Reading {
                 "local_time" => r.local_time = parse_flag(value).or(r.local_time),
                 "merge_by_time" => r.merge_by_time = parse_flag(value).or(r.merge_by_time),
                 "unpack_limit_gib" => r.unpack_limit = parse_gib(value).map(|g| g << 30).or(r.unpack_limit),
-                "fibex_autoload" => autoload = parse_flag(value).unwrap_or(autoload),
-                "fibex_file" if !value.is_empty() => fibex.push(PathBuf::from(value)),
+                "fibex_autoload" => r.fibex_autoload = parse_flag(value).or(r.fibex_autoload),
+                "fibex_file" if !value.is_empty() => r.fibex_files.push(PathBuf::from(value)),
                 _ => {}
             }
         }
-        if autoload {
-            r.fibex = fibex;
-        }
         r
+    }
+
+    /// The FIBEX files loaded at every start: none without **Load at start**.
+    pub fn fibex_at_start(&self) -> &[PathBuf] {
+        if self.fibex_autoload == Some(true) { &self.fibex_files } else { &[] }
+    }
+
+    /// How files are opened with these settings: the ports, rules and
+    /// protocols off of captures, MF4 times and the unpack cache (in
+    /// [`crate::cache_dir`]); what isn't set, the defaults. The FIBEX,
+    /// protocol definitions, profiles and what is remembered per file
+    /// ([`add_remembered`]) are the caller's to add.
+    pub fn open_options(&self) -> OpenOptions {
+        let mut o = OpenOptions::default();
+        let c = &mut o.capture;
+        for (saved, ports) in [
+            (&self.dlt_ports, &mut c.dlt_udp_ports),
+            (&self.someip_ports, &mut c.someip_udp_ports),
+            (&self.syslog_ports, &mut c.syslog_udp_ports),
+        ] {
+            if let Some(p) = saved {
+                ports.clone_from(p);
+            }
+        }
+        c.routes.clone_from(&self.routes);
+        c.disabled.clone_from(&self.disabled);
+        c.mf4_local_time = self.mf4_local_time.unwrap_or(true);
+        c.unpack.dir = crate::cache_dir();
+        if let Some(limit) = self.unpack_limit {
+            c.unpack.limit = limit;
+        }
+        o
     }
 }
 
@@ -319,6 +396,45 @@ pub fn remember_offset(path: &Path, offset: f64) -> std::io::Result<()> {
     keep(path, "offset", (offset != 0.0).then(|| format!("offset={}", crate::time::format_offset(offset))))
 }
 
+/// Add to `options` what is remembered for each of `paths` (Records…,
+/// Files): how it is split, a profile forced on it, its times' offset.
+/// What `options` gives already wins: a split for every file
+/// ([`OpenOptions::records`]) or for this one, a profile forced on every
+/// file or on this one, an offset for this one.
+pub fn add_remembered(options: &mut OpenOptions, paths: &[PathBuf]) {
+    add_remembered_from(&read_memo(), options, paths);
+}
+
+/// Whether `list` gives something for `path`.
+fn given<T>(list: &[(PathBuf, T)], path: &Path) -> bool {
+    list.iter().any(|(q, _)| q == path)
+}
+
+fn add_remembered_from(memo: &[(PathBuf, String)], options: &mut OpenOptions, paths: &[PathBuf]) {
+    let recall = |path: &Path, kind: &str| {
+        let (_, spec) = memo.iter().find(|(p, s)| kind_of(s) == kind && is_file(p, path))?;
+        Some(spec.strip_prefix(&format!("{kind}=")).unwrap_or(spec).to_owned())
+    };
+    for p in paths.iter().filter(|p| p.as_path() != Path::new("-")) {
+        if options.records.is_none()
+            && !given(&options.records_for, p)
+            && let Some(split) = recall(p, "records").and_then(|s| RecordSplit::parse(&s).ok())
+        {
+            options.records_for.push((p.clone(), split));
+        }
+        if options.profile.is_none()
+            && !given(&options.profile_for, p)
+            && let Some(name) = recall(p, "profile").filter(|n| !n.is_empty())
+        {
+            options.profile_for.push((p.clone(), name));
+        }
+        let offset = recall(p, "offset").and_then(|o| crate::time::parse_offset(&o)).unwrap_or(0.0);
+        if offset != 0.0 && !given(&options.offset_for, p) {
+            options.offset_for.push((p.clone(), (offset * 1e9).round() as i64));
+        }
+    }
+}
+
 /// The signals an agent defined on files through a window (`add_signal`),
 /// remembered per file until the user keeps them (`spec<TAB>path` a line).
 pub fn agent_signals_path() -> Option<PathBuf> {
@@ -397,9 +513,55 @@ mod tests {
         assert_eq!((r.local_time, r.merge_by_time), (None, None), "not saved: the defaults");
         let r2 = Reading::parse("local_time=true\nmerge_by_time=true\n");
         assert_eq!((r2.local_time, r2.merge_by_time), (Some(true), Some(true)));
-        assert!(r.fibex.is_empty(), "files only with Load at start");
+        assert!(r.fibex_at_start().is_empty(), "files only with Load at start");
+        assert_eq!(r.fibex_files.len(), 1, "but kept for Settings");
         let r = Reading::parse(&text.replace("fibex_autoload=false", "fibex_autoload=true"));
-        assert_eq!(r.fibex, [PathBuf::from("C:\\fx\\ecu1.xml")]);
+        assert_eq!(r.fibex_at_start(), [PathBuf::from("C:\\fx\\ecu1.xml")]);
+    }
+
+    #[test]
+    fn settings_become_open_options() {
+        let o = Reading::default().open_options();
+        let d = OpenOptions::default();
+        assert_eq!(o.capture.dlt_udp_ports, d.capture.dlt_udp_ports, "nothing saved: the defaults");
+        assert_eq!(o.capture.unpack.limit, d.capture.unpack.limit);
+        assert!(o.capture.mf4_local_time, "MF4 local times read as local by default");
+        let r = Reading::parse(
+            "dlt_ports=3500\nroute=DLT:3501\ndisabled_protocols=syslog\nmf4_local_time=false\nunpack_limit_gib=3\n",
+        );
+        let o = r.open_options();
+        assert_eq!(o.capture.dlt_udp_ports, [3500]);
+        assert_eq!(o.capture.someip_udp_ports, d.capture.someip_udp_ports);
+        assert_eq!(o.capture.routes, r.routes);
+        assert_eq!(o.capture.disabled, ["syslog"]);
+        assert_eq!((o.capture.mf4_local_time, o.capture.unpack.limit), (false, 3 << 30));
+        assert_eq!(o.capture.unpack.dir, crate::cache_dir());
+    }
+
+    #[test]
+    fn what_is_remembered_per_file_is_added_unless_given() {
+        let (a, b) = (PathBuf::from("a.log"), PathBuf::from("b.log"));
+        let memo = vec![
+            (a.clone(), "lines".to_owned()),
+            (a.clone(), "profile=web".to_owned()),
+            (a.clone(), "offset=+1s".to_owned()),
+            (b.clone(), "offset=-2s".to_owned()),
+        ];
+        let mut o = OpenOptions::default();
+        add_remembered_from(&memo, &mut o, &[a.clone(), b.clone(), PathBuf::from("-")]);
+        assert_eq!(o.records_for, [(a.clone(), RecordSplit::Lines)]);
+        assert_eq!(o.profile_for, [(a.clone(), "web".to_owned())]);
+        assert_eq!(o.offset_for, [(a.clone(), 1_000_000_000), (b.clone(), -2_000_000_000)]);
+        // Given: for every file, or for this one.
+        let mut o = OpenOptions {
+            records: Some(RecordSplit::Json),
+            profile: Some("other".into()),
+            offset_for: vec![(a.clone(), 5)],
+            ..Default::default()
+        };
+        add_remembered_from(&memo, &mut o, &[a.clone(), b.clone()]);
+        assert!(o.records_for.is_empty() && o.profile_for.is_empty());
+        assert_eq!(o.offset_for, [(a, 5), (b, -2_000_000_000)]);
     }
 
     #[test]

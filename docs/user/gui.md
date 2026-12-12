@@ -42,7 +42,10 @@ words.
   opens the line window: for DLT and captures the header fields as a grid,
   then the message with its own line breaks and tabs; **Copy message** /
   **Copy line**; the line's signals, a value that changed what was held
-  before it coloured, with what it was (`was 10`). Long lines also scroll
+  before it coloured, with what it was (`was 10`), and for a lifecycle or
+  an enum state how long it has lasted and has left (`+12.31 s from its
+  start · 361.40 s to its end`, [How long a state
+  lasts](signals.md#how-long-a-state-lasts)). Long lines also scroll
   sideways (Shift+wheel, ← / →).
 - **Records** (the tab's menu → **Records…**, [Multi-line
   records](formats.md#multi-line-records)): a record of several lines is
@@ -103,10 +106,18 @@ count. A field `file` tells the files apart in queries. See
 A tab's menu → **Reload** reads its files again from disk, keeping
 the filter, search, selection and the line you are on.
 
+Right-click a tab for **Close other tabs**, **Copy full path** (paths, for
+several files) and, for a tab of several files, **Open the files as
+separate tabs**; a middle click closes it.
+
 ## Panels and windows
 
 | Button | Opens |
 |---|---|
+| 📂 Open… (`Ctrl+O`) | files, as one tab ([Several files](#several-files)) |
+| 🕘 Recent | the last windows closed ([Recent sessions](#recent-sessions)) |
+| 🔖 Bookmarks | this tab's bookmarks and notes ([Bookmarks](#bookmarks)) |
+| 🤖 AI | a terminal with your AI agent working on this window ([AI agents](agents.md#with-you-on-your-window-mcp)) |
 | 📚 Library (`Ctrl+Shift+L`) | the Library of queries and this tab's selection ([The Library](library.md)) |
 | 📈 Signals | signals and lifecycles of this tab ([Signals](signals.md), [Lifecycles](lifecycles.md)) |
 | ✔ Checks | checks and their results ([Checks](checks.md)) |
@@ -258,14 +269,14 @@ folder; what can't be opened is said in the window and on the terminal).
 | `Ctrl+O` | open files (or drop them on the window) |
 | `Ctrl+F`, `Enter` | focus the Filter box, run it |
 | `n` / `N` | next / previous search hit |
-| `Ctrl+G` | go to line |
+| `Ctrl+G`, `Ctrl+L` | go to line |
 | `Enter` on a line | show the whole line |
 | `Ctrl+C` | copy the selection, or the current line |
 | `Ctrl+click`, `Ctrl+Space` | pick single lines to copy |
 | `m`, `b` / `B` | bookmark, next / previous bookmark |
 | `Ctrl+Shift+L` | library and selection panes |
-| `Ctrl+Tab`, `Ctrl+Shift+Tab` | next / previous tab |
-| `Ctrl+W` | close the tab |
+| `Ctrl+Tab`, `Ctrl+Shift+Tab` (`Ctrl+PgDn`, `Ctrl+PgUp`) | next / previous tab |
+| `Ctrl+W`, middle click on a tab | close the tab |
 | `Ctrl+Shift+S` | screenshot to the clipboard |
 | `Ctrl+,`, `F1` | settings, about |
 
@@ -277,7 +288,7 @@ nerka-gui [OPTIONS] [FILE]...
 
 | Option | |
 |---|---|
-| `-q, --query NFD` / `-r, --regex RE` / `-t, --text TEXT` | filter the first tab |
+| `-q, --query NFD` / `-r, --regex RE` / `-t, --text TEXT` | filter the first tab (this wins over the filter of the queries picked with it, which still colour lines and give signals) |
 | `--pack PATH` | load a query pack (file or folder) |
 | `--pick PACK.QUERY`, `--exclude PACK.QUERY`, `--signal-pick PACK.QUERY` | put a library query in the selection (Include, Exclude, Signal); `PACK.QUERY(NAME=VALUE, …)` adds an instance of it (repeat for several) |
 | `--search-pick PACK.QUERY` | put a library query in the Search box |
