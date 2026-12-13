@@ -21,6 +21,7 @@ pub mod mf4;
 pub mod net;
 pub mod pcap;
 pub mod route;
+pub mod segments;
 pub mod stream;
 pub mod unpack;
 
@@ -34,6 +35,7 @@ use super::{Skip, SkipKind, Skips};
 use crate::{Error, LineNo, Progress, Result};
 use net::{Net, NetStats, Packet, Payload};
 use route::{Datagram, Match, Route};
+use segments::{Added, Partial, Segments};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
@@ -162,6 +164,9 @@ pub struct CaptureStats {
     /// Gaps in TCP streams: bytes the capture never saw.
     pub stream_gaps: u64,
     pub stream_gap_bytes: u64,
+    /// Messages sent in segments (SOME/IP-TP) whose segments didn't all
+    /// arrive.
+    pub segments_lost: u64,
     /// What a pcapng file's interface statistics say the capture dropped
     /// (none: a pcap or MF4 file, which can't say; empty: a pcapng without
     /// statistics).
@@ -214,6 +219,12 @@ impl CaptureStats {
         }
         if self.net.incomplete > 0 {
             out.push(format!("{} datagrams lost a fragment: not read", self.net.incomplete));
+        }
+        if self.segments_lost > 0 {
+            out.push(format!(
+                "{} sent in segments (SOME/IP-TP) lost a segment: not read",
+                counted(self.segments_lost, "message", "messages")
+            ));
         }
         if self.stream_gaps > 0 {
             out.push(format!(
@@ -331,6 +342,8 @@ fn read(
         c: Collector {
             base: bytes,
             delimited: protos.iter().map(|p| p.delimited()).collect(),
+            segmented: protos.iter().map(|p| p.segmented()).collect(),
+            segments: Segments::default(),
             protos,
             msgs: Vec::new(),
             side: Vec::new(),
@@ -369,6 +382,7 @@ fn read(
     };
     sink.net.finish();
     sink.finish_streams();
+    sink.c.finish_segments();
     if sink.too_far || sink.c.too_far {
         return Err(Error::Format("capture too large to index (offsets over 1 TiB)".into()));
     }
@@ -543,6 +557,10 @@ struct Collector<'a> {
     stats: CaptureStats,
     /// Per protocol, whether its messages say where they end.
     delimited: Vec<bool>,
+    /// Per protocol, whether some of its messages are segments.
+    segmented: Vec<bool>,
+    /// Messages being gathered from their segments.
+    segments: Segments,
     /// Where `split` found the messages of the datagram at hand: one list
     /// for all datagrams (an MF4 log has one per message).
     found: Vec<usize>,
@@ -828,6 +846,9 @@ impl<'a> Collector<'a> {
         if found.is_empty() {
             return true;
         }
+        if self.segmented[proto] && found.iter().any(|&at| self.protos[proto].segment(&bytes[at..]).is_some()) {
+            return self.place_segments(payload, proto, channel, sender, secs, usecs, found, end);
+        }
         // Only datagrams that hold messages get an origin of their own.
         let channel = channel.min(MAX_CHANNELS - 1);
         let origin = self.origins.get(channel, sender);
@@ -882,6 +903,83 @@ impl<'a> Collector<'a> {
             self.stats.messages += 1;
         }
         true
+    }
+
+    /// [`Self::place`] for messages some of which are segments: those go
+    /// to [`Segments`], and a message they complete is placed after the
+    /// others, at this time.
+    #[allow(clippy::too_many_arguments)]
+    fn place_segments(
+        &mut self,
+        payload: &Payload<'_>,
+        proto: ProtoId,
+        channel: usize,
+        sender: Option<&Datagram>,
+        secs: u32,
+        usecs: i32,
+        found: &[usize],
+        end: usize,
+    ) -> bool {
+        let bytes = payload.bytes();
+        let origin = self.origins.get(channel.min(MAX_CHANNELS - 1), sender);
+        let reader = self.protos[proto].clone();
+        let mut keep = Vec::with_capacity(found.len());
+        let mut whole = Vec::new();
+        let mut lost = Vec::new();
+        for &at in found {
+            let Some(s) = reader.segment(&bytes[at..]) else {
+                keep.push(at);
+                continue;
+            };
+            let line = self.msgs.len() as LineNo;
+            match self.segments.add(proto, origin, &s, (self.frame, line, secs, usecs), &mut |p| lost.push(p)) {
+                Added::Waiting => {}
+                Added::Whole(head, data) => whole.extend(reader.join(&head, &data)),
+            }
+        }
+        lost.into_iter().for_each(|p| self.segments_lost(p));
+        if !self.place(payload, proto, channel, sender, secs, usecs, &keep, end) {
+            return false;
+        }
+        for m in whole {
+            let len = m.len();
+            if !self.place(&Payload::Assembled(m), proto, channel, sender, secs, usecs, &[0], len) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The messages still waiting for segments (end of capture).
+    fn finish_segments(&mut self) {
+        for p in self.segments.finish() {
+            self.segments_lost(p);
+        }
+    }
+
+    /// A message whose segments didn't all arrive: counted, and listed.
+    fn segments_lost(&mut self, p: Partial) {
+        self.stats.segments_lost += 1;
+        let (frame, line, secs, usecs) = p.first;
+        let total = p.total.map_or_else(|| "?".into(), |t| t.to_string());
+        let head = p.parts.iter().find(|(o, _)| *o == 0).map_or_else(Vec::new, |(_, b)| Skip::head_of(b));
+        self.skips.push(Skip {
+            kind: SkipKind::LostFragment,
+            line: Some(line),
+            time: Some(f64::from(secs) + f64::from(usecs) / 1e6),
+            frame,
+            offset: None,
+            bytes: p.got() as u64,
+            detail: format!(
+                "{} message sent in segments: {} of {total} bytes in {} segments",
+                self.protos[p.proto].name(),
+                p.got(),
+                p.parts.len()
+            ),
+            file: String::new(),
+            head,
+            cut: None,
+        });
     }
 }
 

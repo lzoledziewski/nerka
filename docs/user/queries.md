@@ -41,7 +41,7 @@ ignore case; values don't (except `proto`).
 |---|---|
 | Every line | `raw` (the line as its file shows it alone: a text line as it is, a DLT row its columns joined by tabs; the same in a view of several files, [formats](formats.md#several-files-as-one-view)), `level` (compares by severity: `TRACE < DEBUG < INFO < NOTICE < WARN < ERROR < FATAL`), `bookmark` |
 | DLT | `ecu apid ctid type mcnt tmsp seid mid mode payload` |
-| SOME/IP | `service method client session iface type rc len payload` |
+| SOME/IP | `service method client session iface type rc len payload`; service discovery: `sd` (its entries, as in `payload`), `sd.reboot` |
 | syslog | `facility host app pid msgid stamp payload` |
 | A protocol definition | its own ([Protocol definitions](protocol-definitions.md)) |
 | Captures | `proto` (the protocol's name; `==` ignores case), and where a datagram or TCP segment came from: `net.src`, `net.dst` (addresses), `net.sport`, `net.port` (ports), `net.vlan`, `net.transport` (`UDP`, `TCP`), `net.stream` (a TCP connection's number) |

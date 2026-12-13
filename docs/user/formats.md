@@ -174,6 +174,17 @@ Network captures carry protocols over UDP and TCP; nerka reads them in place:
   addresses, VLAN, transport; the most specific rule wins); CLI:
   `--dlt-port`, `--someip-port`, `--syslog-port`, `--route`,
   `--protocol-port`, `--disable-protocol`.
+- **SOME/IP:** the header as fields, the payload as hex. Service
+  discovery is one row per message, its entries and their options as
+  text, in `payload` and in `sd`: `SD reboot unicast: OfferService
+  0x1234.0x0001 v1.0 ttl 3 udp 10.0.0.5:30501; SubscribeEventgroup …`
+  (a TTL of 0 names the stop: `StopOfferService`,
+  `SubscribeEventgroupNack`); `sd.reboot` is its reboot flag
+  (`sd ~ /StopOfferService 0x1234/`, `sd.reboot == 1`). A message sent as
+  SOME/IP-TP segments is put together and shown once, with its own type
+  (`NOTIFICATION`, not `TP_NOTIFICATION`), at the time of the segment that
+  completes it; one that never completes is reported (at most 1,024 wait,
+  30 s of capture time each, 16 MiB a message).
 - Messages of several protocols share **one table** (`time`, `proto`,
   `info`, `payload` and every protocol's fields): `proto == SOMEIP AND
   service == 0x1234`.
@@ -185,7 +196,7 @@ Network captures carry protocols over UDP and TCP; nerka reads them in place:
   have no `net.*` values, and nerka says so.
 
 What a reader couldn't read (bytes that weren't messages, datagrams not
-reassembled, gaps in TCP streams, datagrams and segments on ports no
+reassembled, SOME/IP-TP messages a segment of which is missing, gaps in TCP streams, datagrams and segments on ports no
 protocol reads) is reported: `nerka open` prints it, the GUI shows ⚠ in the top bar.
 
 ## Several files as one view

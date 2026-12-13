@@ -102,6 +102,23 @@ pub trait Protocol: Send + Sync {
         false
     }
 
+    /// Whether some of its messages are segments of larger ones
+    /// ([`Self::segment`]; SOME/IP-TP).
+    fn segmented(&self) -> bool {
+        false
+    }
+
+    /// The message at `msg[0]` as a segment of a larger one, if it is one.
+    fn segment<'m>(&self, _msg: &'m [u8]) -> Option<SegmentOf<'m>> {
+        None
+    }
+
+    /// The whole message from a segment's header ([`SegmentOf::head`])
+    /// and all the data, in order.
+    fn join(&self, _head: &[u8], _data: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+
     /// Whether its requests and their answers are paired
     /// ([`Self::pair_role`]; docs/dev/tcp-and-diagnostics.md, pairing).
     fn pairs(&self) -> bool {
@@ -162,6 +179,20 @@ struct Paired {
     rt: Option<f64>,
     pending: Option<u32>,
     answered: Option<String>,
+}
+
+/// A segment of a message split over several ([`Protocol::segment`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegmentOf<'m> {
+    /// What the segments of one message share (from one sender).
+    pub key: u64,
+    /// Where its data goes in the message, in bytes.
+    pub offset: usize,
+    /// More segments follow.
+    pub more: bool,
+    pub data: &'m [u8],
+    /// The header the whole message is made with.
+    pub head: &'m [u8],
 }
 
 /// What [`Protocol::frame_len`] makes of the start of a message.

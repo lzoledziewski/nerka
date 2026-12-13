@@ -340,7 +340,9 @@ fn truncated_files_and_detection() {
 #[test]
 fn several_protocols_share_one_view() {
     use crate::input::proto::{MIXED_COLUMNS, someip};
-    let sd = someip::encode(0xFFFF, 0x8100, 0, 1, 0x02, 0, &[0xc0, 0, 0, 0]);
+    let entry = someip::sd_entry(0x01, 0x1234, 1, 1, 3, 0, (0, 1));
+    let opt = someip::sd_ipv4(0x04, [10, 0, 0, 5], 0x11, 30501);
+    let sd = someip::encode(0xFFFF, 0x8100, 0, 1, 0x02, 0, &someip::sd(0xc0, &[entry], &[opt]));
     let two =
         [someip::encode(0x1234, 0x8001, 0, 7, 0x02, 0, &[1, 2]), someip::encode(0x1234, 1, 0x10, 8, 0x81, 3, &[])]
             .concat();
@@ -363,7 +365,8 @@ fn several_protocols_share_one_view() {
     assert_eq!(names, MIXED_COLUMNS.iter().map(|c| c.name.as_ref()).collect::<Vec<_>>());
     let cells = |l| f.line_text(l).unwrap().split('\t').skip(1).map(str::to_owned).collect::<Vec<_>>();
     assert_eq!(cells(0), ["DLT", "0.0000 ECU1 NAV CTX info", "position ok"]);
-    assert_eq!(cells(1), ["SOMEIP", "0xffff 0x8100 0x0000 0x0001 NOTIFICATION E_OK", "SD [4] c0 00 00 00"]);
+    let offer = "SD reboot unicast: OfferService 0x1234.0x0001 v1.0 ttl 3 udp 10.0.0.5:30501";
+    assert_eq!(cells(1), ["SOMEIP", "0xffff 0x8100 0x0000 0x0001 NOTIFICATION E_OK", offer]);
     assert_eq!(cells(3), ["SOMEIP", "0x1234 0x0001 0x0010 0x0008 ERROR E_UNKNOWN_METHOD", "[0]"]);
     assert_eq!(cells(4), ["syslog", "user err gw nav 42", "disk failed"]);
     assert_eq!(cells(5), ["syslog", "daemon info gw sshd 7", "login ok"]);
@@ -377,7 +380,8 @@ fn several_protocols_share_one_view() {
     assert_eq!(q("host == gw AND app ~ /ssh/"), [5]);
     assert_eq!(q("ecu == ECU1 OR (proto == SOMEIP AND rc != E_OK)"), [0, 3]);
     assert_eq!(q("payload ~ /failed|SD/"), [1, 4]);
-    assert_eq!(q("proto != DLT AND /0x1234/"), [2, 3]);
+    assert_eq!(q("proto != DLT AND /0x1234/"), [1, 2, 3]);
+    assert_eq!(q("sd ~ /OfferService 0x1234/ AND sd.reboot == 1"), [1]);
     // Protocol names compare without case.
     for p in ["syslog", "SYSLOG", "Syslog"] {
         assert_eq!(q(&format!("proto == {p}")), [4, 5], "{p}");
@@ -385,6 +389,53 @@ fn several_protocols_share_one_view() {
     assert_eq!(q("proto != dlt AND proto != someip"), [4, 5]);
     // Other protocols' fields have no value on a line: only != holds.
     assert_eq!(q("apid != NAV"), [1, 2, 3, 4, 5]);
+}
+
+/// SOME/IP-TP: a message's segments, in any order, repeated, between
+/// other messages, from two senders with the same ids, make one row each,
+/// at the time of the segment that completed it; one that never completes
+/// is noted and listed.
+#[test]
+fn someip_tp_segments_make_one_message() {
+    use crate::input::proto::someip;
+    let big: Vec<u8> = (0..3000u32).map(|i| (i % 251) as u8).collect();
+    let a = someip::tp_segments(0x1234, 0x8005, 0, 1, 0x02, &big, 1392);
+    let b = someip::tp_segments(0x1234, 0x8005, 0, 1, 0x02, &big[..2000], 1392);
+    let lost = someip::tp_segments(0x1234, 0x8006, 0, 2, 0x02, &big, 1392);
+    let small = someip::encode(0x1234, 0x8001, 0, 3, 0x02, 0, &[1, 2]);
+    let at = |sport: u16, data: &[u8]| eth(0x0800, &ipv4(17, 1, 0, &udp_from(sport, 30501, data)));
+    let frames = vec![
+        (100, at(40000, &a[2])),
+        (101, at(40001, &b[1])),
+        (102, at(40000, &a[0])),
+        (103, at(40000, &[small.clone(), a[0].clone()].concat())),
+        (104, at(40000, &lost[0])),
+        (105, at(40001, &b[0])),
+        (106, at(40000, &a[1])),
+        (107, at(40000, &lost[2])),
+    ];
+    let o = CaptureOptions { someip_udp_ports: vec![30501], ..Default::default() };
+    let (f, s) = from_bytes("t.pcap", pcap_file(1, &frames), &o).unwrap();
+    assert_eq!((s.messages, s.segments_lost, s.msg_skipped), (3, 1, 0));
+    let cells = |l| f.line_text(l).unwrap().split('\t').skip(1).map(str::to_owned).collect::<Vec<_>>();
+    assert_eq!(cells(0)[..2], ["0x1234", "0x8001"]);
+    let q = |s: &str| run_on(&f, &Filter::Query(Query::compile(s).unwrap()));
+    assert_eq!(q("method == 0x8005 AND type == NOTIFICATION AND len == 2000"), [1]);
+    assert_eq!(q("method == 0x8005 AND type == NOTIFICATION AND len == 3000"), [2]);
+    assert_eq!(f.time(1), Some(105.25), "the segment that completed it");
+    assert_eq!(f.time(2), Some(106.25));
+    let hex: String = big.iter().map(|b| format!(" {b:02x}")).collect();
+    assert_eq!(field_named(&f, 2, "payload"), Some(crate::FieldValue::Str(format!("[3000]{hex}").into_bytes().into())));
+    assert_eq!(q("type ~ /TP/"), Vec::<LineNo>::new());
+    assert!(
+        s.notes().iter().any(|n| n == "1 message sent in segments (SOME/IP-TP) lost a segment: not read"),
+        "{:?}",
+        s.notes()
+    );
+    let info = f.info();
+    let k: Vec<_> = info.skips.iter().map(|s| (s.kind, s.frame, s.line, s.bytes)).collect();
+    assert_eq!(k, [(crate::input::SkipKind::LostFragment, Some(5), Some(1), 1392 + 216)]);
+    assert_eq!(info.skips[0].detail, "SOMEIP message sent in segments: 1608 of 3000 bytes in 2 segments");
 }
 
 /// A capture of one protocol shows that protocol's own columns.

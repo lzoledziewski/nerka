@@ -6,11 +6,13 @@
 //!   hosts / apps, severities from err to debug.
 //! - `dlt-someip.pcap`: two minutes of DLT (UDP 3490: three ECUs, four
 //!   applications, levels error to debug) and SOME/IP: service discovery
-//!   (UDP 30490, OfferService of service 0x1234) and services on UDP 30501,
+//!   (UDP 30490: OfferService of service 0x1234 with its endpoint, the
+//!   client's SubscribeEventgroup and the Ack) and services on UDP 30501,
 //!   not a default port (`--someip-port 30501`, or ⚙ → Captures: UDP ports):
 //!   speed notifications (0x1234 / 0x8001), request / response pairs
-//!   (0x1234 / 0x0001, about one in ten an ERROR with E_TIMEOUT) and
-//!   fire-and-forget calls (0x5678 / 0x0002).
+//!   (0x1234 / 0x0001, about one in ten an ERROR with E_TIMEOUT),
+//!   fire-and-forget calls (0x5678 / 0x0002) and a 3000-byte map tile
+//!   (0x1234 / 0x8002) sent as three SOME/IP-TP segments.
 //!
 //! Write them, then read one:
 //!
@@ -19,7 +21,7 @@
 
 use nerka_core::Level;
 use nerka_core::input::dlt::writer::{Msg, Value};
-use nerka_core::input::proto::someip::encode as someip;
+use nerka_core::input::proto::someip::{encode as someip, sd, sd_entry, sd_ipv4, tp_segments};
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
@@ -179,16 +181,30 @@ fn dlt_someip(path: &Path) -> std::io::Result<()> {
         }
         session = session.wrapping_add(1);
         if r < 0.55 {
-            // Service discovery: flags, entries (an OfferService of 0x1234), no options.
-            let mut entry = vec![0x01, 0, 0, 0x10];
-            entry.extend_from_slice(&0x1234u16.to_be_bytes());
-            entry.extend_from_slice(&1u16.to_be_bytes());
-            entry.extend_from_slice(&[1, 0, 0, 3, 0, 0, 0, 0]);
-            let mut sd = vec![0xc0, 0, 0, 0];
-            sd.extend_from_slice(&(entry.len() as u32).to_be_bytes());
-            sd.extend_from_slice(&entry);
-            sd.extend_from_slice(&0u32.to_be_bytes());
-            p.udp(t, 30490, &someip(0xFFFF, 0x8100, 0, session, 0x02, 0, &sd), false, 3)?;
+            // Service discovery: the service's offer with its endpoint;
+            // now and then the client subscribes and is acknowledged.
+            let offer = sd_entry(0x01, 0x1234, 1, 1, 3, 0, (0, 1));
+            let ep = sd_ipv4(0x04, [10, 0, 0, 3], 0x11, 30501);
+            p.udp(t, 30490, &someip(0xFFFF, 0x8100, 0, session, 0x02, 0, &sd(0xc0, &[offer], &[ep])), false, 3)?;
+            if rng.unit() < 0.05 {
+                let sub = sd_entry(0x06, 0x1234, 1, 1, 3, 0x0001, (0, 1));
+                let ep = sd_ipv4(0x04, [10, 0, 0, 4], 0x11, 40000);
+                p.udp(
+                    t + 0.001,
+                    30490,
+                    &someip(0xFFFF, 0x8100, 0, session, 0x02, 0, &sd(0xc0, &[sub], &[ep])),
+                    false,
+                    4,
+                )?;
+                let ack = sd_entry(0x07, 0x1234, 1, 1, 3, 0x0001, (0, 0));
+                p.udp(
+                    t + 0.002,
+                    30490,
+                    &someip(0xFFFF, 0x8100, 0, session, 0x02, 0, &sd(0xc0, &[ack], &[])),
+                    false,
+                    3,
+                )?;
+            }
             continue;
         }
         let kind = rng.unit();
@@ -203,8 +219,13 @@ fn dlt_someip(path: &Path) -> std::io::Result<()> {
                 someip(0x1234, 0x0001, 0x0010, session, 0x80, 0, &[0x00, 0x2a])
             };
             p.udp(t + 0.002, 30501, &response, false, 3)?;
-        } else {
+        } else if kind < 0.97 {
             p.udp(t, 30501, &someip(0x5678, 0x0002, 0x0020, session, 0x01, 0, &[0xde, 0xad]), false, 4)?;
+        } else {
+            let tile: Vec<u8> = (0..3000u32).map(|i| (i % 251) as u8).collect();
+            for (k, seg) in tp_segments(0x1234, 0x8002, 0, session, 0x02, &tile, 1392).iter().enumerate() {
+                p.udp(t + 0.0005 * k as f64, 30501, seg, false, 3)?;
+            }
         }
     }
     p.out.flush()
