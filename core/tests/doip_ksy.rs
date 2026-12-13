@@ -41,7 +41,7 @@ fn every_message_of_the_session_is_read() {
     assert_eq!(lines(&s, "ptype == diag_ack").len(), 10);
     assert_eq!(lines(&s, "net.stream == 1").len(), 2, "the second connection");
     // The answer cut over two segments, and two requests in one segment.
-    assert_eq!(payload(&s, 22), "ReadDataByIdentifier+ sparePartNumber 50 4e 2d 30 30 30 31 f1 89 01 02 03");
+    assert_eq!(payload(&s, 22), "ReadDataByIdentifier+ sparePartNumber 0xf187 50 4e 2d 30 30 30 31 f1 89 01 02 03");
     assert_eq!((payload(&s, 36), payload(&s, 37)), ("ReadDTCInformation 0x2 ff".into(), "ECUReset 0x1".into()));
 }
 
@@ -49,7 +49,8 @@ fn every_message_of_the_session_is_read() {
 fn uds_fields_and_text() {
     let s = session();
     assert_eq!(payload(&s, 6), "DiagnosticSessionControl+ extended P2 50 ms P2* 5000 ms");
-    assert_eq!(payload(&s, 19), "ReadDataByIdentifier+ vin \"TSTVIN00000000042\"");
+    // A named DID shows its number too, so a search for `f190` finds it.
+    assert_eq!(payload(&s, 19), "ReadDataByIdentifier+ vin 0xf190 \"TSTVIN00000000042\"");
     assert_eq!(payload(&s, 12), "SecurityAccess- invalidKey 0x35");
     assert_eq!(payload(&s, 41), "unknown_target 0x3 22 f1 90");
     assert_eq!(lines(&s, "service == SecurityAccess").len(), 6, "requests and their answers");
@@ -67,6 +68,10 @@ fn uds_fields_and_text() {
     assert_eq!(lines(&s, "sa == 0x0e80 AND ta == 0x1001 AND resp == request").len(), 12);
     assert_eq!(lines(&s, "vin == TSTVIN00000000042").len(), 2);
     assert_eq!(lines(&s, "code == success"), [3]);
+    // `uds`: the UDS message's bytes as hex, for any byte pattern.
+    assert_eq!(lines(&s, "uds ~ /^2e f1 90/"), [31], "the write");
+    assert_eq!(lines(&s, "uds ~ /f1 90/"), lines(&s, "did == 0xf190"));
+    assert_eq!(lines(&s, "uds ~ /^62 f1 90 54 53 54/"), [19]);
 }
 
 /// A request and its answers: the time to each answer, the pending ones

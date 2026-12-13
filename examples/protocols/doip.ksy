@@ -10,7 +10,8 @@
 # service (the request's service, on its responses too), resp (request,
 # positive, negative), nrc, sub (a sub-function without its suppress bit),
 # spr (that bit), session, did, rid, p2 / p2star (ms, from a session
-# control response). Level: a negative response is an error, a pending one
+# control response), uds (the UDS message's bytes as hex, for any byte
+# pattern: uds ~ /^2e f1 90/). Level: a negative response is an error, a pending one
 # (0x78) debug; DoIP NACKs and refused routing activations are errors;
 # positive responses info; requests debug. Pairing adds rt (ms from the
 # request to an answer), pending (pending answers before the last one),
@@ -142,9 +143,10 @@ types:
       has_did:
         value: "sid != 0x7f and (base.to_i == 0x22 or base.to_i == 0x2e or base.to_i == 0x2f) and (sid != 0x22 or _io.size >= 3)"
       is_text: { value: "has_did and resp.to_i == 1 and (did.to_i == 0xf190 or did.to_i == 0xf18c or did.to_i == 0xf195 or did.to_i == 0xf197)" }
+      all_bytes: { pos: 0, size: _io.size }
       session: { value: sub, enum: session_type, if: base.to_i == 0x10 and has_sub }
       p2star: { value: p2_10ms * 10, if: sid == 0x50 and _io.size >= 6 }
-    -nerka-text: "[{base:name}|{sid:hex}]{mark}[ {nrc:name} {nrc:hex}][ {session:name}| {sub:hex}][ {did:name}| {did:hex}][ {more_dids:sep=,}][ {rid:name}| {rid:hex}][ P2 {p2} ms P2* {p2star} ms][ \"{text}\"][ {data}]"
+    -nerka-text: "[{base:name}|{sid:hex}]{mark}[ {nrc:name} {nrc:hex}][ {session:name}| {sub:hex}][ {did:name} {did:hex}| {did:hex}][ {more_dids:sep=,}][ {rid:name} {rid:hex}| {rid:hex}][ P2 {p2} ms P2* {p2star} ms][ \"{text}\"][ {data}]"
 
 enums:
   doip_type:
@@ -298,6 +300,7 @@ enums:
     p2: body.diag.uds.p2
     p2star: body.diag.uds.p2star
     data: { from: body, costly: true }
+    uds: { from: body.diag.uds.all_bytes, render: hex, costly: true }
   # A UDS request and its answers: from the tester to the ECU and back,
   # for the same service. A pending answer (0x78) isn't the last; a
   # request whose positive answer is suppressed isn't paired.

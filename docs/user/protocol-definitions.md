@@ -128,8 +128,10 @@ definition can't name its own fields `rt`, `pending`, `answered` or
 13400) and the UDS service inside its diagnostic messages: the service by
 name (`service`, and `resp`: `request`, `positive`, `negative`), the
 negative response code (`nrc`), the session, data identifiers (`did`,
-named for the common `F1xx` ones; add your own to its `did` enum), routine
-ids, and P2 / P2* from a session's answer. Levels: a negative answer (not
+named for the common `F1xx` ones, shown with their number: `vin 0xf190`;
+add your own to its `did` enum), routine ids, P2 / P2* from a session's
+answer, and the UDS message's bytes as hex (`uds`, for any byte pattern:
+`uds ~ /^2e f1 90/`). Levels: a negative answer (not
 "pending", 0x78) and a DoIP NACK are errors, positive answers info,
 requests and pending answers debug. It pairs a request with its answers,
 by the tester's and the ECU's addresses and the service.
