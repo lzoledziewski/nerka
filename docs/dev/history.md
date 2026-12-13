@@ -1,10 +1,10 @@
 # History
 
-What each release changed, newest first; what is built and not released
-yet is under **Unreleased**. A sentence or two per change: the details are
+What each release changed, newest first; the next release, with its
+pre-releases, is on top until it is out. A sentence or two per change: the details are
 in `features.md`, `gui-decisions.md` and the design docs.
 
-## Unreleased (0.5.0)
+## 0.5.0 (in progress; alpha.1 2026-12-13, from `release/0.5.0`)
 
 - Captures read TCP streams, DoIP / UDS (a shipped definition, requests
   paired with their answers) and SOME/IP service discovery and TP

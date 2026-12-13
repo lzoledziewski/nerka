@@ -2,9 +2,9 @@
 
 Snapshot of where the project stands, kept short so that it reads in one
 go. When the state changes, update it here and add the change to
-`history.md` (under Unreleased).
+`history.md` (under the next release).
 
-_Last update: 2026-12-13 (captures: TCP streams, DoIP / UDS with requests paired, SOME/IP SD and TP)._
+_Last update: 2026-12-13 (0.5.0-alpha.1 from `release/0.5.0`)._
 
 **Where the rest is:**
 - `docs/user/` (home `docs/index.md`): the user guide, shipped and on GitHub Pages; this folder (`docs/dev/`) is the ledger. What goes where: CLAUDE.md → "Documentation".
@@ -31,8 +31,8 @@ Don't settle these silently: ask.
 
 - Builds and runs on **Windows** (MSVC, debug and release); Linux builds and tests run in CI and ship in the releases, and a local VM (Ubuntu 24.04, GNOME on Wayland, software rendering) runs the tests and the GUI; macOS: CI only.
 - Work goes through branches; `main` is pushed to GitHub when the owner says so (never push unasked). Open GitHub issues are the owner's to-do list.
-- **CI and releases:** `.github/workflows/ci.yml` runs fmt, clippy and the tests on Linux and Windows for pushes to `main` and every PR, and on macOS non-voting (owner: no Mac to check it on); after the tests each starts `nerka-gui --screenshot` on a generated DLT with three plotted FIBEX signals and keeps the PNG (the only check of a real window on Linux and macOS). CI also runs `cargo deny check` (`deny.toml`: permissive licences only, egui's fonts excepted, their texts in `licenses/fonts/` and in the release archives; the advisories it ignores all come through eframe) and, on pull requests, a DCO sign-off check (the maintainer's commits are exempt). `release.yml` builds `nerka` + `nerka-gui` for Linux (Ubuntu 22.04, glibc 2.35+, `.tar.gz`), Windows (`.zip`) and macOS on Apple Silicon on a `v*` tag and publishes them; tags with a `-` (`v0.4.1-alpha.1`) are pre-releases and never become GitHub's Latest; run by hand it only builds artifacts. The crates are `publish = false`.
-- **Version:** `0.4.1-alpha.1`, a pre-release; `0.4.0` is the last release; the next is `0.5.0`.
+- **CI and releases:** `.github/workflows/ci.yml` runs fmt, clippy and the tests on Linux and Windows for pushes to `main` or a `release/*` branch and every PR, and on macOS non-voting (owner: no Mac to check it on); after the tests each starts `nerka-gui --screenshot` on a generated DLT with three plotted FIBEX signals and keeps the PNG (the only check of a real window on Linux and macOS). CI also runs `cargo deny check` (`deny.toml`: permissive licences only, egui's fonts excepted, their texts in `licenses/fonts/` and in the release archives; the advisories it ignores all come through eframe) and, on pull requests, a DCO sign-off check (the maintainer's commits are exempt). `release.yml` builds `nerka` + `nerka-gui` for Linux (Ubuntu 22.04, glibc 2.35+, `.tar.gz`), Windows (`.zip`) and macOS on Apple Silicon on a `v*` tag and publishes them; tags with a `-` (`v0.4.1-alpha.1`) are pre-releases and never become GitHub's Latest; run by hand it only builds artifacts. The crates are `publish = false`.
+- **Version:** `0.5.0-alpha.1`, a pre-release; `0.4.0` is the last release. **Releases (owner):** a release has its branch, `release/X.Y.Z`, cut from `main`; its work is merged there, its pre-releases are tagged on it (`vX.Y.Z-alpha.N`), and once they end it is merged into `main`, where `vX.Y.Z` is tagged.
 
 ## Next steps
 

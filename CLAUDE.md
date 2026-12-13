@@ -74,7 +74,7 @@ CI (`.github/workflows/ci.yml`) runs fmt, clippy and tests on Linux and Windows 
 builds Linux/Windows/macOS (Apple Silicon, non-voting) archives and publishes a release on a `v*` tag (a pre-release with a `-`).
 
 `docs/dev/status.md` records the current state, the decisions pending with the owner
-and the next steps; read it first, and update it (with a line under Unreleased in
+and the next steps; read it first, and update it (with a line under the next release in
 `docs/dev/history.md`) when the state changes. `docs/dev/gui-decisions.md` holds the owner's
 GUI decisions: read it before changing the UI, and record new ones there.
 `docs/dev/features.md` describes each built feature and the owner's decisions about it;
@@ -92,7 +92,7 @@ GUI decisions: read it before changing the UI, and record new ones there.
   a decision of the owner's that constrains later work (in the feature's
   design doc, or `gui-decisions.md`), a state change (a release, a feature
   built, an open question added or closed: `status.md` plus a line under
-  Unreleased in `history.md`) and review findings. Fixes, refactors, tests, docs and small
+  the next release in `history.md`) and review findings. Fixes, refactors, tests, docs and small
   tweaks get none: the commit message is the record. A request that says
   `no-ledger` gets no entry; `record this` gets one.
 - Keep the ledger current, not cumulative: when a decision is settled or
