@@ -672,7 +672,7 @@ impl Protocol for KsyProtocol {
     }
 
     /// The framing expression on what has arrived: a read past it asks
-    /// for one more byte, up to [`HEADER_PROBE`] bytes.
+    /// for one more byte, up to `HEADER_PROBE` bytes.
     fn frame_len(&self, head: &[u8]) -> FrameLen {
         let Framing::Length(len) = &self.framing else { return FrameLen::NotMessage };
         let origin = Origin { secs: 0, usecs: 0, channel: NO_CHANNEL };

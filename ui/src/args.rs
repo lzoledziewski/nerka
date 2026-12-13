@@ -50,7 +50,7 @@ pub struct GuiArgs {
     /// Open the Patterns window and run it.
     #[arg(long)]
     pub patterns: bool,
-    /// A horizontal line in a plotted lane: NAME=VALUE[:LABEL].
+    /// A horizontal line in a plotted lane: `NAME=VALUE[:LABEL]`.
     #[arg(long, value_name = "NAME=VALUE[:LABEL]")]
     pub marker: Vec<String>,
     /// A time cursor in the plot (a time, or seconds).

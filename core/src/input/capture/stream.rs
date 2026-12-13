@@ -7,15 +7,15 @@
 //! arrive. Memory is bounded, as for IP fragments: bytes held per
 //! half-stream and in all, half-streams kept, and a capture-time timeout;
 //! past a bound, or when the connection or the capture ends, the bytes that
-//! never came are a **gap** ([`Piece::Gap`]), and reading resumes at the
+//! never came are a **gap** (`Piece::Gap`), and reading resumes at the
 //! next message start.
 //!
-//! [`feed`] finds the messages in what arrives, by the protocol's
+//! `feed` finds the messages in what arrives, by the protocol's
 //! [`Protocol::frame_len`]: messages whole in one segment are handed on in
 //! place (zero copy, like a UDP datagram's); one spread over segments is
 //! gathered into its half-stream's `pend` and handed on as a copy, with the
 //! time of the segment that completes it. After a gap, or when a capture
-//! starts in the middle of a connection, [`sync`] finds the next message.
+//! starts in the middle of a connection, `sync` finds the next message.
 //!
 //! Connections are numbered in the order they appear (`net.stream`, as
 //! Wireshark's `tcp.stream`); a SYN on ports already used, after that
