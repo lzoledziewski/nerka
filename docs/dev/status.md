@@ -25,7 +25,6 @@ Don't settle these silently: ask.
 6. **Pulling a needed query into the Selection** (needs a discussion first) and **query signals with saved signals' options** (a feature of its own, later).
 7. **Patterns: presence on Compare rows** (`A 3/3 · B 0/5`): to confirm (`patterns.md`).
 8. **Stack dumps** (`stack-dumps.md`): a split or a profile, which formats, the saved records format, a wait-for view; not now.
-9. **Records** (`records.md`): file-line numbering everywhere, the matching line under a folded record; questions there.
 
 ## State
 
@@ -38,9 +37,8 @@ Don't settle these silently: ask.
 
 The open work, in no fixed order; the open review findings are in `docs/dev/review/2026-11-29-findings.md` (among them: a session opening any path it names, R11) and `2026-11-28-findings.md`.
 
-- **0.5.0:** TCP and diagnostics in captures, built (`tcp-and-diagnostics.md`). Not built: CAN / ISO-TP (needs a design), pairing for native SOME/IP.
+- **0.5.0:** TCP and diagnostics in captures, built (`tcp-and-diagnostics.md`). Not built: CAN / ISO-TP (needs a design), pairing for native SOME/IP. To reconsider for a later alpha (owner): **time bookmarks**, a bookmark at a moment with no line of its own (a plot cursor kept).
 - **Performance at scale** (`review/2026-11-14-performance-findings.md`, "Still open"): lanes built on the UI thread at first, the merge by time on one thread, the MF4 reader, lanes with defaults drawn point by point, P5, P6, a parallel `.dlt` index.
-- **A first open over NFS slow until Reload** (Linux, ~2 GB, a plot with lifecycles and signals): filtering now goes before background work; the "until Reload" part isn't reproduced. Open: the file format, RAM, NFS mount options, whether it is slow only while the background works.
 - **Benchmark:** the baselines are `review/baseline/bench-*.tsv` (`tools/bench.sh`); the mixed-view cases aren't in `tools/bench.sh` yet.
 - **Time per file and profiles** (`text-profiles.md`): the level rule, anchors and a zone per file not built. **Saved views** (`workspaces.md`): named sessions and the CLI's not built.
 - **`ui/src/main.rs`'s size:** `App` and its frame are left, 3,775 non-test lines; the panels that hold a tab while using the app's fields are still in `App::frame` (taking them out needs the borrows rearranged).
