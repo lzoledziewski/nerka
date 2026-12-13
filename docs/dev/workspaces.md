@@ -1,11 +1,10 @@
 # Saved sessions (workspaces) — step 1 built
 
 A window that comes back as it was: closed and reopened, or kept under a
-name for a ticket and handed over with its logs. Settled with the
-owner on 2026-11-29; the shape below is settled, the open
-points at the end are not. In the code it is a **workspace**
+name for a ticket and handed over with its logs. The shape below is
+settled with the owner; the open points at the end are not. In the code it is a **workspace**
 (`core::session` is the query engine's). Step 1, recent sessions, is
-built (2026-11-29, below); named ones and the CLI are not.
+built (below); named ones and the CLI are not.
 
 ## What it is for
 
@@ -16,7 +15,7 @@ built (2026-11-29, below); named ones and the CLI are not.
   colleague.
 - **Agents:** "open TICKET-123 and summarise it" through the same file.
 
-## Settled (2026-11-29)
+## Settled
 
 - **Two levels, one format.** *Recent*: closing a window keeps it in a
   list of the last 10–20 (**Open recent ▸** under Open and on the empty
@@ -39,7 +38,7 @@ built (2026-11-29, below); named ones and the CLI are not.
   | the ticket | an id or link, a note | new: text |
 
 - **A session is built on presets: per tab, an anonymous preset and a
-  plot** (owner, 2026-11-29). A tab's selection and plot are stored
+  plot** (owner). A tab's selection and plot are stored
   inline whether or not they came from a named preset or kept plot (one
   may have no name); the name is kept beside them, so the tab still shows
   it and **Update 'name'** still works, and the tab comes back as it was
@@ -66,7 +65,7 @@ built (2026-11-29, below); named ones and the CLI are not.
   `--preset`), `nerka open --json --session`, an MCP tool listing and
   opening them, an agent's findings in the note; freeze or export.
 
-## Built: step 1, recent sessions (2026-11-29)
+## Built: step 1, recent sessions
 
 - `core/src/workspace.rs`: the format (`nerka-session 1`, the grammar in
   its doc; a tab's preset and plot as `preset:` / `plot:` lines of their
@@ -80,9 +79,9 @@ built (2026-11-29, below); named ones and the CLI are not.
   **🕘 Recent** next to 📂 Open… and in a window without tabs (one picked
   opens here without tabs, else in a new window with `--session FILE`);
   `nerka-gui --restore`, `--session FILE`.
-- **Since (2026-11-29 to 12-01):** a tab is an anonymous preset and plot,
+- **Since:** a tab is an anonymous preset and plot,
   checks, lifecycles and signals by name only (above); the plot shown is
-  the window's (`show plot`; owner, 2026-11-30); a tab's line is saved as
+  the window's (`show plot`; owner); a tab's line is saved as
   its file and that file's own line (`at K N`), found by path once the
   files are read and centred (review R4); a one-file tab sorted by time is
   sorted again; the recent folder is private on Unix (R10); errors at

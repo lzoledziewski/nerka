@@ -1,7 +1,6 @@
 # Stack dumps (design; not built)
 
-Status: **proposed** for the owner's review (2026-11-25, "plan the
-feature"). Nothing built; the questions are at the end.
+Status: **proposed**, for the owner's review. Nothing built; the questions are at the end.
 
 ## Why
 

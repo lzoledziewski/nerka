@@ -1,13 +1,12 @@
-# Text profiles (first slice built 2026-11-22)
+# Text profiles (first slice built)
 
 A **profile** says how a text file is read: how its lines group into records,
 and where a line's level and time are. It picks up
 review 2026-11-09 R11 (levels in text are upper case only) and "Decisions
 pending" 1 in `status.md`, and comes with **adjusting a file's time** (Time
-per file, below). Discussed with the owner on 2026-11-11, 2026-11-14 and
-2026-11-22; the open questions below are the owner's to settle.
+per file, below). The open questions below are the owner's to settle.
 
-**Built (2026-11-22, branch `claude/text-profiles`)**: profiles as spec
+**Built**: profiles as spec
 lines (`name`, `first`, `records`, `time auto|none|/REGEX/`, `zone`,
 `numbers`, `signal`; `core/src/input/profile.rs`, the user guide's
 `formats.md` → Profiles), chosen forced / by name / by first line /
@@ -51,7 +50,7 @@ roll-over of times of day.
   or return code is Error, the rest Info). A protocol definition (`.ksy`) maps
   its values itself (`-nerka: level:`, `protocol-definitions.md`).
 
-## The owner's direction (2026-11-11)
+## The owner's direction
 
 - **A profile per pattern.** The default is the default; otherwise a profile
   is chosen by the file's name or by its first line, so a few simple rules
@@ -75,7 +74,7 @@ roll-over of times of day.
 | Level | none; upper case anywhere (today's scan); **marked forms** (below); a regex with a `level` group and a word map (`E` → Error, `crit` → Fatal) |
 | Time | none; a regex with a `time` group, read by `parse_time` (a format string where that can't read it) |
 
-**No fields of its own (owner, 2026-11-11).** Other values of a line
+**No fields of its own (owner).** Other values of a line
 (`thread`, `module`) stay with signals (`--signal 'thread=/\[(?<thread>\w+)\]/'`,
 `@thread`): they already take a value out of each line, only when a query
 uses it. A profile pulling fields out of each line would do the same at the
@@ -193,7 +192,7 @@ near today's speed:
 - The built-in rules (today's scan, marked forms) stay hand-written scans:
   33–78 ms whatever matches.
 
-**Decided (owner, 2026-11-11): no level in the index.** A level query on a
+**Decided (owner): no level in the index.** A level query on a
 text file with a regex rule is a niche search, so it isn't worth changing the
 index: the level stays worked out per query, as today (a regex rule as a
 match), and a broad query under a regex rule may cost 4–5× today's.
@@ -201,7 +200,7 @@ match), and a broad query under a regex rule may cost 4–5× today's.
 Marked forms were not measured; they read the same 160 bytes as the trial and
 check fewer words.
 
-## Settled (owner, 2026-11-14)
+## Settled (owner)
 
 - **Written as spec lines**, one per profile (like `--records` and
   `--lifecycle`, so the CLI takes the same text), kept in a file under
@@ -219,7 +218,7 @@ check fewer words.
   first, then profiles, then views of several files (`status.md`, "Next
   steps").
 
-## Settled (owner, 2026-11-22)
+## Settled (owner)
 
 - **A built-in default reads a time**: a text file no profile of the
   user's matches gets the date-time its lines start with (`time auto`); a

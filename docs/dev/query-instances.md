@@ -5,7 +5,7 @@ parameter at once, to track several instances side by side (owner,
 2026-11-15: so far the query was duplicated by hand, one per camera).
 Built for 0.2.2: `features.md` → "Instances of a parameterised query".
 
-## Decisions (owner, 2026-11-15)
+## Decisions (owner)
 
 - **A parameter can have several values** (alternative C of five weighed:
   instances under a pick, picks of their own, values per parameter, values
