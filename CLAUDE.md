@@ -88,7 +88,7 @@ GUI decisions: read it before changing the UI, and record new ones there.
   `<!-- {% endraw %} -->`). A user-visible change updates its page in the
   same change.
 - `docs/dev/` is the **ledger** for working on nerka: status, history,
-  decisions, designs, reviews. **What gets an entry** (owner, 2026-11-11):
+  decisions, designs, reviews. **What gets an entry**:
   a decision of the owner's that constrains later work (in the feature's
   design doc, or `gui-decisions.md`), a state change (a release, a feature
   built, an open question added or closed: `status.md` plus a dated line in

@@ -2,6 +2,12 @@
 
 The dated log of the project, newest first; append-only: add an entry at the top when `status.md` changes. Moved from `status.md` on 2026-11-10, word for word: its "Last update" line (each update with the ones before it) and its "Next steps" as they stood then, which tell what was built when and why. Where the moved text says "above", "below" or "this file", it means the old `status.md`: its sections are now `status.md` (state, pending decisions, limitations, licensing), `gui-decisions.md`, `features.md` and `history.md`.
 
+## 2026-12-13
+
+Captures read TCP streams, DoIP / UDS (a shipped definition, requests
+paired with their answers) and SOME/IP service discovery and TP
+(`tcp-and-diagnostics.md`).
+
 ## 2026-12-12
 
 0.4.1-alpha.1 prepared (a pre-release of what is on `main`; owner: PR,
