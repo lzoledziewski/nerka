@@ -15,7 +15,7 @@
 //! method `0x8100`) is named `SD`. TCP and SOME/IP-TP reassembly aren't
 //! done: segments show as they are (`TP_…` types).
 
-use super::{Origin, Protocol};
+use super::{FrameLen, Origin, Protocol};
 use crate::event::{FieldDef, FieldId, FieldKind, FieldValue, Level};
 use crate::input::ColumnDef;
 use std::io::Write;
@@ -203,6 +203,22 @@ impl Protocol for SomeIp {
             pos += h.bytes.len();
         }
         datagram.len() - pos
+    }
+
+    fn streams(&self) -> bool {
+        true
+    }
+
+    /// The length field, once the protocol version says it is SOME/IP.
+    fn frame_len(&self, head: &[u8]) -> FrameLen {
+        if head.len() < HEADER_LEN {
+            return FrameLen::Need(HEADER_LEN);
+        }
+        let len = u32::from_be_bytes(head[4..8].try_into().unwrap()) as usize;
+        if head[12] != PROTOCOL_VERSION || len < 8 {
+            return FrameLen::NotMessage;
+        }
+        FrameLen::Len(8 + len)
     }
 
     fn render(&self, msg: &[u8], _at: &Origin<'_>, out: &mut Vec<u8>) {

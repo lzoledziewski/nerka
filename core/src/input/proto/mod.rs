@@ -95,6 +95,31 @@ pub trait Protocol: Send + Sync {
     fn uptime(&self, _msg: &[u8], _at: &Origin<'_>) -> Option<f64> {
         None
     }
+
+    /// Whether its messages can be read from a byte stream (TCP): their
+    /// header says how long they are ([`Self::frame_len`]).
+    fn streams(&self) -> bool {
+        false
+    }
+
+    /// In a byte stream: how long the message starting at `head[0]` is,
+    /// from as much of it as `head` holds (its header is enough). Whether
+    /// it is a message is [`Self::split`]'s to say, once it is whole.
+    fn frame_len(&self, _head: &[u8]) -> FrameLen {
+        FrameLen::NotMessage
+    }
+}
+
+/// What [`Protocol::frame_len`] makes of the start of a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameLen {
+    /// The message is this many bytes long (it may go past `head`).
+    Len(usize),
+    /// More bytes are needed to tell: at least this many (more than
+    /// `head` holds).
+    Need(usize),
+    /// No message starts here.
+    NotMessage,
 }
 
 /// A protocol given at runtime (a definition, [`ksy`]) and its default
@@ -198,15 +223,20 @@ impl Framed {
     }
 }
 
-/// The fields a capture adds: where each message's UDP datagram came from
-/// and went to (no value for messages without one: MF4 `DLT_Frame`, or a
-/// sender past [`MAX_SENDERS`]). Not columns, and not in `raw`.
-pub const NET_FIELDS: [FieldDef; 5] = [
+/// The fields a capture adds: where each message's UDP datagram or TCP
+/// segment came from and went to (no value for messages without one: MF4
+/// `DLT_Frame`, or a sender past [`MAX_SENDERS`]); `net.stream` only on
+/// TCP. Not columns, and not in `raw`.
+pub const NET_FIELDS: [FieldDef; 7] = [
     FieldDef::new("net.src", FieldKind::Str, false),
     FieldDef::new("net.dst", FieldKind::Str, false),
     FieldDef::new("net.sport", FieldKind::U64, false),
     FieldDef::new("net.port", FieldKind::U64, false),
     FieldDef::new("net.vlan", FieldKind::U64, false),
+    // UDP or TCP
+    FieldDef::new("net.transport", FieldKind::Name, false),
+    // a TCP connection's number, as Wireshark's `tcp.stream`
+    FieldDef::new("net.stream", FieldKind::U64, false),
 ];
 
 /// Where a capture's messages came from, by `Framed::origin`: an id below
@@ -508,7 +538,10 @@ impl Records {
             1 => FieldValue::Str(self.origins.texts[s][1].as_bytes().into()),
             2 => FieldValue::U64(d.src_port.into()),
             3 => FieldValue::U64(d.dst_port.into()),
-            _ if d.vlan[0] != 0 => FieldValue::U64(d.vlan[0].into()),
+            4 if d.vlan[0] != 0 => FieldValue::U64(d.vlan[0].into()),
+            4 => return None,
+            5 => FieldValue::Str(if d.tcp { b"TCP".as_slice() } else { b"UDP".as_slice() }.into()),
+            6 if d.tcp => FieldValue::U64(d.stream.into()),
             _ => return None,
         })
     }

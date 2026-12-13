@@ -1,7 +1,8 @@
-//! Transport: link-layer frames to UDP payloads.
+//! Transport: link-layer frames to UDP payloads and TCP segments.
 //!
 //! Ethernet (with stacked VLAN tags), Linux cooked
-//! captures, raw IP and loopback; IPv4 and IPv6 (extension headers); UDP.
+//! captures, raw IP and loopback; IPv4 and IPv6 (extension headers); UDP
+//! and TCP (segments as they come: [`super::stream`] puts them in order).
 //! IP fragments are reassembled in any order, interleaved datagrams
 //! included, with bounded memory: incomplete datagrams are dropped after
 //! [`FRAGMENT_TIMEOUT_SECS`] of capture time, or when more than
@@ -23,6 +24,27 @@ pub enum Payload<'a> {
     Assembled(Vec<u8>),
 }
 
+/// What a frame carries that is read on: a UDP datagram, or a TCP segment.
+pub enum Packet<'a> {
+    Udp(Datagram, Payload<'a>),
+    Tcp(Segment<'a>),
+}
+
+/// A TCP segment, as it is in the frame.
+pub struct Segment<'a> {
+    /// Its addresses, ports (this direction's) and VLAN tags.
+    pub meta: Datagram,
+    pub seq: u32,
+    /// The TCP flags (FIN 0x01, SYN 0x02, RST 0x04, ACK 0x10).
+    pub flags: u8,
+    pub payload: &'a [u8],
+}
+
+pub const FIN: u8 = 0x01;
+pub const SYN: u8 = 0x02;
+pub const RST: u8 = 0x04;
+pub const ACK: u8 = 0x10;
+
 impl Payload<'_> {
     pub fn bytes(&self) -> &[u8] {
         match self {
@@ -43,7 +65,7 @@ pub struct NetStats {
     pub incomplete: u64,
     /// Frames that weren't IP / UDP, or were too short.
     pub other: u64,
-    /// TCP segments with a payload: not read (only UDP is).
+    /// TCP segments with a payload.
     pub tcp: u64,
     /// Their payload bytes.
     pub tcp_bytes: u64,
@@ -90,9 +112,9 @@ impl Net {
     }
 
     /// One frame of link type `link` captured at `secs`: calls `out` with
-    /// the addresses, ports and VLAN tags and the payload of every UDP
-    /// datagram it completes.
-    pub fn frame<'a>(&mut self, link: u32, data: &'a [u8], secs: u32, out: &mut dyn FnMut(&Datagram, Payload<'a>)) {
+    /// every UDP datagram it completes (its addresses, ports and VLAN tags
+    /// and its payload) and its TCP segment.
+    pub fn frame<'a>(&mut self, link: u32, data: &'a [u8], secs: u32, out: &mut dyn FnMut(Packet<'a>)) {
         self.begin(secs);
         let ok = match link {
             1 => data.len() >= 14 && self.ether_payload(be16(data, 12), &data[14..], out),
@@ -121,13 +143,7 @@ impl Net {
 
     /// An Ethernet frame given as its EtherType and the bytes after it (a
     /// bus logger's `ETH_Frame` record), captured at `secs`.
-    pub fn ether_frame<'a>(
-        &mut self,
-        ethertype: u16,
-        data: &'a [u8],
-        secs: u32,
-        out: &mut dyn FnMut(&Datagram, Payload<'a>),
-    ) {
+    pub fn ether_frame<'a>(&mut self, ethertype: u16, data: &'a [u8], secs: u32, out: &mut dyn FnMut(Packet<'a>)) {
         self.begin(secs);
         if !self.ether_payload(ethertype, data, out) {
             self.stats.other += 1;
@@ -183,7 +199,7 @@ impl Net {
         });
     }
 
-    fn ether_payload<'a>(&mut self, mut ty: u16, mut d: &'a [u8], out: &mut dyn FnMut(&Datagram, Payload<'a>)) -> bool {
+    fn ether_payload<'a>(&mut self, mut ty: u16, mut d: &'a [u8], out: &mut dyn FnMut(Packet<'a>)) -> bool {
         let mut vlan = NO_VLAN;
         let mut tags = 0;
         while matches!(ty, 0x8100 | 0x88A8 | 0x9100 | 0x9101 | 0x9200) && d.len() >= 4 {
@@ -201,7 +217,7 @@ impl Net {
         }
     }
 
-    fn raw_ip<'a>(&mut self, d: &'a [u8], out: &mut dyn FnMut(&Datagram, Payload<'a>)) -> bool {
+    fn raw_ip<'a>(&mut self, d: &'a [u8], out: &mut dyn FnMut(Packet<'a>)) -> bool {
         match d.first().map(|b| b >> 4) {
             Some(4) => self.ipv4(d, NO_VLAN, out),
             Some(6) => self.ipv6(d, NO_VLAN, out),
@@ -209,7 +225,7 @@ impl Net {
         }
     }
 
-    fn ipv4<'a>(&mut self, d: &'a [u8], vlan: [u16; 2], out: &mut dyn FnMut(&Datagram, Payload<'a>)) -> bool {
+    fn ipv4<'a>(&mut self, d: &'a [u8], vlan: [u16; 2], out: &mut dyn FnMut(Packet<'a>)) -> bool {
         if d.len() < 20 || d[0] >> 4 != 4 {
             return false;
         }
@@ -221,15 +237,16 @@ impl Net {
         let frag = be16(d, 6);
         let (more, offset) = (frag & 0x2000 != 0, (frag & 0x1FFF) as usize * 8);
         let body = &d[ihl..total];
-        if d[9] != 17 {
-            if d[9] == TCP && offset == 0 {
-                self.tcp(body);
-            }
-            return true; // IP, not UDP
-        }
         let mut meta = Datagram { vlan, ..Datagram::default() };
         meta.src[..4].copy_from_slice(&d[12..16]);
         meta.dst[..4].copy_from_slice(&d[16..20]);
+        if d[9] != 17 {
+            // A fragmented TCP segment isn't read (rare: TCP sizes its own).
+            if d[9] == TCP && offset == 0 && !more {
+                return self.tcp(body, meta, out);
+            }
+            return true; // IP, neither UDP nor TCP
+        }
         if !more && offset == 0 {
             return self.udp(body, meta, out);
         }
@@ -237,7 +254,7 @@ impl Net {
         self.fragment(key, offset, more, body, meta, out)
     }
 
-    fn ipv6<'a>(&mut self, d: &'a [u8], vlan: [u16; 2], out: &mut dyn FnMut(&Datagram, Payload<'a>)) -> bool {
+    fn ipv6<'a>(&mut self, d: &'a [u8], vlan: [u16; 2], out: &mut dyn FnMut(Packet<'a>)) -> bool {
         if d.len() < 40 || d[0] >> 4 != 6 {
             return false;
         }
@@ -260,16 +277,19 @@ impl Net {
                 _ => break,
             }
         }
-        if next != 17 || at > end {
-            if next == TCP && at <= end && frag.is_none_or(|(offset, _, _)| offset == 0) {
-                self.tcp(&d[at..end]);
-            }
+        if at > end {
             return next != 17;
         }
         let body = &d[at..end];
         let mut meta = Datagram { v6: true, vlan, ..Datagram::default() };
         meta.src.copy_from_slice(&d[8..24]);
         meta.dst.copy_from_slice(&d[24..40]);
+        if next != 17 {
+            if next == TCP && matches!(frag, None | Some((0, false, _))) {
+                return self.tcp(body, meta, out);
+            }
+            return true;
+        }
         match frag {
             None | Some((0, false, _)) => self.udp(body, meta, out),
             Some((offset, more, id)) => {
@@ -279,18 +299,29 @@ impl Net {
         }
     }
 
-    /// A TCP segment (or the first fragment of one): counted if it carries
-    /// a payload.
-    fn tcp(&mut self, d: &[u8]) {
-        let Some(&off) = d.get(12) else { return };
-        let payload = d.len().saturating_sub(usize::from(off >> 4) * 4);
-        if payload > 0 {
-            self.stats.tcp += 1;
-            self.stats.tcp_bytes += payload as u64;
+    /// A TCP segment: passed on (with its payload counted).
+    fn tcp<'a>(&mut self, d: &'a [u8], mut meta: Datagram, out: &mut dyn FnMut(Packet<'a>)) -> bool {
+        if d.len() < 20 {
+            return false;
         }
+        let header = usize::from(d[12] >> 4) * 4;
+        if header < 20 || header > d.len() {
+            return false;
+        }
+        meta.src_port = be16(d, 0);
+        meta.dst_port = be16(d, 2);
+        meta.tcp = true;
+        let payload = &d[header..];
+        if !payload.is_empty() {
+            self.stats.tcp += 1;
+            self.stats.tcp_bytes += payload.len() as u64;
+        }
+        let seq = u32::from_be_bytes(d[4..8].try_into().unwrap());
+        out(Packet::Tcp(Segment { meta, seq, flags: d[13], payload }));
+        true
     }
 
-    fn udp<'a>(&mut self, d: &'a [u8], mut meta: Datagram, out: &mut dyn FnMut(&Datagram, Payload<'a>)) -> bool {
+    fn udp<'a>(&mut self, d: &'a [u8], mut meta: Datagram, out: &mut dyn FnMut(Packet<'a>)) -> bool {
         if d.len() < 8 {
             return false;
         }
@@ -298,7 +329,7 @@ impl Net {
         self.stats.udp += 1;
         meta.src_port = be16(d, 0);
         meta.dst_port = be16(d, 2);
-        out(&meta, Payload::InFrame(&d[8..len]));
+        out(Packet::Udp(meta, Payload::InFrame(&d[8..len])));
         true
     }
 
@@ -311,7 +342,7 @@ impl Net {
         more: bool,
         body: &[u8],
         meta: Datagram,
-        out: &mut dyn FnMut(&Datagram, Payload<'a>),
+        out: &mut dyn FnMut(Packet<'a>),
     ) -> bool {
         if self.pending.len() >= MAX_PENDING && !self.pending.contains_key(&key) {
             // Make room: drop the stalest datagram.
@@ -364,7 +395,7 @@ impl Net {
         whole.truncate(len);
         whole.drain(..8);
         self.stats.udp += 1;
-        out(&meta, Payload::Assembled(whole));
+        out(Packet::Udp(meta, Payload::Assembled(whole)));
         true
     }
 }

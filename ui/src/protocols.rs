@@ -88,17 +88,18 @@ fn summary(rules: &[Match]) -> String {
 /// One rule as edited: a field per condition, empty for any.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct RuleRow {
-    /// Destination port, source port, source IP, destination IP, VLAN.
-    fields: [String; 5],
+    /// Port, source port, source IP, destination IP, VLAN, transport.
+    fields: [String; 6],
 }
 
-const KEYS: [&str; 5] = ["port", "sport", "src", "dst", "vlan"];
-const HEADS: [(&str, &str); 5] = [
-    ("Port", "UDP destination port or range: 3490, 30000-30100"),
-    ("Source port", "UDP source port or range"),
+const KEYS: [&str; 6] = ["port", "sport", "src", "dst", "vlan", "transport"];
+const HEADS: [(&str, &str); 6] = [
+    ("Port", "Port or range: 3490, 30000-30100. UDP: the destination port; TCP: the server's port"),
+    ("Source port", "Port or range. UDP: the source port; TCP: the client's port"),
     ("Source IP", "An address or a network: 10.0.0.7, 10.0.0.0/8, fe80::1"),
     ("Destination IP", "An address or a network: 10.0.0.2, 192.168.0.0/16"),
     ("VLAN", "A VLAN id the datagram is tagged with: 1 to 4094"),
+    ("Transport", "udp or tcp; empty: both"),
 ];
 
 impl RuleRow {
@@ -113,6 +114,7 @@ impl RuleRow {
                 m.src.map_or(String::new(), |p| p.to_string()),
                 m.dst.map_or(String::new(), |p| p.to_string()),
                 m.vlan.map_or(String::new(), |v| v.to_string()),
+                m.tcp.map_or(String::new(), |t| if t { "tcp" } else { "udp" }.to_owned()),
             ],
         }
     }
@@ -218,7 +220,7 @@ pub fn settings_section(ui: &mut egui::Ui, edit: &mut Edit, prefs: &SearchPrefs,
         ui.indent(("rules", name), |ui| {
             let mut changed = false;
             let mut problem = None;
-            egui::Grid::new(("rules-grid", name)).num_columns(6).spacing([6.0, 4.0]).show(ui, |ui| {
+            egui::Grid::new(("rules-grid", name)).num_columns(7).spacing([6.0, 4.0]).show(ui, |ui| {
                 for (head, tip) in HEADS {
                     ui.label(RichText::new(head).small()).on_hover_text(tip);
                 }
@@ -442,9 +444,9 @@ mod tests {
 
     #[test]
     fn a_rule_row_per_condition() {
-        let m: Match = "port=30000-30100,src=10.0.0.0/8,vlan=5".parse().unwrap();
+        let m: Match = "port=30000-30100,src=10.0.0.0/8,vlan=5,transport=tcp".parse().unwrap();
         let row = RuleRow::of(&m);
-        assert_eq!(row.fields, ["30000-30100", "", "10.0.0.0/8", "", "5"].map(str::to_owned));
+        assert_eq!(row.fields, ["30000-30100", "", "10.0.0.0/8", "", "5", "tcp"].map(str::to_owned));
         assert_eq!(row.rule(), Ok(m));
         let mut bad = row.clone();
         bad.fields[3] = "10.0.0.300".into();

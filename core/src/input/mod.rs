@@ -289,6 +289,8 @@ pub enum SkipKind {
     LostFragment,
     /// Bytes of the file that couldn't be read as records.
     Unreadable,
+    /// Bytes of a TCP stream the capture never saw.
+    StreamGap,
 }
 
 impl SkipKind {
@@ -297,6 +299,7 @@ impl SkipKind {
             SkipKind::NotMessages => "not whole messages",
             SkipKind::LostFragment => "lost a fragment",
             SkipKind::Unreadable => "unreadable",
+            SkipKind::StreamGap => "missing from a stream",
         }
     }
 }

@@ -1,10 +1,14 @@
-//! Which protocol a UDP datagram is: rules over its ports, addresses and
-//! VLAN tags (docs/user/protocol-definitions.md → "Matching").
+//! Which protocol a UDP datagram or a TCP connection is: rules over its
+//! ports, addresses, VLAN tags and transport
+//! (docs/user/protocol-definitions.md → "Matching").
 //!
-//! A rule names only what it cares about; the rest matches anything.
-//! Written as text (CLI, settings): `3490`, `30000-30100`, or
-//! `port=3490,src=10.0.0.0/8,dst=fe80::1,sport=50000,vlan=5`; `*` matches
-//! every datagram. A datagram goes to the protocol of the most specific rule
+//! A rule names only what it cares about; the rest matches anything, UDP
+//! and TCP alike (a protocol is the same on either). Written as
+//! text (CLI, settings): `3490`, `30000-30100`, or
+//! `port=3490,src=10.0.0.0/8,dst=fe80::1,sport=50000,vlan=5,transport=tcp`;
+//! `*` matches every datagram. On TCP, `port` is the server's port (where
+//! the connection was opened to) and `sport` the client's, in both
+//! directions; `src` and `dst` are the direction's own. A datagram goes to the protocol of the most specific rule
 //! that matches it (more conditions, then longer address prefixes); of
 //! equally specific rules, the user's win over defaults, then the protocol
 //! listed first (DLT, SOME/IP, syslog, then loaded ones). A port range
@@ -14,7 +18,7 @@ use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
-/// What the transport knows about a UDP datagram.
+/// What the transport knows about a UDP datagram or a TCP segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Datagram {
     /// IPv4 addresses in the first 4 bytes.
@@ -25,6 +29,11 @@ pub struct Datagram {
     pub dst_port: u16,
     /// VLAN ids of its tags, outer first; 0: none.
     pub vlan: [u16; 2],
+    /// TCP, not UDP.
+    pub tcp: bool,
+    /// A TCP connection's number in the capture, from 0 in the order they
+    /// appear (Wireshark's `tcp.stream`); 0 for UDP.
+    pub stream: u32,
 }
 
 impl Datagram {
@@ -42,6 +51,9 @@ impl Datagram {
         };
         for v in self.vlan.iter().filter(|&&v| v != 0) {
             out.push_str(&format!(" VLAN {v}"));
+        }
+        if self.tcp {
+            out.push_str(&format!(" TCP stream {}", self.stream));
         }
         out
     }
@@ -122,6 +134,8 @@ pub struct Match {
     pub dst: Option<Prefix>,
     /// One of the datagram's VLAN tags.
     pub vlan: Option<u16>,
+    /// Only UDP (`false`) or only TCP (`true`).
+    pub tcp: Option<bool>,
 }
 
 impl Match {
@@ -137,6 +151,7 @@ impl Match {
             && self.src.is_none_or(|p| p.matches(&d.src, d.v6))
             && self.dst.is_none_or(|p| p.matches(&d.dst, d.v6))
             && self.vlan.is_none_or(|v| d.vlan.contains(&v) && v != 0)
+            && self.tcp.is_none_or(|t| t == d.tcp)
     }
 
     /// How much a rule says: conditions, then address prefix bits. Larger
@@ -146,7 +161,8 @@ impl Match {
             + usize::from(self.sport.is_some())
             + usize::from(self.src.is_some())
             + usize::from(self.dst.is_some())
-            + usize::from(self.vlan.is_some());
+            + usize::from(self.vlan.is_some())
+            + usize::from(self.tcp.is_some());
         let bits = self.src.map_or(0, |p| u32::from(p.bits)) + self.dst.map_or(0, |p| u32::from(p.bits));
         (conditions, bits)
     }
@@ -167,7 +183,14 @@ impl Match {
                 }
                 self.vlan = Some(v);
             }
-            other => return Err(format!("`{other}` isn't a rule key (port, sport, src, dst, vlan)")),
+            "transport" => {
+                self.tcp = Some(match value.to_ascii_lowercase().as_str() {
+                    "udp" => false,
+                    "tcp" => true,
+                    _ => return Err(format!("`{value}` isn't a transport (udp, tcp)")),
+                })
+            }
+            other => return Err(format!("`{other}` isn't a rule key (port, sport, src, dst, vlan, transport)")),
         }
         Ok(())
     }
@@ -214,7 +237,11 @@ impl fmt::Display for Match {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut parts = Vec::new();
         let range = |(a, b): (u16, u16)| if a == b { a.to_string() } else { format!("{a}-{b}") };
-        let only_port = self.sport.is_none() && self.src.is_none() && self.dst.is_none() && self.vlan.is_none();
+        let only_port = self.sport.is_none()
+            && self.src.is_none()
+            && self.dst.is_none()
+            && self.vlan.is_none()
+            && self.tcp.is_none();
         if let Some(p) = self.port {
             parts.push(if only_port { range(p) } else { format!("port={}", range(p)) });
         }
@@ -229,6 +256,9 @@ impl fmt::Display for Match {
         }
         if let Some(v) = self.vlan {
             parts.push(format!("vlan={v}"));
+        }
+        if let Some(t) = self.tcp {
+            parts.push(format!("transport={}", if t { "tcp" } else { "udp" }));
         }
         if parts.is_empty() { f.write_str("*") } else { f.write_str(&parts.join(",")) }
     }
@@ -261,12 +291,19 @@ mod tests {
 
     fn dg(src: &str, dst: &str, sport: u16, port: u16, vlan: [u16; 2]) -> Datagram {
         let (s, d): (Prefix, Prefix) = (src.parse().unwrap(), dst.parse().unwrap());
-        Datagram { src: s.addr, dst: d.addr, v6: s.v6, src_port: sport, dst_port: port, vlan }
+        Datagram { src: s.addr, dst: d.addr, v6: s.v6, src_port: sport, dst_port: port, vlan, ..Datagram::default() }
     }
 
     #[test]
     fn rules_read_and_write_back() {
-        for text in ["3490", "30000-30100", "*", "port=3490,src=10.0.0.0/8", "sport=50000,dst=fe80::1,vlan=5"] {
+        for text in [
+            "3490",
+            "30000-30100",
+            "*",
+            "port=3490,src=10.0.0.0/8",
+            "sport=50000,dst=fe80::1,vlan=5",
+            "port=13400,transport=tcp",
+        ] {
             assert_eq!(text.parse::<Match>().unwrap().to_string(), text);
         }
         assert_eq!("port=40000".parse::<Match>().unwrap().to_string(), "40000");
@@ -283,7 +320,8 @@ mod tests {
         assert_eq!(e("src=10.0.0.300"), "`10.0.0.300` isn't an IP address");
         assert_eq!(e("dst=10.0.0.0/33"), "/33 is longer than the address (32 bits)");
         assert_eq!(e("vlan=5000"), "VLAN id 5000 isn't 1 to 4094");
-        assert_eq!(e("host=x"), "`host` isn't a rule key (port, sport, src, dst, vlan)");
+        assert_eq!(e("host=x"), "`host` isn't a rule key (port, sport, src, dst, vlan, transport)");
+        assert_eq!(e("transport=sctp"), "`sctp` isn't a transport (udp, tcp)");
         assert_eq!(e(""), "an empty rule (write `*` for every datagram)");
         assert_eq!("3490".parse::<Route>().unwrap_err(), "`3490`: write NAME:RULE");
     }
@@ -298,6 +336,10 @@ mod tests {
         assert!(m("dst=192.168.0.0/23") && !m("dst=192.168.2.0/23"));
         assert!(m("sport=50000") && !m("sport=1-100"));
         assert!(m("vlan=5") && !m("vlan=6"));
+        assert!(m("transport=udp") && !m("transport=tcp"));
+        let tcp = Datagram { tcp: true, ..d };
+        assert!("3490".parse::<Match>().unwrap().matches(&tcp), "a rule without a transport: both");
+        assert!("3490,transport=TCP".parse::<Match>().unwrap().matches(&tcp));
         assert!(!m("src=::1"), "IPv4 doesn't match an IPv6 rule");
         let v6 = dg("fe80::1", "fe80::2", 1, 2, [0, 0]);
         assert!("src=fe80::/10".parse::<Match>().unwrap().matches(&v6));

@@ -556,6 +556,17 @@ impl<'d, 'm> Eval<'d, 'm> {
         Ok((self.root_end()? / 8) as usize)
     }
 
+    /// The length the framing expression gives, read from as much of the
+    /// message as `msg` holds: it may be longer than `msg` (a message
+    /// arriving in a byte stream).
+    pub fn declared_length(&self) -> R<i64> {
+        let Some(e) = self.length else { return Ok(self.msg.len() as i64) };
+        self.root_end.set(Some(self.msg.len() as i64 * 8));
+        let n = self.int(e);
+        self.root_end.set(None);
+        n
+    }
+
     // --- reading bytes, and what was read --------------------------------
 
     fn record(&self, at: usize) {

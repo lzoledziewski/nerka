@@ -22,7 +22,7 @@ mod format;
 mod payload;
 pub mod writer;
 
-use super::proto::{Origin, Protocol, Records};
+use super::proto::{FrameLen, Origin, Protocol, Records};
 use super::{Bytes, ColumnDef, Skip, SkipKind, Skips};
 use crate::event::{FieldDef, FieldId, FieldKind, FieldValue, Level};
 use crate::{LineNo, Progress, Result};
@@ -79,6 +79,10 @@ const SCHEMA: &[FieldDef] = &[
 
 /// Length of the well-formed DLT message whose standard header is at
 /// `buf[0]` (no storage header), if one is there and fits.
+/// The serial header a DLT daemon may put in front of each message it
+/// sends over TCP (`SendSerialHeader`).
+const SERIAL: &[u8] = b"DLS\x01";
+
 pub(crate) fn message_len(buf: &[u8]) -> Option<usize> {
     Message::parse_std(buf, Storage { secs: 0, usecs: 0, ecu: NO_ECU }).map(|m| m.len())
 }
@@ -145,18 +149,45 @@ impl Protocol for Dlt {
     }
 
     /// Several messages back to back; a storage header in front of one is
-    /// skipped (the capture's time wins).
+    /// skipped (the capture's time wins), and so is a serial header.
     fn split(&self, bytes: &[u8], found: &mut Vec<usize>) -> usize {
         let mut pos = 0;
         while pos < bytes.len() {
             if bytes[pos..].starts_with(MAGIC) && bytes.len() - pos > STORAGE_LEN {
                 pos += STORAGE_LEN;
+            } else if bytes[pos..].starts_with(SERIAL) && bytes.len() - pos > SERIAL.len() {
+                pos += SERIAL.len();
             }
             let Some(len) = message_len(&bytes[pos..]) else { break };
             found.push(pos);
             pos += len;
         }
         bytes.len() - pos
+    }
+
+    fn streams(&self) -> bool {
+        true
+    }
+
+    /// The standard header's length, after a serial header if there is
+    /// one (a daemon's TCP stream).
+    fn frame_len(&self, head: &[u8]) -> FrameLen {
+        let serial = if head.starts_with(SERIAL) {
+            SERIAL.len()
+        } else if head.len() < SERIAL.len() && SERIAL.starts_with(head) {
+            return FrameLen::Need(SERIAL.len());
+        } else {
+            0
+        };
+        let h = &head[serial..];
+        if h.len() < 4 {
+            return FrameLen::Need(serial + 4);
+        }
+        let len = u16::from_be_bytes([h[2], h[3]]) as usize;
+        if (h[0] >> 5) & 0x07 != 1 || len < 4 {
+            return FrameLen::NotMessage;
+        }
+        FrameLen::Len(serial + len)
     }
 
     fn render(&self, msg: &[u8], at: &Origin<'_>, out: &mut Vec<u8>) {

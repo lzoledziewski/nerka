@@ -150,30 +150,40 @@ CTID and level, and their arguments can be [plotted](signals.md). There,
 
 ## Captures: pcap, pcapng, MF4
 
-Network captures carry protocols over UDP; nerka reads them in place:
+Network captures carry protocols over UDP and TCP; nerka reads them in place:
 
 - **Containers:** pcap (µs and ns, both byte orders), pcapng (sections,
   interfaces, time resolution), MF4 (Ethernet bus events and DLT channels;
   compressed data is unpacked once into a cache and reused).
 - **Network:** Ethernet, stacked VLAN tags, Linux cooked capture, raw IP,
-  loopback; IPv4 and IPv6 with fragments reassembled. UDP only: TCP isn't
-  read yet, and nerka says how many TCP segments it left out.
-- **Protocols, by UDP destination port:** DLT (3490), SOME/IP (30490, service
-  discovery; add your services' ports), syslog (514), and
-  [your own](protocol-definitions.md). Settings: ⚙ Settings → Protocols (a
-  rule per protocol: ports, ranges, addresses, VLAN; the most specific rule
-  wins); CLI: `--dlt-port`, `--someip-port`, `--syslog-port`, `--route`,
+  loopback; IPv4 and IPv6 with fragments reassembled; UDP, and TCP
+  streams put in order (retransmissions dropped, early segments held, bytes
+  the capture never saw shown as a gap). A message spread over TCP segments
+  is read whole, at the time of the segment that completes it; a capture
+  that starts in the middle of a connection finds the next message.
+- **Protocols, by port:** a UDP datagram's destination port, a TCP
+  connection's server port (where it was opened to; both directions are
+  read). DLT (3490, also a daemon's stream to a viewer, with or without
+  serial headers), SOME/IP (30490, service discovery; add your services'
+  ports), syslog (514, UDP only), and [your own](protocol-definitions.md).
+  A rule reads UDP and TCP alike unless it names one (`transport=tcp`).
+  Settings: ⚙ Settings → Protocols (a rule per protocol: ports, ranges,
+  addresses, VLAN, transport; the most specific rule wins); CLI:
+  `--dlt-port`, `--someip-port`, `--syslog-port`, `--route`,
   `--protocol-port`, `--disable-protocol`.
 - Messages of several protocols share **one table** (`time`, `proto`,
   `info`, `payload` and every protocol's fields): `proto == SOMEIP AND
   service == 0x1234`.
 - Every message has `net.src`, `net.dst`, `net.sport`, `net.port`, `net.vlan`
-  (where its datagram came from). A capture with more than 65,536 senders
-  keeps the first 65,536; the rest have no `net.*` values, and nerka says so.
+  (where its datagram or segment came from: on TCP, this direction's
+  ports), `net.transport` (`UDP`, `TCP`) and, on TCP, `net.stream` (the
+  connection's number in the capture, as Wireshark's `tcp.stream`). A
+  capture with more than 65,536 senders keeps the first 65,536; the rest
+  have no `net.*` values, and nerka says so.
 
 What a reader couldn't read (bytes that weren't messages, datagrams not
-reassembled, TCP segments, UDP datagrams on ports no protocol reads) is
-reported: `nerka open` prints it, the GUI shows ⚠ in the top bar.
+reassembled, gaps in TCP streams, datagrams and segments on ports no
+protocol reads) is reported: `nerka open` prints it, the GUI shows ⚠ in the top bar.
 
 ## Several files as one view
 
@@ -216,7 +226,7 @@ couldn't be read`, `40 UDP datagrams on ports no protocol reads: not read
 
 | Column | |
 |---|---|
-| kind | *not whole messages* (bytes of a `.dlt` file or a datagram that weren't messages), *lost a fragment* (a datagram whose IP fragments didn't all arrive), *unreadable* (the rest of a pcap after a broken block, MF4 blocks) |
+| kind | *not whole messages* (bytes of a `.dlt` file, a datagram or a TCP stream that weren't messages), *lost a fragment* (a datagram whose IP fragments didn't all arrive), *missing from a stream* (bytes of a TCP stream the capture never saw), *unreadable* (the rest of a pcap after a broken block, MF4 blocks) |
 | line | the first line read after it: click the row to go there |
 | time | its frame's capture time; in a `.dlt` file, the message's before it |
 | frame | its frame's number in a pcap / pcapng: Wireshark's `frame.number` |
@@ -239,6 +249,9 @@ What the rows usually mean:
   list, a pcapng's own statistics say whether the capture dropped packets
   (*capture drops: some*) or not (*none*: they were lost before it, on the
   network); pcap and MF4 files don't record that.
+- *missing from a stream*: TCP bytes the capture never saw (dropped, or
+  the capture began after them). A message they cut is a *not whole
+  messages* row next to it; reading goes on at the next message.
 - *unreadable*, at the end: the file stops in the middle (a capture or a
   copy cut off).
 
@@ -248,9 +261,10 @@ Two notes are counts only, without rows:
   SOME/IP service's port, say, that isn't in the SOME/IP rule yet; add it
   in ⚙ Settings → Protocols (CLI: `--someip-port`, `--route`). Other
   traffic on the network shows here too.
-- *TCP segments weren't read*: the capture holds TCP traffic (DLT from a
-  daemon, DoIP diagnostics, SOME/IP over TCP), which nerka doesn't read
-  yet.
+- *TCP segments on ports no protocol reads* (the busiest server ports
+  listed): connections to a port no rule names; add it the same way.
+  Protocols whose messages don't say their length (syslog, a definition
+  with `framing: datagram`) aren't read from TCP.
 
 **Export…** writes every skip, however many, to a tab-separated file: the
 files are read again and nothing is kept in memory. At the top it says

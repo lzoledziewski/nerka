@@ -1,6 +1,6 @@
 ---
 title: "Protocol definitions"
-description: "Describe your own protocol in a Kaitai Struct (.ksy) file so nerka decodes it from UDP datagrams in pcap, pcapng and MF4 captures."
+description: "Describe your own protocol in a Kaitai Struct (.ksy) file so nerka decodes it from UDP datagrams and TCP streams in pcap, pcapng and MF4 captures."
 ---
 
 # Protocol definitions
@@ -64,7 +64,7 @@ payload: `<undecoded> {_rest:hex}` after the arguments read, as native DLT.
 ```yaml
 -nerka:
   name: DLTK                     # the `proto` field and column; not a native protocol's name
-  framing: { length: len }       # each message says its size; or `datagram` (one per UDP payload)
+  framing: { length: len }       # each message says its size (read from TCP too); or `datagram` (one per UDP payload)
   match: [ 3491, { port: 3490, src: 10.0.0.0/8 } ]   # default rules (optional)
   fields:                        # what NFD sees, in this order
     ecu:  { from: body.ecu, else: origin.channel }
@@ -100,9 +100,15 @@ tabs (as native DLT shows payloads).
 
 A **rule** names what it cares about; the rest matches anything. As text
 (CLI, settings): `3490`, `30000-30100`, or
-`port=3490,src=10.0.0.0/8,dst=fe80::1,sport=50000,vlan=5`; `*` matches every
-datagram. Keys: `port` (destination), `sport`, `src`, `dst` (IPv4 / IPv6
-address or network), `vlan` (any of the datagram's tags). A datagram goes to
+`port=3490,src=10.0.0.0/8,dst=fe80::1,sport=50000,vlan=5,transport=tcp`; `*`
+matches every datagram. Keys: `port` (destination), `sport`, `src`, `dst`
+(IPv4 / IPv6 address or network), `vlan` (any of the datagram's tags),
+`transport` (`udp` or `tcp`; none: both). On TCP a rule matches a
+connection: `port` is the server's port (where the connection was opened
+to, from its SYN; without one in the capture, the lower port), `sport` the
+client's, `src` and `dst` each direction's own, and both directions are
+read. Only a protocol whose messages say their length (`framing: { length:
+… }`, DLT, SOME/IP) reads TCP. A datagram goes to
 the protocol of the **most specific** matching rule (more conditions, then
 longer address prefixes; a port range counts as one condition, as a single
 port does). Of equally specific rules, a user's rule wins over a default one
@@ -118,8 +124,9 @@ VLAN tags of each datagram, reassembled ones included; MF4 `DLT_Frame`
 channels still go straight to native DLT.
 
 The same facts are fields of every message in a capture, in the words of the rules: `net.src`, `net.dst` (addresses as
-text), `net.sport`, `net.port` (destination), `net.vlan` (the outer tag; no
-value when untagged). They aren't columns and aren't in `raw`; the line
+text), `net.sport`, `net.port` (destination; on TCP, this direction's),
+`net.vlan` (the outer tag; no value when untagged), `net.transport` (`UDP`,
+`TCP`), `net.stream` (a TCP connection's number). They aren't columns and aren't in `raw`; the line
 window lists them. Each sender (addresses, ports, VLAN) is kept once, and a
 message stores its number in the bits of its index entry, so they cost no
 memory per message (an offset in a file is now at most 1 TiB). At most

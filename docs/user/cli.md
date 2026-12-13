@@ -432,9 +432,9 @@ These apply to every command:
 | `--profile NAME` | read every text file with this [profile](formats.md#profiles) (a saved one, or `default`) |
 | `--profile 'NAME: CLAUSES'` | define a profile for the run, chosen by its rules before the saved ones (repeatable); one with neither `name` nor `first` is forced on every text file, as `--profile NAME` would |
 | `--offset FILE=OFFSET` | move a file's times (`trace.dlt=+3h`, `app.log=-0.250s`; the file as given or its name; repeatable) |
-| `--dlt-port PORT`, `--someip-port PORT`, `--syslog-port PORT` | UDP ports of these protocols in captures (repeatable; defaults 3490, 30490, 514) |
+| `--dlt-port PORT`, `--someip-port PORT`, `--syslog-port PORT` | ports of these protocols in captures: UDP destination and TCP server ports (repeatable; defaults 3490, 30490, 514; syslog: UDP only) |
 | `--protocol FILE` | a [protocol definition](protocol-definitions.md) (`.ksy`) |
-| `--protocol-port NAME=PORT` | a protocol's UDP port (short for `--route NAME:PORT`) |
+| `--protocol-port NAME=PORT` | a protocol's port (short for `--route NAME:PORT`) |
 | `--route NAME:RULE` | which datagrams are a protocol's: a port or range, or conditions (`DLT:port=3490,src=10.0.0.0/8`; keys `port`, `sport`, `src`, `dst`, `vlan`) |
 | `--disable-protocol NAME` | don't read this protocol in captures |
 | `--fibex FILE` | FIBEX file for DLT non-verbose messages |

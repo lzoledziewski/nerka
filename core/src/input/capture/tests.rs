@@ -86,7 +86,7 @@ pub(super) fn vlan(ty: u16, data: &[u8]) -> Vec<u8> {
 }
 
 /// A classic pcap file (µs, little endian, link type `link`).
-fn pcap_file(link: u32, frames: &[(u32, Vec<u8>)]) -> Vec<u8> {
+pub(super) fn pcap_file(link: u32, frames: &[(u32, Vec<u8>)]) -> Vec<u8> {
     let mut v = Vec::new();
     v.extend_from_slice(&0xA1B2_C3D4u32.to_le_bytes());
     v.extend_from_slice(&2u16.to_le_bytes());
@@ -208,21 +208,19 @@ fn frames_not_read_are_noted() {
         frames.push((5 + i as u32, eth(0x0800, &ipv4(17, 10 + i as u16, 0, &udp(port, b"x")))));
     }
     let (f, s) = from_bytes("t.pcap", pcap_file(1, &frames), &CaptureOptions::default()).unwrap();
-    assert_eq!(lines(&f), pairs(&[("UDP", "read")]));
+    // TCP to 3490 is DLT too (a rule names no transport).
+    assert_eq!(lines(&f), pairs(&[("TCP", "over tcp"), ("V6T", "over tcp"), ("UDP", "read")]));
     let bytes = (dlt("TCP", "over tcp").len() + dlt("V6T", "over tcp").len()) as u64;
     assert_eq!((s.net.tcp, s.net.tcp_bytes), (2, bytes));
     assert_eq!(
         s.notes(),
-        [
-            format!("2 TCP segments ({bytes} bytes) weren't read: only UDP is"),
-            "7 UDP datagrams on ports no protocol reads: not read (30501: 3, 13400: 2, 40000: 1, 1 other port)".into(),
-        ]
+        ["7 UDP datagrams on ports no protocol reads: not read (30501: 3, 13400: 2, 40000: 1, 1 other port)"]
     );
     // A port given to a protocol is read, and no longer noted.
     let o = CaptureOptions { someip_udp_ports: vec![30501, 13400, 40000, 40001], ..Default::default() };
     let (_, s) = from_bytes("t.pcap", pcap_file(1, &frames), &o).unwrap();
     assert!(s.unrouted.is_empty());
-    assert_eq!(s.notes().len(), 2, "{:?}", s.notes()); // TCP, and the junk that isn't SOME/IP
+    assert_eq!(s.notes().len(), 1, "{:?}", s.notes()); // the junk that isn't SOME/IP
 }
 
 #[test]

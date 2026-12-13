@@ -13,7 +13,7 @@ mod run;
 pub mod template;
 pub mod yaml;
 
-use super::{NO_CHANNEL, Origin, Protocol};
+use super::{FrameLen, NO_CHANNEL, Origin, Protocol};
 use crate::event::{FieldDef, FieldId, FieldKind, FieldValue, Level};
 use crate::input::ColumnDef;
 use crate::input::capture::route::Match;
@@ -64,6 +64,10 @@ pub struct KsyProtocol {
     /// Which UDP datagrams are its messages, by default (`match:`).
     routes: Vec<Match>,
 }
+
+/// A definition's length expression that can't be read from this many
+/// bytes of a stream isn't a message there.
+const HEADER_PROBE: usize = 256;
 
 enum Framing {
     /// One message per datagram, without a length.
@@ -577,6 +581,23 @@ impl Protocol for KsyProtocol {
 
     fn delimited(&self) -> bool {
         matches!(self.framing, Framing::Length(_))
+    }
+
+    fn streams(&self) -> bool {
+        self.delimited()
+    }
+
+    /// The framing expression on what has arrived: a read past it asks
+    /// for one more byte, up to [`HEADER_PROBE`] bytes.
+    fn frame_len(&self, head: &[u8]) -> FrameLen {
+        let Framing::Length(len) = &self.framing else { return FrameLen::NotMessage };
+        let origin = Origin { secs: 0, usecs: 0, channel: NO_CHANNEL };
+        match Eval::new(&self.def, head, origin, Some(len), true).declared_length() {
+            Ok(n) if n > 0 => FrameLen::Len(n as usize),
+            Ok(_) => FrameLen::NotMessage,
+            Err(_) if head.len() < HEADER_PROBE => FrameLen::Need(head.len() + 1),
+            Err(_) => FrameLen::NotMessage,
+        }
     }
 
     fn render(&self, msg: &[u8], at: &Origin<'_>, out: &mut Vec<u8>) {
