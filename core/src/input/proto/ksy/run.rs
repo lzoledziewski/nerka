@@ -220,7 +220,7 @@ pub struct Eval<'d, 'm> {
     root_end: Cell<Option<i64>>,
     /// Check that reads stay inside their streams (splitting a datagram).
     /// A message that was split is known to fit, so reading its fields
-    /// only stays inside `msg`.
+    /// only checks where they end: inside the stream they are in.
     checked: bool,
     trace: Cell<Trace>,
     depth: Cell<u32>,
@@ -841,6 +841,29 @@ impl<'d, 'm> Eval<'d, 'm> {
         }
     }
 
+    /// Where node `n`'s stream ends, not recorded (a bounds check): the
+    /// message's end, known once read, for the root's stream.
+    fn stream_end(&self, mut n: NodeId) -> R<i64> {
+        while !self.def.nodes[n].sized {
+            match self.def.nodes[n].parent {
+                Some(p) => n = p,
+                None => {
+                    if let Some(v) = self.root_end.get() {
+                        return Ok(v);
+                    }
+                    break;
+                }
+            }
+        }
+        if !self.def.nodes[n].dynamic
+            && let Some(slot) = self.io_ends.get(n)
+            && slot.get().0 != UNKNOWN
+        {
+            return Ok(slot.get().0);
+        }
+        self.untraced(|x| x.io_end(n))
+    }
+
     /// Where node `n`'s stream ends; kept for the message (bounds checks
     /// ask for it again and again).
     fn io_end(&self, n: NodeId) -> R<i64> {
@@ -850,6 +873,9 @@ impl<'d, 'm> Eval<'d, 'm> {
             return self.io_end(parent);
         }
         if let Some((_, Some(end))) = self.frame_of(n) {
+            // The frame's end came from a size (a length): never one byte's
+            // worth, so nothing that asks for it is memoized as if it were.
+            self.record_many();
             return Ok(end);
         }
         let slot = if node.dynamic { None } else { self.io_ends.get(n) };
@@ -1363,6 +1389,11 @@ impl<'d, 'm> Eval<'d, 'm> {
             if abs < s || end > e {
                 return Err(Stop);
             }
+        } else if end > self.stream_end(n)? {
+            // A message that was split fits as a whole, but a stream inside
+            // it (a body shorter than its fields) can end first: what is
+            // after it isn't this attribute.
+            return Err(Stop);
         }
         match kind {
             Kind::User(c) => self.elem_val(n, a, abs, end, Some(*c)),

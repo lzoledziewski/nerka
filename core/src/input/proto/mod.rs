@@ -185,7 +185,7 @@ struct Paired {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentOf<'m> {
     /// What the segments of one message share (from one sender).
-    pub key: u64,
+    pub key: u128,
     /// Where its data goes in the message, in bytes.
     pub offset: usize,
     /// More segments follow.

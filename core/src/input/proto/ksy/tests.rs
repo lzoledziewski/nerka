@@ -325,6 +325,53 @@ fn broken_definitions_and_messages_never_panic() {
     }
 }
 
+/// A message whose body has a size of its own (a 4-byte length) and an
+/// optional field that is there when that body is long enough.
+const SIZED_BODY: &str = "meta:\n  id: t\n  endian: be\nseq:\n  - { id: len, type: u4 }\n  - { id: body, type: body, size: len }\ntypes:\n  body:\n    seq:\n      - { id: inner, type: inner }\n      - { id: rest, size-eos: true }\n    -nerka-text: \"[{inner}][ rest {rest}]\"\n  inner:\n    seq:\n      - { id: a, type: u1 }\n      - { id: r, size: 1 }\n      - { id: b, size: 2, if: _io.size > 2 }\n      - { id: c, type: u1, if: _io.size > 4 }\n    -nerka-text: \"a {a}[ b {b}][ c {c}]\"\n-nerka:\n  name: T\n  framing: { length: 4 + len }\n  fields:\n    b: body.inner.b\n    c: body.inner.c\n    x: body\n  columns: [x]\n";
+
+#[test]
+fn an_optional_field_on_the_bodys_size_is_decided_per_message() {
+    // Read inside the body (its text), `_io.size` is the body's: it was
+    // taken as a constant, and the first message decided for all others.
+    let p = load(SIZED_BODY);
+    // Each message is followed by more of the stream, as in a capture.
+    let long = [0, 0, 0, 4, 5, 6, 7, 8, 0xee, 0xee, 0xee];
+    let short = [0, 0, 0, 2, 7, 9, 0xee, 0xee, 0xee, 0xee, 0xee];
+    for _ in 0..2 {
+        assert_eq!(render(&p, &long), "a 5 b 07 08");
+        assert_eq!(field(&p, &long, "b").as_deref(), Some("\u{7}\u{8}"));
+        assert_eq!(render(&p, &short), "a 7");
+        assert_eq!(field(&p, &short, "b"), None);
+        assert_eq!(field(&p, &short, "c"), None);
+    }
+    // The other way round, in a fresh definition.
+    let p = load(SIZED_BODY);
+    assert_eq!(render(&p, &short), "a 7");
+    assert_eq!(render(&p, &long), "a 5 b 07 08");
+    assert_eq!(field(&p, &long, "b").as_deref(), Some("\u{7}\u{8}"));
+}
+
+#[test]
+fn a_field_past_its_messages_end_has_no_value() {
+    // The UDS of a diagnostic message that has none: the bytes after the
+    // message (the next record) are not its service.
+    let text = "meta:\n  id: t\n  endian: be\nseq:\n  - { id: len, type: u4 }\n  - { id: body, type: body, size: len }\ntypes:\n  body:\n    seq:\n      - { id: sa, type: u2 }\n      - { id: ta, type: u2 }\n      - { id: uds, type: uds, size-eos: true }\n  uds:\n    seq:\n      - { id: sid, type: u1 }\n      - { id: did, type: u2 }\n-nerka:\n  name: T\n  framing: { length: 4 + len }\n  fields:\n    ta: body.ta\n    sid: body.uds.sid\n    did: body.uds.did\n    x: body.sa\n  columns: [x]\n";
+    let p = load(text);
+    let whole = [0, 0, 0, 7, 0x0e, 0x80, 0x10, 0x01, 0x22, 0xf1, 0x90, 0xee];
+    assert_eq!(field(&p, &whole, "sid").as_deref(), Some("34"));
+    assert_eq!(field(&p, &whole, "did").as_deref(), Some("61840"));
+    let no_uds = [0, 0, 0, 4, 0x0e, 0x80, 0x10, 0x01, 0x22, 0xf1, 0x90, 0xee];
+    assert_eq!(field(&p, &no_uds, "ta").as_deref(), Some("4097"));
+    assert_eq!(field(&p, &no_uds, "sid"), None);
+    assert_eq!(field(&p, &no_uds, "did"), None);
+    let half = [0, 0, 0, 6, 0x0e, 0x80, 0x10, 0x01, 0x22, 0xf1, 0x90, 0xee];
+    assert_eq!(field(&p, &half, "sid").as_deref(), Some("34"));
+    assert_eq!(field(&p, &half, "did"), None, "one byte of two");
+    let no_ta = [0, 0, 0, 3, 0x0e, 0x80, 0x10, 0x01, 0x22, 0xee];
+    assert_eq!(field(&p, &no_ta, "ta"), None);
+    assert_eq!(field(&p, &no_ta, "sid"), None);
+}
+
 #[test]
 fn a_definition_names_its_datagrams() {
     let text = small("  - { id: x, type: u1 }", "    x: x")

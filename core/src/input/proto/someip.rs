@@ -395,10 +395,14 @@ impl Protocol for SomeIp {
             return None;
         }
         let tp = u32::from_be_bytes([p[0], p[1], p[2], p[3]]);
-        let key = u64::from(h.service()) << 48
-            | u64::from(h.method()) << 32
-            | u64::from(h.client()) << 16
-            | u64::from(h.session());
+        // As Wireshark's: messages that differ only in their type or
+        // interface version are different messages.
+        let key = u128::from(h.service()) << 64
+            | u128::from(h.method()) << 48
+            | u128::from(h.client()) << 32
+            | u128::from(h.session()) << 16
+            | u128::from(h.iface()) << 8
+            | u128::from(h.msg_type());
         Some(SegmentOf {
             key,
             offset: (tp & !0x0f) as usize,

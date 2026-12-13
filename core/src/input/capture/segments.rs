@@ -18,7 +18,7 @@ pub const MAX_MESSAGE: usize = 16 << 20;
 
 /// Which message a segment is of: protocol, sender (its origin) and the
 /// protocol's key.
-type Key = (ProtoId, usize, u64);
+type Key = (ProtoId, usize, u128);
 
 /// A message being gathered.
 pub struct Partial {

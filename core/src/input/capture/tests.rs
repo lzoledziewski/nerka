@@ -438,6 +438,37 @@ fn someip_tp_segments_make_one_message() {
     assert_eq!(info.skips[0].detail, "SOMEIP message sent in segments: 1608 of 3000 bytes in 2 segments");
 }
 
+/// Wireshark's someip_tp_keys: three messages with the same service,
+/// method, client and session that differ only in their type or interface
+/// version, first segments first, are three messages.
+#[test]
+fn someip_tp_segments_of_another_type_or_version_are_another_message() {
+    use crate::input::proto::someip;
+    let data: Vec<u8> = (0..40u8).collect();
+    let request = someip::tp_segments(0x1234, 0x0001, 1, 1, 0x00, &data, 32);
+    let no_return = someip::tp_segments(0x1234, 0x0001, 1, 1, 0x01, &data, 32);
+    let mut version2 = request.clone();
+    for s in &mut version2 {
+        s[13] = 2;
+    }
+    let at = |data: &[u8]| eth(0x0800, &ipv4(17, 1, 0, &udp_from(40000, 30501, data)));
+    let frames = vec![
+        (100, at(&request[0])),
+        (101, at(&no_return[0])),
+        (102, at(&version2[0])),
+        (103, at(&request[1])),
+        (104, at(&no_return[1])),
+        (105, at(&version2[1])),
+    ];
+    let o = CaptureOptions { someip_udp_ports: vec![30501], ..Default::default() };
+    let (f, s) = from_bytes("t.pcap", pcap_file(1, &frames), &o).unwrap();
+    assert_eq!((s.messages, s.segments_lost), (3, 0), "{:?}", s.notes());
+    let q = |s: &str| run_on(&f, &Filter::Query(Query::compile(s).unwrap()));
+    assert_eq!(q("type == REQUEST AND iface == 1 AND len == 40"), [0]);
+    assert_eq!(q("type == REQUEST_NO_RETURN AND iface == 1 AND len == 40"), [1]);
+    assert_eq!(q("type == REQUEST AND iface == 2 AND len == 40"), [2]);
+}
+
 /// A capture of one protocol shows that protocol's own columns.
 #[test]
 fn one_protocol_shows_its_own_columns() {
