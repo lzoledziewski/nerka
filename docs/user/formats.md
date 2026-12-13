@@ -156,7 +156,8 @@ Network captures carry protocols over UDP; nerka reads them in place:
   interfaces, time resolution), MF4 (Ethernet bus events and DLT channels;
   compressed data is unpacked once into a cache and reused).
 - **Network:** Ethernet, stacked VLAN tags, Linux cooked capture, raw IP,
-  loopback; IPv4 and IPv6 with fragments reassembled.
+  loopback; IPv4 and IPv6 with fragments reassembled. UDP only: TCP isn't
+  read yet, and nerka says how many TCP segments it left out.
 - **Protocols, by UDP destination port:** DLT (3490), SOME/IP (30490, service
   discovery; add your services' ports), syslog (514), and
   [your own](protocol-definitions.md). Settings: ⚙ Settings → Protocols (a
@@ -171,8 +172,8 @@ Network captures carry protocols over UDP; nerka reads them in place:
   keeps the first 65,536; the rest have no `net.*` values, and nerka says so.
 
 What a reader couldn't read (bytes that weren't messages, datagrams not
-reassembled) is reported: `nerka open` prints it, the GUI shows ⚠ in the top
-bar.
+reassembled, TCP segments, UDP datagrams on ports no protocol reads) is
+reported: `nerka open` prints it, the GUI shows ⚠ in the top bar.
 
 ## Several files as one view
 
@@ -210,7 +211,8 @@ nerka-gui ecu1.dlt ecu2.dlt bus.pcap
 A damaged file still opens: what can't be read is skipped, and the status
 line and the top bar say how much with ⚠ (`120 bytes weren't DLT messages:
 skipped`, `3 datagrams lost a fragment: not read`, `2 MiB of the file
-couldn't be read`). **Click ⚠ in the top bar** for where, one by one:
+couldn't be read`, `40 UDP datagrams on ports no protocol reads: not read
+(30501: 30, 30502: 10)`). **Click ⚠ in the top bar** for where, one by one:
 
 | Column | |
 |---|---|
@@ -239,6 +241,16 @@ What the rows usually mean:
   network); pcap and MF4 files don't record that.
 - *unreadable*, at the end: the file stops in the middle (a capture or a
   copy cut off).
+
+Two notes are counts only, without rows:
+
+- *UDP datagrams on ports no protocol reads* (the busiest ports listed): a
+  SOME/IP service's port, say, that isn't in the SOME/IP rule yet; add it
+  in ⚙ Settings → Protocols (CLI: `--someip-port`, `--route`). Other
+  traffic on the network shows here too.
+- *TCP segments weren't read*: the capture holds TCP traffic (DLT from a
+  daemon, DoIP diagnostics, SOME/IP over TCP), which nerka doesn't read
+  yet.
 
 **Export…** writes every skip, however many, to a tab-separated file: the
 files are read again and nothing is kept in memory. At the top it says

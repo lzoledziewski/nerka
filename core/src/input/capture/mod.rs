@@ -152,6 +152,8 @@ pub struct CaptureStats {
     /// Messages whose datagram's sender wasn't kept (more than
     /// [`MAX_SENDERS`] senders): they have no `net.*` fields.
     pub senders_not_kept: u64,
+    /// UDP datagrams no rule sent to a protocol, by destination port.
+    pub unrouted: HashMap<u16, u64>,
     /// What a pcapng file's interface statistics say the capture dropped
     /// (none: a pcap or MF4 file, which can't say; empty: a pcapng without
     /// statistics).
@@ -205,6 +207,12 @@ impl CaptureStats {
         if self.net.incomplete > 0 {
             out.push(format!("{} datagrams lost a fragment: not read", self.net.incomplete));
         }
+        if self.net.tcp > 0 {
+            out.push(format!("{} TCP segments ({} bytes) weren't read: only UDP is", self.net.tcp, self.net.tcp_bytes));
+        }
+        if let Some(note) = unrouted_note(&self.unrouted) {
+            out.push(note);
+        }
         let dropped: u64 = self.drops.iter().flatten().map(pcap::Drops::total).sum();
         if dropped > 0 {
             out.push(format!(
@@ -219,6 +227,23 @@ impl CaptureStats {
         }
         out
     }
+}
+
+/// `40 UDP datagrams on ports no protocol reads: not read (30501: 30,
+/// 30502: 10)`: the busiest three ports, then how many others.
+fn unrouted_note(ports: &HashMap<u16, u64>) -> Option<String> {
+    let total: u64 = ports.values().sum();
+    if total == 0 {
+        return None;
+    }
+    let mut busiest: Vec<(u16, u64)> = ports.iter().map(|(&p, &n)| (p, n)).collect();
+    busiest.sort_by_key(|&(p, n)| (std::cmp::Reverse(n), p));
+    let mut each: Vec<String> = busiest.iter().take(3).map(|(p, n)| format!("{p}: {n}")).collect();
+    if busiest.len() > 3 {
+        let rest = busiest.len() - 3;
+        each.push(format!("{rest} other port{}", if rest == 1 { "" } else { "s" }));
+    }
+    Some(format!("{total} UDP datagrams on ports no protocol reads: not read ({})", each.join(", ")))
 }
 
 /// Does `head` (the first bytes of a file) look like a capture this module
@@ -376,10 +401,9 @@ impl<'a> Sink<'a, '_> {
     fn link_frame(&mut self, link: u32, data: &'a [u8], secs: u32, usecs: i32, channel: usize) {
         self.net.at = (self.c.frame, self.c.msgs.len() as LineNo);
         let (c, rules, too_far) = (&mut self.c, self.rules, &mut self.too_far);
-        self.net.frame(link, data, secs, &mut |dg, payload| {
-            if let Some(proto) = route(rules, dg) {
-                *too_far |= !c.datagram(&payload, proto, channel, Some(dg), secs, usecs);
-            }
+        self.net.frame(link, data, secs, &mut |dg, payload| match route(rules, dg) {
+            Some(proto) => *too_far |= !c.datagram(&payload, proto, channel, Some(dg), secs, usecs),
+            None => *c.stats.unrouted.entry(dg.dst_port).or_default() += 1,
         });
     }
 
@@ -388,17 +412,17 @@ impl<'a> Sink<'a, '_> {
         self.net.at = (None, self.c.msgs.len() as LineNo);
         let (c, rules, too_far) = (&mut self.c, self.rules, &mut self.too_far);
         match data {
-            Cow::Borrowed(d) => self.net.ether_frame(ethertype, d, secs, &mut |dg, payload| {
-                if let Some(proto) = route(rules, dg) {
-                    *too_far |= !c.datagram(&payload, proto, channel, Some(dg), secs, usecs);
-                }
+            Cow::Borrowed(d) => self.net.ether_frame(ethertype, d, secs, &mut |dg, payload| match route(rules, dg) {
+                Some(proto) => *too_far |= !c.datagram(&payload, proto, channel, Some(dg), secs, usecs),
+                None => *c.stats.unrouted.entry(dg.dst_port).or_default() += 1,
             }),
             // Not in the file: whatever comes out of it is copied.
-            Cow::Owned(v) => self.net.ether_frame(ethertype, &v, secs, &mut |dg, payload| {
-                if let Some(proto) = route(rules, dg) {
+            Cow::Owned(v) => self.net.ether_frame(ethertype, &v, secs, &mut |dg, payload| match route(rules, dg) {
+                Some(proto) => {
                     let p = Payload::Assembled(payload.bytes().to_vec());
                     *too_far |= !c.datagram(&p, proto, channel, Some(dg), secs, usecs);
                 }
+                None => *c.stats.unrouted.entry(dg.dst_port).or_default() += 1,
             }),
         }
     }

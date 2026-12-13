@@ -182,6 +182,49 @@ fn dlt_over_udp_is_read_in_place() {
     assert_eq!(got, pairs(&[("XXX", "other port"), ("ALT", "another port")]));
 }
 
+/// A TCP segment (no options) with `payload`.
+fn tcp(dport: u16, payload: &[u8]) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend_from_slice(&50000u16.to_be_bytes());
+    v.extend_from_slice(&dport.to_be_bytes());
+    v.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 1, 5 << 4, 0x18, 0xff, 0xff, 0, 0, 0, 0]);
+    v.extend_from_slice(payload);
+    v
+}
+
+/// What isn't read is said: TCP segments with a payload (not pure ACKs),
+/// and UDP datagrams on ports no protocol reads, by port.
+#[test]
+fn frames_not_read_are_noted() {
+    let mut v6_tcp = ipv6_udp(&tcp(3490, &dlt("V6T", "over tcp")), None);
+    v6_tcp[6] = 6;
+    let mut frames = vec![
+        (1, eth(0x0800, &ipv4(6, 1, 0, &tcp(3490, &dlt("TCP", "over tcp"))))),
+        (2, eth(0x0800, &ipv4(6, 2, 0, &tcp(3490, &[])))),
+        (3, eth(0x86DD, &v6_tcp)),
+        (4, eth(0x0800, &ipv4(17, 3, 0, &udp(3490, &dlt("UDP", "read"))))),
+    ];
+    for (i, port) in [30501, 30501, 30501, 13400, 13400, 40000, 40001].into_iter().enumerate() {
+        frames.push((5 + i as u32, eth(0x0800, &ipv4(17, 10 + i as u16, 0, &udp(port, b"x")))));
+    }
+    let (f, s) = from_bytes("t.pcap", pcap_file(1, &frames), &CaptureOptions::default()).unwrap();
+    assert_eq!(lines(&f), pairs(&[("UDP", "read")]));
+    let bytes = (dlt("TCP", "over tcp").len() + dlt("V6T", "over tcp").len()) as u64;
+    assert_eq!((s.net.tcp, s.net.tcp_bytes), (2, bytes));
+    assert_eq!(
+        s.notes(),
+        [
+            format!("2 TCP segments ({bytes} bytes) weren't read: only UDP is"),
+            "7 UDP datagrams on ports no protocol reads: not read (30501: 3, 13400: 2, 40000: 1, 1 other port)".into(),
+        ]
+    );
+    // A port given to a protocol is read, and no longer noted.
+    let o = CaptureOptions { someip_udp_ports: vec![30501, 13400, 40000, 40001], ..Default::default() };
+    let (_, s) = from_bytes("t.pcap", pcap_file(1, &frames), &o).unwrap();
+    assert!(s.unrouted.is_empty());
+    assert_eq!(s.notes().len(), 2, "{:?}", s.notes()); // TCP, and the junk that isn't SOME/IP
+}
+
 #[test]
 fn fragments_are_reassembled_in_any_order() {
     let big = dlt("BIG", &"x".repeat(1000));

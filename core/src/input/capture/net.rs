@@ -43,6 +43,10 @@ pub struct NetStats {
     pub incomplete: u64,
     /// Frames that weren't IP / UDP, or were too short.
     pub other: u64,
+    /// TCP segments with a payload: not read (only UDP is).
+    pub tcp: u64,
+    /// Their payload bytes.
+    pub tcp_bytes: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -216,10 +220,13 @@ impl Net {
         }
         let frag = be16(d, 6);
         let (more, offset) = (frag & 0x2000 != 0, (frag & 0x1FFF) as usize * 8);
+        let body = &d[ihl..total];
         if d[9] != 17 {
+            if d[9] == TCP && offset == 0 {
+                self.tcp(body);
+            }
             return true; // IP, not UDP
         }
-        let body = &d[ihl..total];
         let mut meta = Datagram { vlan, ..Datagram::default() };
         meta.src[..4].copy_from_slice(&d[12..16]);
         meta.dst[..4].copy_from_slice(&d[16..20]);
@@ -254,6 +261,9 @@ impl Net {
             }
         }
         if next != 17 || at > end {
+            if next == TCP && at <= end && frag.is_none_or(|(offset, _, _)| offset == 0) {
+                self.tcp(&d[at..end]);
+            }
             return next != 17;
         }
         let body = &d[at..end];
@@ -266,6 +276,17 @@ impl Net {
                 let key = FragKey { src: meta.src, dst: meta.dst, id, v6: true };
                 self.fragment(key, offset, more, body, meta, out)
             }
+        }
+    }
+
+    /// A TCP segment (or the first fragment of one): counted if it carries
+    /// a payload.
+    fn tcp(&mut self, d: &[u8]) {
+        let Some(&off) = d.get(12) else { return };
+        let payload = d.len().saturating_sub(usize::from(off >> 4) * 4);
+        if payload > 0 {
+            self.stats.tcp += 1;
+            self.stats.tcp_bytes += payload as u64;
         }
     }
 
@@ -347,6 +368,9 @@ impl Net {
         true
     }
 }
+
+/// IP protocol number of TCP.
+const TCP: u8 = 6;
 
 /// No VLAN tags.
 const NO_VLAN: [u16; 2] = [0, 0];
