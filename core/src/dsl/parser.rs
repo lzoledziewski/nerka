@@ -286,7 +286,7 @@ impl Parser<'_> {
                     }
                     None => &lower,
                 };
-                if matches!(field, "before" | "after" | "around") && self.tok == Tok::LParen {
+                if matches!(field, "before" | "after" | "around" | "window") && self.tok == Tok::LParen {
                     return self.window(field, pos);
                 }
                 // `outside` alone: a row outside every record (records with
@@ -308,20 +308,22 @@ impl Parser<'_> {
         }
     }
 
-    /// `before(DUR, expr)`, `after(DUR, expr)`, `around(DUR, DUR, expr)`;
-    /// the current token is the `(`.
+    /// `before(DUR, expr)`, `after(DUR, expr)`, `around(DUR, DUR, expr)`,
+    /// `window(FROM, TO, expr)`; the current token is the `(`.
     fn window(&mut self, kind: &str, pos: usize) -> Result<Expr, DslError> {
         self.bump()?;
         let mut durs = Vec::new();
         let mut second = 0;
-        for _ in 0..if kind == "around" { 2 } else { 1 } {
+        let signed = matches!(kind, "around" | "window");
+        for _ in 0..if signed { 2 } else { 1 } {
             let at = self.pos;
             second = at;
-            // `around`'s may be negative (owner, 2026-11-26): a window apart
-            // from the line, `around(10s, -5s, X)` from 10 s to 5 s before.
+            // `around`'s may be negative (owner): a window apart from the
+            // line, `around(10s, -5s, X)` from 10 s to 5 s before.
+            // `window`'s are signed offsets from the line, `-` before it.
             let d = match self.bump()? {
                 Tok::Word(w) => match w.strip_prefix('-') {
-                    Some(rest) if kind == "around" => crate::lifecycle::parse_duration(rest).map(|d| -d),
+                    Some(rest) if signed => crate::lifecycle::parse_duration(rest).map(|d| -d),
                     Some(_) => {
                         return err(
                             format!(
@@ -354,8 +356,17 @@ impl Parser<'_> {
         let (back, ahead) = match kind {
             "before" => (durs[0], 0.0),
             "after" => (0.0, durs[0]),
+            "window" => (-durs[0], durs[1]),
             _ => (durs[0], durs[1]),
         };
+        if kind == "window" && back + ahead < 0.0 {
+            return err(
+                "the window ends before it starts: window(FROM, TO, …) runs from FROM to TO, offsets from the line \
+                 (-10s: 10 s before it), so TO can't be below FROM"
+                    .to_string(),
+                second,
+            );
+        }
         if back + ahead < 0.0 {
             return err(
                 "the window ends before it starts: around(B, A, …) runs from B before the line to A after it, \

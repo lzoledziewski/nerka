@@ -9,6 +9,9 @@ in `features.md`, `gui-decisions.md` and the design docs.
 - Captures read TCP streams, DoIP / UDS (a shipped definition, requests
   paired with their answers) and SOME/IP service discovery and TP
   (`tcp-and-diagnostics.md`).
+- NFD's `window(FROM, TO, X)`: a time window by its two ends, signed
+  offsets from the line (`window(-10s, -5s, X)`); `before`, `after` and
+  `around` stay.
 
 ## 0.4.1-alpha.1 (2026-12-12, pre-release)
 

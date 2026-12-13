@@ -446,6 +446,12 @@ pub(crate) mod tests {
         assert_eq!(q("around(-1s, 10s, /crash/)"), [5, 6]);
         assert_eq!(q("around(30s, -20s, /crash/)"), [0, 1, 6]);
         assert_eq!(q("around(50s, -5s, /crash/)"), [0, 1, 2, 3, 5, 6]);
+        // `window(FROM, TO, X)` says the same with signed offsets.
+        assert_eq!(q("window(-10s, -5s, /crash/)"), q("around(10s, -5s, /crash/)"));
+        assert_eq!(q("window(1s, 10s, /crash/)"), q("around(-1s, 10s, /crash/)"));
+        assert_eq!(q("window(-10s, 0, /crash/)"), q("before(10s, /crash/)"));
+        assert_eq!(q("window(0, 5s, /crash/)"), q("after(5s, /crash/)"));
+        assert_eq!(q("window(-10s, -5s, /crash/)"), [2]);
         // Nested, and with the rest of the language.
         assert_eq!(q("after(1s, before(5s, /crash: w/))"), [2, 3, 5]);
         assert_eq!(q("before(0s, /nothing/)"), Vec::<LineNo>::new());

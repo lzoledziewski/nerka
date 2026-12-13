@@ -140,6 +140,6 @@ The owner's decisions (review 2026-11-09 R7 e):
 ## Windows around a condition (built: core, CLI)
 
 - **Owner:** a common case, above all for AI workflows (the CLI now, an MCP server later), is the lines n seconds or minutes before (or after) a condition; `@time` with a require filter needs times typed by hand.
-- **In NFD, so everywhere a query goes** (GUI, CLI, packs, checks, lifecycles): `before(DUR, X)`, `after(DUR, X)`, `around(DUR, DUR, X)`, X any query. `X` runs once over the source in `Query::prepare` (as signals do), its lines' times widened into merged windows; a line is a lookup. A line without a time is in none; a source without times is an error. `Filter::uses_rows` is true for them (other lines decide).
+- **In NFD, so everywhere a query goes** (GUI, CLI, packs, checks, lifecycles): `before(DUR, X)`, `after(DUR, X)`, `around(DUR, DUR, X)`, `window(FROM, TO, X)` (signed offsets from the line, the same windows), X any query. `X` runs once over the source in `Query::prepare` (as signals do), its lines' times widened into merged windows; a line is a lookup. A line without a time is in none; a source without times is an error. `Filter::uses_rows` is true for them (other lines decide).
 - **CLI:** `filter --before DUR --after DUR QUERY`, the matches marked `>`, `--` between windows apart (grep's context). A line-count form (`-B` / `-A N`) isn't built.
 

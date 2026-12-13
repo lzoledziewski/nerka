@@ -64,7 +64,9 @@
 //! agent's "what happened before the crash"). Either of `around`'s may be
 //! negative, for a window apart from the line: `around(10s, -5s, X)` from
 //! 10 s to 5 s before it, `around(-5s, 10s, X)` from 5 s to 10 s after (a
-//! window ending before it starts is an error). `X` is any query; it runs
+//! window ending before it starts is an error). `window(-10s, -5s, X)`
+//! says the same with signed offsets from the line, from and to:
+//! `window(-30s, 0, X)` is `before(30s, X)`. `X` is any query; it runs
 //! once over the source before the search ([`Query::prepare`]), its lines'
 //! times widened into windows. A line without a time is in none; a source
 //! without times is an error there.
@@ -142,11 +144,12 @@ pub enum Cond {
     Signal(SignalCond),
     /// `bookmark [OP VALUE]`.
     Bookmark(BookmarkCond),
-    /// `before(…)`, `after(…)`, `around(…)`.
+    /// `before(…)`, `after(…)`, `around(…)`, `window(…)`.
     Window(WindowCond),
 }
 
-/// `before(DUR, X)`, `after(DUR, X)`, `around(DUR, DUR, X)`: a line whose
+/// `before(DUR, X)`, `after(DUR, X)`, `around(DUR, DUR, X)`,
+/// `window(FROM, TO, X)`: a line whose
 /// time is within `back` before or `ahead` after a line `inner` keeps.
 #[derive(Debug, Clone)]
 pub struct WindowCond {
@@ -1073,6 +1076,14 @@ mod tests {
         assert_eq!(w("around(10s, -5s, /x/)"), (10.0, -5.0, "/x/".into()));
         assert_eq!(w("around(-5s, 10s, /x/)"), (-5.0, 10.0, "/x/".into()));
         assert_eq!(w("around(5s, -5s, /x/)"), (5.0, -5.0, "/x/".into()));
+        // `window(FROM, TO, X)`: signed offsets from the line, the same
+        // windows as the others.
+        assert_eq!(w("window(-10s, -5s, /x/)"), (10.0, -5.0, "/x/".into()));
+        assert_eq!(w("window(-30s, 0, /x/)"), w("before(30s, /x/)"));
+        assert_eq!(w("window(0, 2s, /x/)"), w("after(2s, /x/)"));
+        assert_eq!(w("window(-10s, 2s, /x/)"), w("around(10s, 2s, /x/)"));
+        assert_eq!(w("Window(5s, 10s, /x/)"), (-5.0, 10.0, "/x/".into()));
+        assert_eq!(w("window(5s, 5s, /x/)"), (-5.0, 5.0, "/x/".into()));
         assert!(q("before(1s, /a/) AND NOT after(1s, /b/)").uses_windows());
         assert!(!q("level >= ERROR").uses_windows());
         // A field named like one, compared: a field.
@@ -1097,6 +1108,18 @@ mod tests {
             "the window ends before it starts: around(B, A, …) runs from B before the line to A after it, so A \
              can't be below -B",
         );
+        bad("window(-5s, /x/)", 12, "window(…) needs a duration here (30s, 500ms, 2m)");
+        bad("window(-soon, 5s, /x/)", 7, "window(…) needs a duration here (30s, 500ms, 2m)");
+        bad("window(-5s 5s, /x/)", 11, "expected ',' but found '5s'");
+        bad(
+            "window(-5s, -10s, /x/)",
+            12,
+            "the window ends before it starts: window(FROM, TO, …) runs from FROM to TO, offsets from the line \
+             (-10s: 10 s before it), so TO can't be below FROM",
+        );
+        // A field named `window`, compared: a field.
+        const WIN: &[FieldDef] = &[FieldDef::new("window", FieldKind::Str, false)];
+        assert!(!Query::compile_for("window == x", WIN).unwrap().uses_windows());
     }
 
     #[test]
