@@ -252,6 +252,10 @@ impl LogSource for Timed {
         self.inner.file_line(line)
     }
 
+    fn paired(&self, line: LineNo) -> Option<LineNo> {
+        self.inner.paired(line)
+    }
+
     fn line_in_file(&self, line: LineNo) -> LineNo {
         self.inner.line_in_file(line)
     }

@@ -165,7 +165,10 @@ Network captures carry protocols over UDP and TCP; nerka reads them in place:
   connection's server port (where it was opened to; both directions are
   read). DLT (3490, also a daemon's stream to a viewer, with or without
   serial headers), SOME/IP (30490, service discovery; add your services'
-  ports), syslog (514, UDP only), and [your own](protocol-definitions.md).
+  ports), syslog (514, UDP only), and [your own](protocol-definitions.md):
+  `examples/protocols/doip.ksy` reads diagnostics, DoIP and UDS (13400),
+  and pairs each request with its answers
+  ([DoIP and UDS](protocol-definitions.md#example-doip-and-uds)).
   A rule reads UDP and TCP alike unless it names one (`transport=tcp`).
   Settings: ⚙ Settings → Protocols (a rule per protocol: ports, ranges,
   addresses, VLAN, transport; the most specific rule wins); CLI:

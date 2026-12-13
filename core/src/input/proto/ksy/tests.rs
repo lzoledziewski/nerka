@@ -164,6 +164,66 @@ fn numbers_bits_and_strings() {
     assert_eq!(p.split(&m[..7], &mut Vec::new()), 7);
 }
 
+/// A value instance's `enum` names its value (it was taken and dropped);
+/// such a value isn't memoized as a plain number.
+#[test]
+fn value_instances_with_an_enum() {
+    let text = small("  - { id: sid, type: u1 }\n  - { id: req, type: u1 }", "    x: { from: base, kind: name }\n    n: base.to_i\n    neg: neg")
+        .replace(
+            "seq:",
+            "instances:\n  base: { value: 'sid == 0x7f ? req : sid & 0xbf', enum: svc }\n  neg: { value: 'base.to_i == 0x22 and sid == 0x7f' }\nenums:\n  svc: { 0x22: read, 0x10: session }\nseq:",
+        );
+    let p = load(&text);
+    assert_eq!(field(&p, &[0x62, 0], "x").as_deref(), Some("read"));
+    assert_eq!(field(&p, &[0x7f, 0x10], "x").as_deref(), Some("session"));
+    assert_eq!(field(&p, &[0x7f, 0x10], "n").as_deref(), Some("16"));
+    assert_eq!(field(&p, &[0x7f, 0x22], "neg").as_deref(), Some("1"));
+    assert_eq!(field(&p, &[0x31, 0], "x").as_deref(), Some("49"), "no label: its number, as an attribute's");
+    let bad = text.replace("enum: svc", "enum: nope");
+    let Err(e) = KsyProtocol::parse(&bad) else { panic!("loaded") };
+    assert!(e.to_string().contains("there is no enum `nope` here"), "{e}");
+}
+
+/// `pair:` says which messages are requests and answers, and their key.
+#[test]
+fn pairing_is_read() {
+    let base = small("  - { id: kind, type: u1 }\n  - { id: id, type: u1 }", "    x: kind");
+    let with = |pair: &str| format!("{base}  pair:\n{pair}");
+    let ok = with(
+        "    request: { if: 'kind == 1', key: id }\n    answer: { if: 'kind != 1', key: id, last: 'kind != 3', outcome: { from: kind, map: { 2: good } } }\n",
+    );
+    let p = load(&ok);
+    assert!(p.pairs());
+    let at = Origin { secs: 0, usecs: 0, channel: NO_CHANNEL };
+    assert_eq!(p.pair_role(&[1, 7], &at), Some(PairRole { key: b"7".to_vec(), answer: None }));
+    let answer = |last, outcome: Option<&str>| Some(Answer { last, outcome: outcome.map(str::to_owned) });
+    assert_eq!(p.pair_role(&[2, 7], &at).map(|r| r.answer), Some(answer(true, Some("good"))));
+    assert_eq!(
+        p.pair_role(&[3, 7], &at).map(|r| r.answer),
+        Some(answer(false, None)),
+        "not in the map: none, as a field's"
+    );
+    assert!(!load(&base).pairs());
+    for (pair, says) in [
+        ("    request: { if: 'kind == 1', key: id }\n", "pair needs `answer`"),
+        ("    request: { if: 'kind == 1' }\n    answer: { if: 'true', key: id }\n", "request needs `key`"),
+        (
+            "    request: { if: 'kind == 1', key: id, by: x }\n    answer: { if: 'true', key: id }\n",
+            "`by` isn't read in request",
+        ),
+        (
+            "    request: { if: 'kind == 1', key: id }\n    answer: { if: 'true', key: id }\n    timeout: 1\n",
+            "`timeout` isn't read in pair",
+        ),
+    ] {
+        let Err(e) = KsyProtocol::parse(&with(pair)) else { panic!("{pair}: loaded") };
+        assert!(e.to_string().contains(says), "{pair}: {e}");
+    }
+    let clash = ok.replace("    x: kind\n", "    x: kind\n    rt: id\n");
+    let Err(e) = KsyProtocol::parse(&clash) else { panic!("loaded") };
+    assert!(e.to_string().contains("`rt` is a field pairing adds"), "{e}");
+}
+
 #[test]
 fn contents_valid_and_instances() {
     let text = small(

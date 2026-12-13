@@ -67,6 +67,8 @@ pub enum CExpr {
     In(Box<CExpr>, Box<CExpr>),
     /// `.to_i`: an enum value as its number.
     ToInt(Box<CExpr>),
+    /// A value instance's `enum`: a number as a value of enum `id`.
+    ToEnum(Box<CExpr>, usize),
     /// `_`: the value a `valid` check or `repeat-until` is about.
     Underscore,
     /// `_rest` in a `-nerka-partial` template: the bytes not decoded.
@@ -356,6 +358,8 @@ struct InstSpec {
     col: usize,
     cond: Option<Src>,
     value: Option<Src>,
+    /// A value instance's `enum`, where it is written.
+    value_enum: Option<(String, usize, usize)>,
     pos: Option<Src>,
     read: Option<AttrSpec>,
 }
@@ -733,12 +737,17 @@ fn read_inst(k: &Key, v: &Node) -> Result<InstSpec, KsyError> {
     let cond = get(m, "if").map(|c| as_expr(c, "if")).transpose()?;
     if let Some(value) = get(m, "value") {
         known_keys(m, &["value", "if", "doc", "doc-ref", "enum"], "a value instance")?;
+        let value_enum = match get(m, "enum") {
+            Some(e) => Some((as_text(e, "enum")?.to_owned(), e.line, e.col)),
+            None => None,
+        };
         return Ok(InstSpec {
             id: k.text.clone(),
             line: k.line,
             col: k.col,
             cond,
             value: Some(as_expr(value, "value")?),
+            value_enum,
             pos: None,
             read: None,
         });
@@ -750,7 +759,16 @@ fn read_inst(k: &Key, v: &Node) -> Result<InstSpec, KsyError> {
     if !matches!(read.repeat, RepeatSpec::No) {
         return Err(key_err(k, "repeated instances aren't read yet"));
     }
-    Ok(InstSpec { id: k.text.clone(), line: k.line, col: k.col, cond, value: None, pos: Some(pos), read: Some(read) })
+    Ok(InstSpec {
+        id: k.text.clone(),
+        line: k.line,
+        col: k.col,
+        cond,
+        value: None,
+        value_enum: None,
+        pos: Some(pos),
+        read: Some(read),
+    })
 }
 
 fn is_name(s: &str) -> bool {
@@ -1085,7 +1103,17 @@ impl Builder<'_> {
             for (k, s) in spec.insts.iter().enumerate() {
                 let cond = s.cond.as_ref().map(|c| self.bind(c, id, Under::No)).transpose()?.map(|b| b.0);
                 let kind = match (&s.value, &s.pos, &s.read) {
-                    (Some(v), _, _) => InstKind::Value(self.bind(v, id, Under::No)?.0),
+                    (Some(v), _, _) => {
+                        let value = self.bind(v, id, Under::No)?.0;
+                        InstKind::Value(match &s.value_enum {
+                            Some((name, line, col)) => CExpr::ToEnum(
+                                Box::new(value),
+                                self.lookup_enum(self.node_types[id], name)
+                                    .ok_or_else(|| err(*line, *col, format!("there is no enum `{name}` here")))?,
+                            ),
+                            None => value,
+                        })
+                    }
                     (None, Some(pos), Some(r)) => {
                         let pos = self.bind(pos, id, Under::No)?.0;
                         let (size, _, checks) = self.bind_attr(r, id, Under::Value)?;
@@ -1111,8 +1139,9 @@ impl Builder<'_> {
                     }
                     _ => return Err(err(s.line, s.col, "an instance needs `value` or `pos`")),
                 };
+                // A value made an enum's isn't memoized as a number.
                 let small = match (&kind, &s.value) {
-                    (InstKind::Value(_), Some(v)) => match self.bind(v, id, Under::No)?.1 {
+                    (InstKind::Value(_), Some(v)) if s.value_enum.is_none() => match self.bind(v, id, Under::No)?.1 {
                         t @ (Ty::Int | Ty::Bool) => Some(t),
                         _ => None,
                     },

@@ -28,6 +28,8 @@ cargo run -p nerka-cli -- filter --before 30s --after 2s 'payload ~ /watchdog/' 
 cargo run -p nerka-cli -- --fibex ecu1.xml filter 'apid == NAV' trace.dlt        # DLT non-verbose via FIBEX
 cargo run -p nerka-cli -- --someip-port 30501 filter 'proto == SOMEIP AND type == ERROR' trace.pcap   # protocols by UDP port
 cargo run -p nerka-cli -- --protocol examples/protocols/dlt.ksy --protocol-port DLTK=3491 filter 'proto == DLTK AND apid == NAV' trace.pcap   # a protocol definition (.ksy, docs/dev/protocol-definitions.md)
+cargo run -p nerka-core --example gen_doip -- doip.pcap   # a DoIP / UDS session (core/tests/doip_ksy.rs checks examples/protocols/doip.ksy on it)
+cargo run -p nerka-cli -- --protocol examples/protocols/doip.ksy filter 'answered == none OR rt > 1000' doip.pcap   # requests paired with answers (-nerka: pair:)
 cargo run -p nerka-cli -- --records 'start=/\d{4}-\d\d-\d\d/' filter 'level >= ERROR' app.log   # multi-line records
 cargo run -p nerka-cli -- --merge filter 'apid == NAV' ecu1.dlt ecu2.dlt bus.pcap   # several files as one view (by time with --merge)
 cargo run -p nerka-cli -- --lifecycle 'ecu1: lines ecu == ECU1; reset uptime; planned payload ~ /shutdown/' lifecycles trace.dlt   # ECU1's boots

@@ -102,12 +102,66 @@ pub trait Protocol: Send + Sync {
         false
     }
 
+    /// Whether its requests and their answers are paired
+    /// ([`Self::pair_role`]; docs/dev/tcp-and-diagnostics.md, pairing).
+    fn pairs(&self) -> bool {
+        false
+    }
+
+    /// The message's part in a request and its answers: none, or a
+    /// request or an answer, with the key a request and its answers share.
+    fn pair_role(&self, _msg: &[u8], _at: &Origin<'_>) -> Option<PairRole> {
+        None
+    }
+
     /// In a byte stream: how long the message starting at `head[0]` is,
     /// from as much of it as `head` holds (its header is enough). Whether
     /// it is a message is [`Self::split`]'s to say, once it is whole.
     fn frame_len(&self, _head: &[u8]) -> FrameLen {
         FrameLen::NotMessage
     }
+}
+
+/// A message's part in a request and its answers ([`Protocol::pair_role`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairRole {
+    /// What a request and its answers share (an ECU's address and the
+    /// service, say).
+    pub key: Vec<u8>,
+    /// None: a request.
+    pub answer: Option<Answer>,
+}
+
+/// An answer to a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    /// It ends the request (false: one of those before it, a pending one).
+    pub last: bool,
+    /// What it says of the request (`positive`, `negative`); none: the
+    /// request reads `answered`.
+    pub outcome: Option<String>,
+}
+
+/// The fields pairing adds to a source whose protocols pair
+/// ([`Protocol::pairs`]): on an answer, `rt` (ms since its request) and
+/// `pending` (on the last one: the answers before it); on a request,
+/// `answered` (its last answer's outcome, or `none`); `pair` on both: the
+/// other's line in its file, from 1.
+pub const PAIR_FIELDS: [FieldDef; 4] = [
+    FieldDef::new("rt", FieldKind::F64, false),
+    FieldDef::new("pending", FieldKind::U64, false),
+    FieldDef::new("answered", FieldKind::Name, false),
+    FieldDef::new("pair", FieldKind::U64, false),
+];
+
+/// What pairing found for one message.
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Paired {
+    /// The request's line (an answer), or its last answer's (a request).
+    partner: Option<LineNo>,
+    rt: Option<f64>,
+    pending: Option<u32>,
+    answered: Option<String>,
 }
 
 /// What [`Protocol::frame_len`] makes of the start of a message.
@@ -321,6 +375,8 @@ struct View {
     proto_field: FieldId,
     /// The id of the first of [`NET_FIELDS`], when the source has them.
     net: Option<FieldId>,
+    /// The id of the first of [`PAIR_FIELDS`], when a protocol pairs.
+    pair: Option<FieldId>,
     /// Per protocol, per field of the source: the protocol's own field id.
     fields: Vec<Vec<Option<FieldId>>>,
 }
@@ -347,6 +403,10 @@ impl View {
         if net {
             tail.extend(NET_FIELDS);
         }
+        let pairs = present.iter().any(|&p| protos[p].pairs());
+        if pairs {
+            tail.extend(PAIR_FIELDS);
+        }
         let parts: Vec<(String, &[FieldDef])> =
             present.iter().map(|&p| (qualifier(protos[p].name()), protos[p].schema())).collect();
         let map = SchemaMap::new(&lead, &parts, &tail);
@@ -359,7 +419,8 @@ impl View {
             std::iter::once(TIME).chain(protos[present[0]].columns().iter().cloned()).collect()
         };
         let proto_field = schema.iter().position(|d| d.name == PROTO_FIELD.name).expect("added above");
-        View { mixed, columns, schema, proto_field, net, fields }
+        let pair = pairs.then(|| schema.iter().position(|d| d.name == PAIR_FIELDS[0].name).expect("in the tail"));
+        View { mixed, columns, schema, proto_field, net, pair, fields }
     }
 }
 
@@ -387,6 +448,9 @@ pub struct Records {
     /// The protocols its messages are of, found once when it is read.
     present: Vec<ProtoId>,
     data_id: usize,
+    /// Requests and their answers, by line: found the first time a field
+    /// of [`PAIR_FIELDS`] is asked for.
+    pairs: std::sync::OnceLock<std::collections::HashMap<LineNo, Paired>>,
 }
 
 impl Records {
@@ -419,6 +483,7 @@ impl Records {
             about: Vec::new(),
             present: vec![0],
             data_id: new_data_id(),
+            pairs: std::sync::OnceLock::new(),
         }
     }
 
@@ -461,6 +526,7 @@ impl Records {
             about: Vec::new(),
             present,
             data_id,
+            pairs: std::sync::OnceLock::new(),
         }
     }
 
@@ -470,6 +536,7 @@ impl Records {
         if let Some(p) = self.protos.get_mut(id) {
             *p = proto;
         }
+        self.pairs = std::sync::OnceLock::new();
         self
     }
 
@@ -526,6 +593,69 @@ impl Records {
     /// The protocols of the messages, by name, each once.
     pub fn protocols(&self) -> Vec<&str> {
         self.present.iter().map(|&p| self.protos[p].name()).collect()
+    }
+
+    /// Field `k` of [`PAIR_FIELDS`] for message `line`.
+    fn pair_field(&self, line: LineNo, k: usize) -> Option<FieldValue<'_>> {
+        let p = self.pairs.get_or_init(|| self.find_pairs()).get(&line)?;
+        Some(match k {
+            0 => FieldValue::F64(p.rt?),
+            1 => FieldValue::U64(p.pending?.into()),
+            2 => FieldValue::Str(p.answered.as_ref()?.as_bytes().into()),
+            _ => FieldValue::U64(p.partner? + 1),
+        })
+    }
+
+    /// Requests and their answers, in the order of the lines: a request
+    /// waits for answers with its key until its last one; another request
+    /// with the same key before then replaces it (the first reads
+    /// `answered == none`).
+    fn find_pairs(&self) -> std::collections::HashMap<LineNo, Paired> {
+        use std::collections::HashMap;
+        let mut out: HashMap<LineNo, Paired> = HashMap::new();
+        if !self.present.iter().any(|&p| self.protos[p].pairs()) {
+            return out;
+        }
+        // (protocol, key) → (the request's line, its time in µs, answers so far)
+        let mut open: HashMap<(ProtoId, Vec<u8>), (LineNo, i64, u32)> = HashMap::new();
+        for line in 0..self.line_count() {
+            let Some((p, msg, at)) = self.msg(line) else { continue };
+            let proto = &self.protos[p];
+            if !proto.pairs() {
+                continue;
+            }
+            let Some(role) = proto.pair_role(msg, &at) else { continue };
+            // In µs: seconds since 1970 as an f64 blur the milliseconds.
+            let t = i64::from(at.secs) * 1_000_000 + i64::from(at.usecs);
+            match role.answer {
+                None => {
+                    if let Some((old, ..)) = open.insert((p, role.key), (line, t, 0)) {
+                        out.entry(old).or_default().answered = Some("none".into());
+                    }
+                }
+                Some(a) => {
+                    let key = (p, role.key);
+                    let Some(o) = open.get_mut(&key) else { continue };
+                    let (request, asked, before) = *o;
+                    let e = out.entry(line).or_default();
+                    e.partner = Some(request);
+                    e.rt = Some((t - asked) as f64 / 1000.0);
+                    if a.last {
+                        e.pending = Some(before);
+                        open.remove(&key);
+                        let r = out.entry(request).or_default();
+                        r.partner = Some(line);
+                        r.answered = Some(a.outcome.unwrap_or_else(|| "answered".into()));
+                    } else {
+                        o.2 += 1;
+                    }
+                }
+            }
+        }
+        for (line, ..) in open.into_values() {
+            out.entry(line).or_default().answered = Some("none".into());
+        }
+        out
     }
 
     /// Field `k` of [`NET_FIELDS`] for message `line`.
@@ -731,6 +861,11 @@ impl LogSource for Records {
         {
             return self.net_field(line, id - first);
         }
+        if let Some(first) = self.view.pair
+            && (first..first + PAIR_FIELDS.len()).contains(&id)
+        {
+            return self.pair_field(line, id - first);
+        }
         let own = (*self.view.fields.get(p)?.get(id)?)?;
         proto.field(msg, &at, own)
     }
@@ -738,6 +873,11 @@ impl LogSource for Records {
     fn supplied_level(&self, line: LineNo) -> Option<Option<Level>> {
         let (p, msg, at) = self.msg(line)?;
         Some(self.protos[p].level(msg, &at))
+    }
+
+    fn paired(&self, line: LineNo) -> Option<LineNo> {
+        self.view.pair?;
+        self.pairs.get_or_init(|| self.find_pairs()).get(&line)?.partner
     }
 
     fn time(&self, line: LineNo) -> Option<f64> {

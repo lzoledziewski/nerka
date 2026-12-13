@@ -1541,6 +1541,7 @@ impl<'d, 'm> Eval<'d, 'm> {
                 _ => Val::Null,
             },
             CExpr::ToInt(a) => self.eval(a)?.as_i64().map_or(Val::Null, Val::Int),
+            CExpr::ToEnum(a, id) => self.eval(a)?.as_i64().map_or(Val::Null, |v| Val::Enum(v, *id)),
             CExpr::Unary(op, a) => {
                 let v = self.eval(a)?;
                 match (op, v) {
@@ -1810,6 +1811,7 @@ impl<'d, 'm> Eval<'d, 'm> {
                 }
             }
             Fast::ToInt(a) => self.fast(a, id)?.as_i64().map_or(Val::Null, Val::Int),
+            Fast::ToEnum(a, e) => self.fast(a, id)?.as_i64().map_or(Val::Null, |v| Val::Enum(v, *e)),
             Fast::Unary(op, a) => {
                 let v = self.fast(a, id)?;
                 match (op, v) {

@@ -13,7 +13,7 @@ mod run;
 pub mod template;
 pub mod yaml;
 
-use super::{FrameLen, NO_CHANNEL, Origin, Protocol};
+use super::{Answer, FrameLen, NO_CHANNEL, Origin, PairRole, Protocol};
 use crate::event::{FieldDef, FieldId, FieldKind, FieldValue, Level};
 use crate::input::ColumnDef;
 use crate::input::capture::route::Match;
@@ -63,6 +63,21 @@ pub struct KsyProtocol {
     cells: Vec<Cell>,
     /// Which UDP datagrams are its messages, by default (`match:`).
     routes: Vec<Match>,
+    /// Its requests and their answers (`pair:`).
+    pairing: Option<Pairing>,
+}
+
+/// `pair:`: which messages are requests and which answers, and the key
+/// they share.
+struct Pairing {
+    request_if: CExpr,
+    request_key: CExpr,
+    answer_if: CExpr,
+    answer_key: CExpr,
+    /// An answer that ends its request (none: every one).
+    last: Option<CExpr>,
+    /// What an answer says of its request.
+    outcome: Option<Spec>,
 }
 
 /// A definition's length expression that can't be read from this many
@@ -111,7 +126,9 @@ impl KsyProtocol {
         let mut bind = |src: &Src| binder.bind_root(&mut def, src);
         let n = as_map(nerka, "-nerka")?;
         for (k, _) in n {
-            if !["name", "framing", "fields", "level", "uptime", "columns", "match", "doc"].contains(&k.text.as_str()) {
+            if !["name", "framing", "fields", "level", "uptime", "columns", "match", "pair", "doc"]
+                .contains(&k.text.as_str())
+            {
                 return Err(err(k.line, k.col, format!("`{}` isn't read in -nerka", k.text)));
             }
         }
@@ -295,7 +312,74 @@ impl KsyProtocol {
                 routes.push(rule);
             }
         }
-        Ok(KsyProtocol { name, def, framing, schema, fields, level, level_names, uptime, columns, cells, routes })
+        let pairing = match get("pair") {
+            None => None,
+            Some(node) => {
+                let m = as_map(node, "pair")?;
+                if let Some((k, _)) = m.iter().find(|(k, _)| k.text != "request" && k.text != "answer") {
+                    return Err(err(k.line, k.col, format!("`{}` isn't read in pair (request, answer)", k.text)));
+                }
+                let side = |name: &str, keys: &[&str]| -> Result<&[(yaml::Key, Node)], KsyError> {
+                    let (_, v) = m
+                        .iter()
+                        .find(|(k, _)| k.text == name)
+                        .ok_or_else(|| err(node.line, node.col, format!("pair needs `{name}`")))?;
+                    let sm = as_map(v, name)?;
+                    if let Some((k, _)) = sm.iter().find(|(k, _)| !keys.contains(&k.text.as_str())) {
+                        return Err(err(
+                            k.line,
+                            k.col,
+                            format!("`{}` isn't read in {name} ({})", k.text, keys.join(", ")),
+                        ));
+                    }
+                    for need in ["if", "key"] {
+                        if !sm.iter().any(|(k, _)| k.text == need) {
+                            return Err(err(v.line, v.col, format!("{name} needs `{need}`")));
+                        }
+                    }
+                    Ok(sm)
+                };
+                let req = side("request", &["if", "key"])?;
+                let ans = side("answer", &["if", "key", "last", "outcome"])?;
+                let find =
+                    |m: &[(yaml::Key, Node)], key: &str| m.iter().find(|(k, _)| k.text == key).map(|(_, v)| v.clone());
+                let mut expr = |n: &Node, what: &str| -> Result<CExpr, KsyError> { Ok(bind(&as_expr(n, what)?)?.0) };
+                let request_if = expr(&find(req, "if").expect("checked"), "if")?;
+                let request_key = expr(&find(req, "key").expect("checked"), "key")?;
+                let answer_if = expr(&find(ans, "if").expect("checked"), "if")?;
+                let answer_key = expr(&find(ans, "key").expect("checked"), "key")?;
+                let last = find(ans, "last").map(|n| expr(&n, "last")).transpose()?;
+                let outcome = find(ans, "outcome").map(|n| spec(&n, &mut bind, &[]).map(|s| s.0)).transpose()?;
+                if let (Some(fs), Some(f)) =
+                    (get("fields"), schema.iter().find(|f| super::PAIR_FIELDS.iter().any(|p| p.name == f.name)))
+                {
+                    let at = as_map(fs, "fields")?
+                        .iter()
+                        .find(|(k, _)| k.text == f.name)
+                        .map_or((fs.line, fs.col), |(k, _)| (k.line, k.col));
+                    return Err(err(
+                        at.0,
+                        at.1,
+                        format!("`{}` is a field pairing adds (rt, pending, answered, pair)", f.name),
+                    ));
+                }
+                Some(Pairing { request_if, request_key, answer_if, answer_key, last, outcome })
+            }
+        };
+        Ok(KsyProtocol {
+            name,
+            def,
+            framing,
+            schema,
+            fields,
+            level,
+            level_names,
+            uptime,
+            columns,
+            cells,
+            routes,
+            pairing,
+        })
     }
 
     /// Read a definition file.
@@ -651,6 +735,41 @@ impl Protocol for KsyProtocol {
 
     fn uptime(&self, msg: &[u8], at: &Origin<'_>) -> Option<f64> {
         eval_spec(&self.reader(msg, at), self.uptime.as_ref()?).as_f64()
+    }
+
+    fn pairs(&self) -> bool {
+        self.pairing.is_some()
+    }
+
+    fn pair_role(&self, msg: &[u8], at: &Origin<'_>) -> Option<PairRole> {
+        let p = self.pairing.as_ref()?;
+        let e = self.reader(msg, at);
+        let holds = |c: &CExpr| e.eval(c).is_ok_and(|v| v.truthy());
+        let key = |k: &CExpr| -> Option<Vec<u8>> {
+            let v = e.eval(k).ok()?;
+            if v == Val::Null {
+                return None;
+            }
+            let mut out = Vec::new();
+            e.text(&v, &Fmt::Plain, None, &mut out);
+            Some(out)
+        };
+        if holds(&p.request_if) {
+            return Some(PairRole { key: key(&p.request_key)?, answer: None });
+        }
+        if !holds(&p.answer_if) {
+            return None;
+        }
+        let outcome = p.outcome.as_ref().and_then(|s| {
+            let v = eval_spec(&e, s);
+            (v != Val::Null).then(|| {
+                let mut out = Vec::new();
+                write_spec_val(&e, s, &v, &mut out);
+                String::from_utf8_lossy(&out).into_owned()
+            })
+        });
+        let last = p.last.as_ref().is_none_or(holds);
+        Some(PairRole { key: key(&p.answer_key)?, answer: Some(Answer { last, outcome }) })
     }
 }
 

@@ -14,7 +14,11 @@ pub(crate) struct LineDetail {
     /// The tab's signals on this line (filled by the tab every frame:
     /// values appear once their events are collected).
     pub(crate) signals: Vec<LineSignal>,
-    /// A line the window asks to go to (an event that set a state).
+    /// The line paired with it: a request's answer, an answer's request
+    /// ([`LogSource::paired`]).
+    pub(crate) paired: Option<LineNo>,
+    /// A line the window asks to go to (an event that set a state, the
+    /// paired line).
     pub(crate) goto: Option<LineNo>,
     /// ↑ / ↓ pressed over the window: step to the next (true) or previous
     /// line of the view it follows.
@@ -232,6 +236,7 @@ impl LineDetail {
             fields,
             wrap: true,
             signals: Vec::new(),
+            paired: file.paired(line),
             goto: None,
             step: None,
             in_hits: false,
@@ -300,6 +305,20 @@ impl LineDetail {
                         if ui.checkbox(&mut all, format!("Fields ({})", self.fields.len())).on_hover_text(tip).changed()
                         {
                             ctx.data_mut(|d| d.insert_temp(id, all));
+                        }
+                    }
+                    if let Some(p) = self.paired {
+                        // A request's answer is after it, an answer's request before.
+                        let (text, tip) = if p > self.line {
+                            (
+                                format!("↓ its answer, line {}", p + 1),
+                                "The last answer to this request. Click to go there.",
+                            )
+                        } else {
+                            (format!("↑ its request, line {}", p + 1), "The request this answers. Click to go there.")
+                        };
+                        if ui.link(text).on_hover_text(tip).clicked() {
+                            self.goto = Some(p);
                         }
                     }
                     let lines = msg.lines().count().max(1);

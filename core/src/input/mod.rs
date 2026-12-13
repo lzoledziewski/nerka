@@ -675,6 +675,13 @@ pub trait LogSource: Send + Sync {
         None
     }
 
+    /// The line paired with `line`: a request's last answer, or an
+    /// answer's request (a protocol definition's `pair:`;
+    /// [`crate::input::proto::PAIR_FIELDS`]).
+    fn paired(&self, _line: LineNo) -> Option<LineNo> {
+        None
+    }
+
     /// The line of its own file `line` is (a record: its first line), from
     /// 0, in a view of several files or sorted by time too: `@line`
     /// (owner, 2026-11-25).
