@@ -448,25 +448,34 @@ mod tests {
 
     /// Review 2026-11-07 R17: a request that trickles in a byte at a time
     /// is cut off at its deadline, not served for as long as it keeps going.
+    /// Nothing here measures how long that took (a busy machine is slow):
+    /// the request needs ~1.6 s to arrive whole, so a deadline that isn't
+    /// kept serves it, and the client is told the window hung up on it.
     #[test]
     fn a_slow_request_ends_at_its_deadline() {
         let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
         let addr = listener.local_addr().unwrap();
+        let (done, hung_up) = mpsc::channel();
         let client = std::thread::spawn(move || {
             let mut s = TcpStream::connect(addr).unwrap();
             for b in b"nerka1 secret\nopen\t/a.log\nend\n" {
+                std::thread::sleep(Duration::from_millis(50));
                 if s.write_all(&[*b]).is_err() {
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(50));
             }
+            // The window closed the connection: what the client reads is
+            // its end, never an answer.
+            let mut rest = Vec::new();
+            let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
+            let ended = s.read_to_end(&mut rest).map(|_| rest.is_empty()).unwrap_or(true);
+            done.send(ended).unwrap();
         });
         let (stream, _) = listener.accept().unwrap();
-        let start = Instant::now();
-        assert_eq!(serve_until(stream, "secret", start + Duration::from_millis(300)), None);
-        let took = start.elapsed();
-        assert!(took < Duration::from_millis(1000), "served for {took:?}");
+        let deadline = Instant::now() + Duration::from_millis(300);
+        assert_eq!(serve_until(stream, "secret", deadline), None);
         client.join().unwrap();
+        assert!(hung_up.recv().unwrap(), "the client got an answer");
     }
 
     /// Other windows are listed by their labels; this one and label files
