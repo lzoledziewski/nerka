@@ -42,7 +42,7 @@ needs:
 - [docs/dev/gui-decisions.md](docs/dev/gui-decisions.md) and [docs/dev/features.md](docs/dev/features.md): the decisions behind the GUI and the features.
 - [docs/dev/architecture-analysis.md](docs/dev/architecture-analysis.md): architecture and the [original spec](docs/dev/nerka_architecture_implementation_spec_v_0.md).
 - Designs: [search manager](docs/dev/search-manager.md), [search modes](docs/dev/search-modes.md), [sources and signals](docs/dev/sources-and-signals.md), [protocol definitions](docs/dev/protocol-definitions.md), [lifecycles](docs/dev/lifecycles.md), [checks](docs/dev/checks.md), [bundles](docs/dev/bundles.md), [text profiles](docs/dev/text-profiles.md) (not built).
-- [docs/dev/history.md](docs/dev/history.md): the dated log; reviews in [docs/dev/review/](docs/dev/review/).
+- [docs/dev/history.md](docs/dev/history.md): what each release changed; reviews in [docs/dev/review/](docs/dev/review/).
 
 ## Rules of the code base
 
