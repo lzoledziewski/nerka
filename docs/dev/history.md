@@ -16,6 +16,9 @@ in `features.md`, `gui-decisions.md` and the design docs.
   the level), empty on messages that aren't log messages; the `type`
   field is unchanged. The line window's Fields list `level` first, in
   every format.
+- Auto mode reads a lower-case `and`, `or`, `not` next to a query part
+  as an operator (`level >= ERROR and apid == NAV`); between plain words
+  they stay part of the phrase (`error and timeout`).
 
 ## 0.4.1-alpha.1 (2026-12-12, pre-release)
 

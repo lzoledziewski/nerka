@@ -147,7 +147,8 @@ both:
 | `level >= ERROR` | query `level >= ERROR` |
 | `timeout AND level >= WARN` | query `"timeout" AND level >= WARN` |
 | `NOT healthcheck` | query `NOT "healthcheck"` |
-| `error and timeout` | text `error and timeout` (only upper-case `AND`, `OR`, `NOT` are operators) |
+| `error and timeout` | text `error and timeout` (between plain words, lower-case `and`, `or`, `not` are words) |
+| `level >= ERROR and timeout` | query `level >= ERROR and "timeout"` (next to a query part they are operators) |
 | `[ERROR] disk full` | text (`[` isn't part of a query) |
 | `apid == NAV` on a text log | text (a text log has no field `apid`; the preview says so) |
 

@@ -5,7 +5,8 @@
 //!
 //! A word is part of a phrase unless it's a field (followed by an
 //! operator), a value (after an operator) or an upper-case `AND` / `OR` /
-//! `NOT`. Each run of phrase words becomes one `"…"` (or `/…/i` with ignore
+//! `NOT`; a lower-case one is an operator next to a query part
+//! ([`keyword_words`]). Each run of phrase words becomes one `"…"` (or `/…/i` with ignore
 //! case), spanning the words exactly as typed. A phrase that is just the
 //! word `bookmark` is the field when the box holds more than it
 //! (`level >= ERROR OR bookmark`); alone it is text.
@@ -39,6 +40,49 @@ pub enum Plain {
     Regex { pattern: String, ignore_case: bool },
 }
 
+/// Which tokens are words that may be part of a phrase. Upper-case `AND`,
+/// `OR`, `NOT` (and `&&`, `||`, `!`) are always operators. A lower-case or
+/// mixed-case one is an operator next to a query part, so
+/// `level >= ERROR and apid == NAV` is a query while `error and timeout`
+/// stays a phrase: `and` / `or` with a query part on either side, `not`
+/// with one after it or after an `and` / `or` that is an operator
+/// (`timeout and not level >= WARN`, `level >= ERROR and not found`). A
+/// query part is anything but a phrase word: a field and its value, a
+/// quoted string, a regex, a signal, a bracket, an operator.
+fn keyword_words(src: &str, toks: &[(Tok, std::ops::Range<usize>)], is_op: impl Fn(usize) -> bool) -> Vec<bool> {
+    let soft = |i: usize| {
+        matches!(toks[i].0, Tok::And | Tok::Or | Tok::Not) && {
+            let s = &src[toks[i].1.clone()];
+            s.chars().all(char::is_alphabetic) && s != s.to_ascii_uppercase()
+        }
+    };
+    let mut word: Vec<bool> = (0..toks.len()).map(|i| matches!(toks[i].0, Tok::Word(_)) || soft(i)).collect();
+    // A keyword turned operator can make its neighbour one (`and not`):
+    // repeat until nothing changes.
+    loop {
+        let plain = |w: &[bool], j: usize| w[j] && !is_op(j + 1) && !(j > 0 && is_op(j - 1));
+        let mut changed = false;
+        for i in 0..toks.len() {
+            if !(soft(i) && word[i]) {
+                continue;
+            }
+            let next = i + 1 < toks.len() && !plain(&word, i + 1);
+            let prev = i > 0 && !plain(&word, i - 1);
+            let operator = match toks[i].0 {
+                Tok::Not => next || (prev && matches!(toks[i - 1].0, Tok::And | Tok::Or)),
+                _ => next || prev,
+            };
+            if operator {
+                word[i] = false;
+                changed = true;
+            }
+        }
+        if !changed {
+            return word;
+        }
+    }
+}
+
 /// Read `src` as Auto does, phrases literal. `ignore_case` applies to the
 /// phrases; `schema` is the open source's fields (a query must compile for
 /// it).
@@ -62,18 +106,9 @@ pub fn read_auto_in(src: &str, phrases: &MatcherOptions, schema: &[FieldDef], si
         Ok(t) => t,
         Err(err) => return AutoRead::NotQuery { text, err },
     };
-    // In Auto only upper-case keywords are operators: "error and timeout"
-    // is a phrase.
-    let word = |i: usize| match &toks[i].0 {
-        Tok::Word(_) => true,
-        Tok::And | Tok::Or | Tok::Not => {
-            let s = &src[toks[i].1.clone()];
-            s.chars().all(char::is_alphabetic) && s != s.to_ascii_uppercase()
-        }
-        _ => false,
-    };
     let is_op = |i: usize| matches!(toks.get(i), Some((Tok::Op(_), _)));
-    let phrase_word = |i: usize| word(i) && !is_op(i + 1) && !(i > 0 && is_op(i - 1));
+    let word = keyword_words(src, &toks, is_op);
+    let phrase_word = |i: usize| word[i] && !is_op(i + 1) && !(i > 0 && is_op(i - 1));
 
     let options = MatcherOptions { invert: false, ..phrases.clone() };
     let mut nfd = String::with_capacity(src.len() + 8);
@@ -185,6 +220,31 @@ mod tests {
         );
         // A phrase in double quotes or a regex is written out: kept as is.
         assert_eq!(read("\"a b\" OR c").unwrap(), "\"a b\" OR \"c\"");
+    }
+
+    #[test]
+    fn lower_case_keywords_are_operators_next_to_query_parts() {
+        let fields = [FieldDef::new("apid", FieldKind::Str, false), FieldDef::new("ctid", FieldKind::Str, false)];
+        let read = |src: &str| read_with(src, false, &fields);
+        assert_eq!(read("level >= ERROR and apid == NAV").unwrap(), "level >= ERROR and apid == NAV");
+        assert_eq!(read("level >= ERROR or apid == NAV").unwrap(), "level >= ERROR or apid == NAV");
+        assert_eq!(read("timeout and level >= WARN").unwrap(), "\"timeout\" and level >= WARN");
+        assert_eq!(read("level >= WARN And timeout").unwrap(), "level >= WARN And \"timeout\"");
+        assert_eq!(read("not level >= WARN").unwrap(), "not level >= WARN");
+        assert_eq!(read("timeout and not level >= WARN").unwrap(), "\"timeout\" and not level >= WARN");
+        // `not` after an operator `and` is one too.
+        assert_eq!(read("level >= ERROR and not found").unwrap(), "level >= ERROR and not \"found\"");
+        assert_eq!(read("\"disk full\" or timeout").unwrap(), "\"disk full\" or \"timeout\"");
+        assert_eq!(read("/SSL/i or cert expired").unwrap(), "/SSL/i or \"cert expired\"");
+        assert_eq!(read("error and (a OR b)").unwrap(), "\"error\" and (\"a\" OR \"b\")");
+        // Between phrase words they stay words.
+        assert_eq!(read("error and timeout"), text("error and timeout"));
+        assert_eq!(read("not found or gone"), text("not found or gone"));
+        assert_eq!(read("Not found").unwrap_err().0, "Not found");
+        assert_eq!(
+            read("connection or service not found AND level >= WARN").unwrap(),
+            "\"connection or service not found\" AND level >= WARN"
+        );
     }
 
     #[test]
