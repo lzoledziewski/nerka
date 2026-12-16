@@ -155,7 +155,10 @@ impl Filter {
     /// can't run on the lines of a [reordered](LogSource::reordered)
     /// source's inner one.
     pub fn uses_rows(&self) -> bool {
-        matches!(self, Filter::Query(q) if q.uses_bookmarks() || !q.signal_names().is_empty() || q.uses_windows())
+        matches!(self, Filter::Query(q) if q.uses_bookmarks()
+            || !q.signal_names().is_empty()
+            || q.uses_windows()
+            || q.uses_firsts())
     }
 
     /// Progress units [`Self::prepare`] has to do.
@@ -235,9 +238,11 @@ pub fn search(source: &dyn LogSource, filter: &Filter, progress: &Progress) -> R
 /// The parts of a source made of several that `filter` can run on one by
 /// one: not when it uses bookmarks, which are the view's rows (a part's
 /// own line numbers would find another file's bookmarks; review
-/// 2026-11-28). Signals map a part's lines to the view themselves.
+/// 2026-11-28), nor `first(…)`, whose lines are the view's rows too.
+/// Signals map a part's lines to the view themselves.
 fn parts_of<'a>(source: &'a dyn LogSource, filter: &Filter) -> Option<Vec<crate::input::Part<'a>>> {
-    source.parts().filter(|_| !filter.uses_bookmarks())
+    let by_rows = matches!(filter, Filter::Query(q) if q.uses_firsts());
+    source.parts().filter(|_| !filter.uses_bookmarks() && !by_rows)
 }
 
 /// Can `filter` (bound) take the buffer-scan fast path on `source` (on
@@ -858,6 +863,45 @@ last
         assert_eq!(run_on(&both, &sq("@gear != D", &sig)), [2, 3, 4]);
         assert_eq!(run_on(&both, &sq("/gear/ AND @gear.changed", &sig)), [0, 3]);
         assert_eq!(run_on(&both, &sq("@gear.event", &sig)), [0, 3]);
+    }
+
+    #[test]
+    fn the_first_line_per_file_or_lifecycle() {
+        let part =
+            |name, text: &str| -> Box<dyn LogSource> { Box::new(TextFile::from_bytes(name, text.as_bytes().to_vec())) };
+        let a = "boot\nver 1.2\nver 1.2\nreset\nx\nver 1.2\n";
+        let both = crate::input::concat::Concat::new(vec![part("a", a), part("b", "ver 1.3\ny\nver 1.3\n")]).unwrap();
+        let none = crate::Signals::default();
+        // Per file of the view.
+        assert_eq!(run_on(&both, &sq("first(/ver/)", &none)), [1, 6]);
+        assert_eq!(run_on(&both, &sq("/ver/ AND NOT first(/ver/)", &none)), [2, 5, 8]);
+        assert_eq!(run_on(&both, &sq("first(/ver/) OR /boot|reset/", &none)), [0, 1, 3, 6]);
+        assert_eq!(run_on(&both, &sq("first(/nothing/)", &none)), Vec::<LineNo>::new());
+        assert_eq!(run_on(&TextFile::from_bytes("t", a.as_bytes().to_vec()), &sq("first(/ver/)", &none)), [1]);
+        // Per run of a lifecycle; `@run` names it too. A run goes on into
+        // the next file until another starts, and lines before the first
+        // run are in none.
+        let sig = signals(&["lifecycle run: lines /boot|reset/; start /boot|reset/"]);
+        assert_eq!(run_on(&both, &sq("first(/ver/, run)", &sig)), [1, 5]);
+        assert_eq!(run_on(&both, &sq("first(/ver/, @run)", &sig)), [1, 5]);
+        let late = crate::input::concat::Concat::new(vec![part("c", "ver 0.9\nboot\nver 1.0\n")]).unwrap();
+        assert_eq!(run_on(&late, &sq("first(/ver/, run)", &sig)), [2]);
+        // Nested.
+        assert_eq!(run_on(&both, &sq("first(first(/ver/) AND /1.3/)", &none)), [6]);
+    }
+
+    #[test]
+    fn first_on_a_view_sorted_by_time() {
+        let part = |rows: Vec<(Option<f64>, &'static str)>| -> Box<dyn LogSource> { Box::new(Timed(rows)) };
+        let inner = crate::input::concat::Concat::new(vec![
+            part(vec![(Some(5.0), "ver a"), (Some(20.0), "ver a")]),
+            part(vec![(Some(1.0), "ver b"), (Some(10.0), "ver b")]),
+        ])
+        .unwrap();
+        let merged = crate::input::merged::Merged::new(inner, &Progress::new()).unwrap();
+        // Rows by time: ver b (1), ver a (5), ver b (10), ver a (20).
+        let f = sq("first(/ver/)", &crate::Signals::default());
+        assert_eq!(run_on(&merged, &f), [0, 1]);
     }
 
     #[test]

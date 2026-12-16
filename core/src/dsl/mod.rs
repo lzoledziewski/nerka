@@ -146,6 +146,8 @@ pub enum Cond {
     Bookmark(BookmarkCond),
     /// `before(…)`, `after(…)`, `around(…)`, `window(…)`.
     Window(WindowCond),
+    /// `first(…)`.
+    First(FirstCond),
 }
 
 /// `before(DUR, X)`, `after(DUR, X)`, `around(DUR, DUR, X)`,
@@ -209,6 +211,98 @@ fn windows(mut times: Vec<f64>, back: f64, ahead: f64) -> Vec<(f64, f64)> {
         }
     }
     out
+}
+
+/// `first(X)`, `first(X, LIFECYCLE)`: the first line `inner` keeps in each
+/// file of the view, or in each run of a lifecycle (lines before its first
+/// run are in none).
+#[derive(Debug, Clone)]
+pub struct FirstCond {
+    pub inner: Box<Expr>,
+    /// `inner` as written.
+    pub inner_src: String,
+    /// Byte offset of the word in the query.
+    pub pos: usize,
+    /// The lifecycle's name (lower case) and its offset, if one is given.
+    pub life: Option<(String, usize)>,
+    /// Set by [`Query::with_signals`]: the lifecycle named.
+    pub def: Option<Arc<SignalDef>>,
+    /// The lines kept (rows of the view), ascending, set by
+    /// [`Query::prepare`]; without them no line is kept.
+    pub lines: Option<Arc<Vec<LineNo>>>,
+}
+
+impl FirstCond {
+    fn eval(&self, line: LineNo) -> bool {
+        self.lines.as_ref().is_some_and(|l| l.binary_search(&line).is_ok())
+    }
+
+    /// `inner` as a query of its own.
+    fn query(&self) -> Query {
+        Query { expr: (*self.inner).clone(), source: self.inner_src.clone() }
+    }
+
+    fn attach(&mut self, signals: &Signals) -> Result<(), DslError> {
+        self.inner.attach(signals)?;
+        let Some((name, pos)) = &self.life else { return Ok(()) };
+        match signals.get(name) {
+            Some(def) if def.as_lifecycle().is_some() => {
+                self.def = Some(def.clone());
+                Ok(())
+            }
+            _ => {
+                let names: Vec<&str> = signals.lifecycles().map(|l| l.name()).collect();
+                let known = if names.is_empty() {
+                    "no lifecycles are defined".to_owned()
+                } else {
+                    format!("lifecycles: {}", names.join(", "))
+                };
+                Err(DslError { msg: format!("'{name}' isn't a lifecycle ({known})"), pos: *pos })
+            }
+        }
+    }
+
+    /// Its lines in `source`: `inner`'s (one pass), the first of each file
+    /// or lifecycle run.
+    fn prepare(&mut self, source: &dyn LogSource, progress: &Progress) -> crate::Result<()> {
+        let life = match (&self.life, &self.def) {
+            (None, _) => None,
+            (Some(_), Some(def)) => {
+                let def = def.as_lifecycle().expect("attached as a lifecycle");
+                Some(def.lifecycles(source, progress)?)
+            }
+            // Not attached: no line is kept.
+            (Some(_), None) => {
+                self.lines = Some(Arc::new(Vec::new()));
+                return Ok(());
+            }
+        };
+        let filter = crate::Filter::Query(self.query()).prepare(source, progress)?;
+        let lines = crate::engine::search::scan(source, &filter, progress)?;
+        // The view's files: a view sorted by time maps its rows to the
+        // files' lines.
+        let reorder = source.reordered();
+        let files = reorder.as_ref().map_or_else(|| source.part_files(), |r| r.inner.part_files());
+        let file_of = |row: LineNo| {
+            let line = reorder.as_ref().map_or(row, |r| r.line_of[row as usize]);
+            files.partition_point(|f| f.0 <= line).saturating_sub(1)
+        };
+        let mut seen = std::collections::HashSet::new();
+        let kept = (lines.into_iter())
+            .filter(|&row| {
+                let group = match &life {
+                    Some(l) => match l.at(row) {
+                        Some((i, _)) => i,
+                        None => return false,
+                    },
+                    None => file_of(row),
+                };
+                seen.insert(group)
+            })
+            .collect();
+        self.lines = Some(Arc::new(kept));
+        Ok(())
+    }
 }
 
 /// `bookmark` alone (`test` is [`FieldTest::Any`]), `==` / `!=` on the
@@ -334,6 +428,7 @@ impl Expr {
             Expr::Cond(Cond::Signal(s)) => s.eval(ev),
             Expr::Cond(Cond::Bookmark(b)) => b.eval(ev.line()),
             Expr::Cond(Cond::Window(w)) => w.eval(ev),
+            Expr::Cond(Cond::First(f)) => f.eval(ev.line()),
         }
     }
 
@@ -347,6 +442,16 @@ impl Expr {
                 w.inner.bind(schema)?;
                 let inner = std::mem::replace(&mut *w.inner, Expr::And(Vec::new()));
                 *w.inner = inner.optimize();
+                Ok(())
+            }
+            Expr::Cond(Cond::First(f)) => {
+                if let (Some((name, pos)), None) = (&f.life, &f.def) {
+                    let msg = format!("'{name}' isn't a lifecycle (no lifecycles are defined)");
+                    return Err(DslError { msg, pos: *pos });
+                }
+                f.inner.bind(schema)?;
+                let inner = std::mem::replace(&mut *f.inner, Expr::And(Vec::new()));
+                *f.inner = inner.optimize();
                 Ok(())
             }
             Expr::Cond(Cond::Signal(s)) => {
@@ -376,6 +481,7 @@ impl Expr {
             Expr::Not(x) => x.attach(signals),
             Expr::Cond(Cond::Signal(s)) => s.attach(signals),
             Expr::Cond(Cond::Window(w)) => w.inner.attach(signals),
+            Expr::Cond(Cond::First(f)) => f.attach(signals),
             Expr::Cond(_) => Ok(()),
         }
     }
@@ -389,6 +495,7 @@ impl Expr {
                 Expr::Not(x) => walk(x, out),
                 Expr::Cond(Cond::Field(f)) if !out.contains(&f.name) => out.push(f.name.clone()),
                 Expr::Cond(Cond::Window(w)) => walk(&w.inner, out),
+                Expr::Cond(Cond::First(f)) => walk(&f.inner, out),
                 Expr::Cond(_) => {}
             }
         }
@@ -417,6 +524,8 @@ impl Expr {
             Expr::Cond(Cond::Signal(_)) => 3,
             // A lookup in its windows (found beforehand).
             Expr::Cond(Cond::Window(_)) => 3,
+            // A lookup in its lines (found beforehand).
+            Expr::Cond(Cond::First(_)) => 3,
             Expr::Not(x) => x.cost(),
             Expr::And(xs) | Expr::Or(xs) => xs.iter().map(Expr::cost).sum(),
         }
@@ -799,6 +908,7 @@ impl Query {
                 Expr::Not(x) => walk(x, marks),
                 Expr::Cond(Cond::Bookmark(b)) => b.marks = Some(marks.clone()),
                 Expr::Cond(Cond::Window(w)) => walk(&mut w.inner, marks),
+                Expr::Cond(Cond::First(f)) => walk(&mut f.inner, marks),
                 Expr::Cond(_) => {}
             }
         }
@@ -814,6 +924,7 @@ impl Query {
                 Expr::And(xs) | Expr::Or(xs) => xs.iter().any(walk),
                 Expr::Not(x) => walk(x),
                 Expr::Cond(Cond::Window(w)) => walk(&w.inner),
+                Expr::Cond(Cond::First(f)) => walk(&f.inner),
                 Expr::Cond(c) => matches!(c, Cond::Bookmark(_)),
             }
         }
@@ -842,6 +953,7 @@ impl Query {
                     Ok(())
                 }
                 Expr::Cond(Cond::Window(w)) => w.prepare(source, progress),
+                Expr::Cond(Cond::First(f)) => f.prepare(source, progress),
                 Expr::Cond(_) => Ok(()),
             }
         }
@@ -861,6 +973,9 @@ impl Query {
                 }
                 Expr::Cond(Cond::Window(w)) => {
                     walk(&w.inner, source, seen) + crate::engine::search::work(source, &crate::Filter::Query(w.query()))
+                }
+                Expr::Cond(Cond::First(f)) => {
+                    walk(&f.inner, source, seen) + crate::engine::search::work(source, &crate::Filter::Query(f.query()))
                 }
                 Expr::Cond(_) => 0,
             }
@@ -903,12 +1018,27 @@ impl Query {
                 Expr::Not(x) => walk(x, out),
                 Expr::Cond(Cond::Signal(s)) if !out.contains(&s.name) => out.push(s.name.clone()),
                 Expr::Cond(Cond::Window(w)) => walk(&w.inner, out),
+                Expr::Cond(Cond::First(f)) => walk(&f.inner, out),
                 Expr::Cond(_) => {}
             }
         }
         let mut out = Vec::new();
         walk(&self.expr, &mut out);
         out
+    }
+
+    /// Whether the query uses `first(…)`: lines kept by the view's rows
+    /// (its files, a lifecycle's runs), so it runs on the view's rows.
+    pub fn uses_firsts(&self) -> bool {
+        fn walk(e: &Expr) -> bool {
+            match e {
+                Expr::And(xs) | Expr::Or(xs) => xs.iter().any(walk),
+                Expr::Not(x) => walk(x),
+                Expr::Cond(Cond::Window(w)) => walk(&w.inner),
+                Expr::Cond(c) => matches!(c, Cond::First(_)),
+            }
+        }
+        walk(&self.expr)
     }
 
     /// Whether the query uses `before`, `after` or `around`: lines held by
@@ -1120,6 +1250,47 @@ mod tests {
         // A field named `window`, compared: a field.
         const WIN: &[FieldDef] = &[FieldDef::new("window", FieldKind::Str, false)];
         assert!(!Query::compile_for("window == x", WIN).unwrap().uses_windows());
+    }
+
+    #[test]
+    fn first_parses_and_says_where_it_is_wrong() {
+        let f = |s: &str| match q(s).expr() {
+            Expr::Cond(Cond::First(f)) => (f.inner_src.clone(), f.life.clone()),
+            e => panic!("{s}: {e:?}"),
+        };
+        assert_eq!(f("first(/SW version/)"), ("/SW version/".into(), None));
+        assert_eq!(f("FIRST(level >= ERROR OR /x/)"), ("level >= ERROR OR /x/".into(), None));
+        assert!(q("first(/a/) AND NOT /b/").uses_firsts());
+        assert!(!q("before(1s, /a/)").uses_firsts());
+        // The lifecycle: its name, or as its signal.
+        let sig = {
+            let mut s = Signals::default();
+            s.set(SignalDef::parse_spec("lifecycle ecu1: lines /boot/; start /boot/").unwrap());
+            s.set(SignalDef::parse_spec("v=/v=(?<v>\\d+)/").unwrap());
+            s
+        };
+        let life = |s: &str| match Query::compile(s).unwrap().with_signals(&sig).map(|q| q.expr().clone()) {
+            Ok(Expr::Cond(Cond::First(f))) => (f.life.map(|l| l.0), f.def.map(|d| d.name().to_owned())),
+            e => panic!("{s}: {e:?}"),
+        };
+        assert_eq!(life("first(/x/, ecu1)"), (Some("ecu1".into()), Some("ecu1".into())));
+        assert_eq!(life("first(/x/, @ECU1)"), (Some("ecu1".into()), Some("ecu1".into())));
+        let bad = |s: &str, pos: usize, msg: &str| {
+            let e = Query::compile(s).and_then(|q| q.with_signals(&sig)).unwrap_err();
+            assert_eq!((e.pos, e.msg.as_str()), (pos, msg), "{s}");
+        };
+        bad("first(/x/ ecu1)", 10, "expected ',' or ')' but found 'ecu1'");
+        bad("first(/x/, ecu1", 15, "expected ')' but found end of query");
+        bad("first(/x/, 5s)", 11, "'5s' isn't a lifecycle (lifecycles: ecu1)");
+        bad("first(/x/, v)", 11, "'v' isn't a lifecycle (lifecycles: ecu1)");
+        bad("first(/x/, /y/)", 11, "first(X, …) takes a lifecycle's name here, not regex { pat: \"y\", ci: false }");
+        bad("first()", 6, "expected a condition but found ')'");
+        // Without the tab's signals, a lifecycle is unknown when bound.
+        let e = Query::compile("first(/x/, ecu1)").unwrap().bind(&[]).unwrap_err();
+        assert_eq!((e.pos, e.msg.as_str()), (11, "'ecu1' isn't a lifecycle (no lifecycles are defined)"));
+        // A field named `first`, compared: a field.
+        const FIRST: &[FieldDef] = &[FieldDef::new("first", FieldKind::Str, false)];
+        assert!(!Query::compile_for("first == x", FIRST).unwrap().uses_firsts());
     }
 
     #[test]

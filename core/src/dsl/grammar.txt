@@ -12,6 +12,12 @@ primary := "(" expr ")"
          | "outside"                  -- a row outside every record (records
                                          with start= / end=: NOT outside)
          | WINDOW "(" DUR "," [ DUR "," ] expr ")"
+         | first "(" expr [ "," LIFECYCLE ] ")"
+                                      -- the first line expr keeps in each
+                                         file of the view, or in each run
+                                         of LIFECYCLE (its name, or @name;
+                                         lines before its first run are in
+                                         none): first(/SW version/, ecu1)
 WINDOW  := before | after | around    -- around takes two DURs: before
          | window                        and after the line, either one
                                          negative for a window apart from

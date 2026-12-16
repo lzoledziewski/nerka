@@ -136,6 +136,22 @@ bookmark. A window that would end before it starts
 [`filter --before / --after`](cli.md#filter-and-search) print the same with
 the matches marked.
 
+### The first line of each file or lifecycle
+
+```
+first(/SW version/)                  # the first SW version line of each file
+first(/SW version/, ecu1)            # ... of each of ECU1's lifecycles
+first(level >= ERROR, ecu1)          # each boot's first error
+/SW version/ AND NOT first(/SW version/, ecu1)   # the repeats
+```
+
+`first(X)` keeps the first line the inner query keeps in each file of the
+view (in a view sorted by time, each file's earliest). With a
+[lifecycle](lifecycles.md) named (`ecu1` or `@ecu1`), the first in each of
+its runs: a run lasts from its first line to the next one's, across files,
+and lines before the first run are in none. Like a window, the inner query
+runs once over the view before the search.
+
 ## How the boxes read what you type
 
 In the GUI's **Auto** mode (the default), you can type words, a query, or

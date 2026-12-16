@@ -16,6 +16,8 @@ in `features.md`, `gui-decisions.md` and the design docs.
   the level), empty on messages that aren't log messages; the `type`
   field is unchanged. The line window's Fields list `level` first, in
   every format.
+- NFD's `first(X)` and `first(X, LIFECYCLE)`: the first line a query
+  keeps in each file of the view, or in each run of a lifecycle.
 - Auto mode reads a lower-case `and`, `or`, `not` next to a query part
   as an operator (`level >= ERROR and apid == NAV`); between plain words
   they stay part of the phrase (`error and timeout`).

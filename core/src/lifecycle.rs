@@ -728,8 +728,13 @@ impl LifecycleDef {
             Some(q) if q.uses_bookmarks() => Err(crate::Error::Format(NO_BOOKMARKS.into())),
             Some(q) => {
                 let q = q.clone().bind(source.schema())?;
-                // Windows (`before(30s, …)`) are found before the scan.
-                let f = if q.uses_windows() { Filter::Query(q).prepare(source, progress)? } else { Filter::Query(q) };
+                // Windows (`before(30s, …)`) and `first(…)` are found
+                // before the scan.
+                let f = if q.uses_windows() || q.uses_firsts() {
+                    Filter::Query(q).prepare(source, progress)?
+                } else {
+                    Filter::Query(q)
+                };
                 scan(source, &f, progress)
             }
             None => Ok(Vec::new()),

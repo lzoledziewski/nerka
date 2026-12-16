@@ -1,6 +1,6 @@
 //! Lexer + recursive-descent parser for NFD.
 
-use super::{BookmarkCond, CmpOp, Cond, DslError, Expr, FieldCond, FieldTest, SignalCond, WindowCond};
+use super::{BookmarkCond, CmpOp, Cond, DslError, Expr, FieldCond, FieldTest, FirstCond, SignalCond, WindowCond};
 use crate::event::Level;
 use crate::signal::SignalView;
 use regex::bytes::RegexBuilder;
@@ -289,6 +289,9 @@ impl Parser<'_> {
                 if matches!(field, "before" | "after" | "around" | "window") && self.tok == Tok::LParen {
                     return self.window(field, pos);
                 }
+                if field == "first" && self.tok == Tok::LParen {
+                    return self.first(pos);
+                }
                 // `outside` alone: a row outside every record (records with
                 // start= / end=; owner, 2026-11-25: `NOT outside` hides them).
                 if field == "outside" && !matches!(self.tok, Tok::Op(_)) {
@@ -382,6 +385,38 @@ impl Parser<'_> {
             inner_src: self.lex.s[start..end].trim().to_owned(),
             pos,
             spans: None,
+        })))
+    }
+
+    /// `first(expr)`, `first(expr, LIFECYCLE)`; the current token is the
+    /// `(`.
+    fn first(&mut self, pos: usize) -> Result<Expr, DslError> {
+        self.bump()?;
+        let start = self.pos;
+        let inner = self.or()?;
+        let end = self.pos;
+        let mut life = None;
+        if self.tok == Tok::Comma {
+            self.bump()?;
+            let at = self.pos;
+            life = Some(match self.bump()? {
+                Tok::Word(w) => (w.to_ascii_lowercase(), at),
+                Tok::Signal(name, SignalView::State) => (name, at),
+                t => return err(format!("first(X, …) takes a lifecycle's name here, not {}", describe(&t)), at),
+            });
+        }
+        if self.tok != Tok::RParen {
+            let want = if life.is_some() { "')'" } else { "',' or ')'" };
+            return err(format!("expected {want} but found {}", describe(&self.tok)), self.pos);
+        }
+        self.bump()?;
+        Ok(Expr::Cond(Cond::First(FirstCond {
+            inner: Box::new(inner.optimize()),
+            inner_src: self.lex.s[start..end].trim().to_owned(),
+            pos,
+            life,
+            def: None,
+            lines: None,
         })))
     }
 
