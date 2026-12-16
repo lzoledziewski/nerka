@@ -12,6 +12,10 @@ in `features.md`, `gui-decisions.md` and the design docs.
 - NFD's `window(FROM, TO, X)`: a time window by its two ends, signed
   offsets from the line (`window(-10s, -5s, X)`); `before`, `after` and
   `around` stay.
+- DLT's level column is called `level` (it was `type`, though it showed
+  the level), empty on messages that aren't log messages; the `type`
+  field is unchanged. The line window's Fields list `level` first, in
+  every format.
 
 ## 0.4.1-alpha.1 (2026-12-12, pre-release)
 

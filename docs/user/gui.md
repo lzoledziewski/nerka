@@ -41,7 +41,9 @@ words.
 - **Enter** on a line (or the right-click menu's **Show whole line…**)
   opens the line window: for DLT and captures the header fields as a grid,
   then the message with its own line breaks and tabs; **Copy message** /
-  **Copy line**; the line's signals, a value that changed what was held
+  **Copy line**; **Fields** lists every field a query can use on the
+  line, its `level` first (what `level >= …` reads, in every format);
+  the line's signals, a value that changed what was held
   before it coloured, with what it was (`was 10`), and for a lifecycle or
   an enum state how long it has lasted and has left (`+12.31 s from its
   start · 361.40 s to its end`, [How long a state

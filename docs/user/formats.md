@@ -140,8 +140,9 @@ their keys are the same.
 ## DLT
 
 AUTOSAR DLT files with storage headers. The table shows the time, the
-ECU's uptime (`tmsp`), `ecu`, `apid`, `ctid`, `type` and the payload as
-text; [fields](queries.md#fields) filter on the headers without decoding
+ECU's uptime (`tmsp`), `ecu`, `apid`, `ctid`, the `level` (empty on
+messages that aren't log messages: their `type` field says what they are)
+and the payload as text; [fields](queries.md#fields) filter on the headers without decoding
 the payload. **Non-verbose** messages are decoded with **FIBEX** files
 (`--fibex FILE`, or the Signals panel's FIBEX section): their text, APID,
 CTID and level, and their arguments can be [plotted](signals.md). There,

@@ -7,8 +7,9 @@ pub(crate) struct LineDetail {
     pub(crate) cells: Vec<String>,
     /// Column names of a table source; empty for plain text.
     pub(crate) names: Vec<String>,
-    /// Every field the source supplies for the line: name, value (`None`:
-    /// the line has none), kind. Shown with the Fields checkbox.
+    /// The line's `level`, then every field the source supplies for it:
+    /// name, value (`None`: the line has none), kind. Shown with the Fields
+    /// checkbox.
     pub(crate) fields: Vec<(String, Option<String>, &'static str)>,
     pub(crate) wrap: bool,
     /// The tab's signals on this line (filled by the tab every frame:
@@ -169,10 +170,12 @@ fn timing_label(ui: &mut egui::Ui, s: &LineSignal) {
 /// if the line has none), kind. Numbers show in hex too where that's how
 /// they're written (SOME/IP ids).
 pub(crate) fn field_values(file: &dyn LogSource, line: LineNo) -> Vec<(String, Option<String>, &'static str)> {
-    file.schema()
-        .iter()
-        .enumerate()
-        .map(|(id, def)| {
+    // `level` first: every format has it, as the source supplies it or as
+    // read from the line (a DLT `level` column shows the same).
+    let level = nerka_core::Event::from_source(file, line).level();
+    let level = ("level".to_string(), level.map(|l| l.as_str().to_string()), "level");
+    std::iter::once(level)
+        .chain(file.schema().iter().enumerate().map(|(id, def)| {
             let value = file.field(line, id).map(|v| match v {
                 nerka_core::FieldValue::Str(b) => String::from_utf8_lossy(&b).into_owned(),
                 nerka_core::FieldValue::U64(n) if n > 9 => format!("{n} (0x{n:x})"),
@@ -186,7 +189,7 @@ pub(crate) fn field_values(file: &dyn LogSource, line: LineNo) -> Vec<(String, O
                 nerka_core::FieldKind::F64 => "number",
             };
             (def.name.to_string(), value, kind)
-        })
+        }))
         .collect()
 }
 

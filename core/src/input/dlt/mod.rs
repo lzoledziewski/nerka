@@ -42,7 +42,7 @@ pub static COLUMNS: [ColumnDef; 7] = [
     ColumnDef::new("ecu", 4),
     ColumnDef::new("apid", 4),
     ColumnDef::new("ctid", 4),
-    ColumnDef::new("type", 9),
+    ColumnDef::new("level", 7),
     ColumnDef::new("payload", 0),
 ];
 
@@ -409,8 +409,9 @@ fn type_of(m: &Message<'_>, frame: Option<&Frame>) -> Option<&'static str> {
     })
 }
 
-/// The `type` column: the level for log messages, else the message type.
-fn type_column(m: &Message<'_>, frame: Option<&Frame>) -> &'static str {
+/// The `level` column: a log message's level, as the `level` field reads
+/// it (`verbose` is TRACE); empty for the other types (`type` field).
+fn level_column(m: &Message<'_>, frame: Option<&Frame>) -> &'static str {
     match level_with(m, frame) {
         Some(Level::Fatal) => "fatal",
         Some(Level::Error) => "error",
@@ -418,7 +419,7 @@ fn type_column(m: &Message<'_>, frame: Option<&Frame>) -> &'static str {
         Some(Level::Info | Level::Notice) => "info",
         Some(Level::Debug) => "debug",
         Some(Level::Trace) => "verbose",
-        None => type_of(m, frame).unwrap_or(""),
+        None => "",
     }
 }
 
@@ -443,7 +444,7 @@ fn render_header(m: &Message<'_>, frame: Option<&Frame>, out: &mut Vec<u8>) {
         out.extend_from_slice(id.unwrap_or_default());
     }
     out.push(b'\t');
-    out.extend_from_slice(type_column(m, frame).as_bytes());
+    out.extend_from_slice(level_column(m, frame).as_bytes());
 }
 
 #[cfg(test)]

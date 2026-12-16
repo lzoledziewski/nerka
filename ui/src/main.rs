@@ -6819,11 +6819,15 @@ query nav
         let dlt = nerka_core::DltFile::from_bytes("t.dlt", buf);
         let d = LineDetail::of(&dlt, 0).unwrap();
         let get = |d: &LineDetail, n: &str| d.fields.iter().find(|f| f.0 == n).and_then(|f| f.1.clone());
-        assert_eq!(d.fields.len(), 11);
+        assert_eq!(d.fields.len(), 12);
         assert_eq!(
             (get(&d, "ecu"), get(&d, "apid"), get(&d, "proto")),
             (Some("ECU1".into()), Some("NAV".into()), Some("DLT".into()))
         );
+        // The level as the `level` column shows it and filters read it; the
+        // `type` field is the message type.
+        assert_eq!(d.fields[0], ("level".into(), Some("WARN".into()), "level"));
+        assert_eq!((get(&d, "type"), d.names[5].as_str(), d.cells[5].as_str()), (Some("log".into()), "level", "warn"));
         assert_eq!(get(&d, "mid"), None, "a verbose message has no message id");
 
         use nerka_core::input::records::{RecordFile, RecordSplit};
@@ -6835,7 +6839,7 @@ query nav
         let d = LineDetail::of(&json, 1).unwrap();
         assert_eq!(
             d.fields.iter().map(|f| (f.0.as_str(), f.1.clone())).collect::<Vec<_>>(),
-            [("a", Some("20 (0x14)".into())), ("b.c", None)]
+            [("level", None), ("a", Some("20 (0x14)".into())), ("b.c", None)]
         );
     }
 

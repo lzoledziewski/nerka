@@ -13,7 +13,7 @@ Decided for DLT: own zero-copy parser in `core/src/input/dlt/` (no crate, no dep
 own DLT reader in `core/src/input/dlt/` (no new dependencies). `nerka_core::open` picks DLT or text by content (the GUI too, since step 3).
 - Index = one `u64` offset per message (~8 B/msg). Headers are read in place, so header-only filters never decode payloads.
 - Fields: `ecu apid ctid type mcnt tmsp seid mid mode payload`; `payload` is the decoded payload column only (unlike `raw`, which spans every column), e.g. `payload ~ "timeout"`, and is checked after the header conditions; `mode` is `verbose` / `non-verbose` (`mid` stays empty on verbose messages, since 0 is a valid message id); `level` comes from the header (`VERBOSE` is accepted as an alias for `TRACE`).
-- Line = tab-separated columns `time tmsp ecu apid ctid type payload` (time is the storage time in **local time or UTC**, see "Times: local or UTC"; `type` is the level for log messages, e.g. `error`).
+- Line = tab-separated columns `time tmsp ecu apid ctid level payload` (time is the storage time in **local time or UTC**, see "Times: local or UTC"; `level` is a log message's level as the `level` field reads it, e.g. `error`, `verbose`; empty on other message types, which the `type` field names).
 - Payload: verbose bool/int/float/string/raw/trace info, with VARI names and units; arrays, structs and fixed-point fall back to `<undecoded> hex`. Non-verbose: `[id] hex`. Control: service name, status, version string.
 - Corrupt data: resync on the next `DLT\x01`, skipped bytes counted. Files without storage headers aren't supported.
 - `writer` module + `examples/gen_dlt.rs` produce synthetic files.
