@@ -1,8 +1,20 @@
 # Capture rules: transports named, UDP replies, Ethernet frames
 
-Status: **proposed**, not built. It extends the rules of
+Status: **settled**, not built. It extends the rules of
 `tcp-and-diagnostics.md` § 3 and the guide's "Matching" section
 (`docs/user/protocol-definitions.md`).
+
+## Decisions (owner)
+
+- **A bare port matches both transports**, as before (`3490`,
+  `--dlt-port 3490`, saved rules): no migration step. `udp=` / `tcp=`
+  limit a rule to one.
+- **UDP replies are matched by default**: a datagram whose destination
+  port matches no rule is matched by its source port.
+- **Keys `udp=`, `tcp=`, `eth=`**: the layer and its port or EtherType in
+  one key; `transport=` still reads.
+- **TECMP / ASAM CMP comes with CAN**, in the CAN / ISO-TP design, not
+  before.
 
 ## What is wrong now
 
@@ -79,9 +91,9 @@ conditions, as `key=value` pairs (the text form stays):
 
 ## Not in this design
 
-- **TECMP / ASAM CMP** decapsulation: its inner Ethernet frames would go
-  back through the transport, CAN / LIN / FlexRay frames need the CAN
-  design. A step of its own after this one.
+- **TECMP / ASAM CMP** decapsulation (owner: with CAN): its inner
+  Ethernet frames would go back through the transport, its CAN / LIN /
+  FlexRay frames need the CAN design.
 - IEEE 802.3 frames with a length instead of an EtherType (LLC / SNAP),
   and link types other than Ethernet.
 
@@ -95,13 +107,3 @@ conditions, as `key=value` pairs (the text form stays):
   EtherTypes.
 - `ksy_dlt.rs` and the DoIP tests unchanged; DoIP gets a UDP vehicle
   identification request and its response in `gen_doip`.
-
-## Open questions (owner)
-
-1. Keep `3490` matching both transports (the current decision), with
-   `udp=` / `tcp=` to name one?
-2. The UDP reply match: on by default, or only for rules that ask
-   (`udp=13400,reply`)?
-3. Key names: `udp=` / `tcp=` / `eth=`, or `transport=` and
-   `ethertype=` only?
-4. TECMP as the step after this one?
