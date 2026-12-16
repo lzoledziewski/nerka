@@ -780,3 +780,24 @@ fn a_udp_reply_from_a_known_port_is_read() {
     assert_eq!(f.line_count(), 2);
     assert_eq!(s.unrouted.get(&50125), Some(&1), "counted by its destination");
 }
+
+#[test]
+fn a_rule_its_protocol_cant_use_is_left_out() {
+    // syslog reads UDP only, DLT no Ethernet frames: such rules (saved
+    // before they were checked) are left out with a note, the others kept.
+    let routes = ["syslog:tcp=514", "DLT:eth=0x88F7", "DLT:3490"].map(|r| r.parse::<Route>().unwrap());
+    let o = CaptureOptions { routes: routes.to_vec(), ..Default::default() };
+    let frames = vec![(1, eth(0x0800, &ipv4(17, 1, 0, &udp(3490, &dlt("NAV", "kept")))))];
+    let (f, s) = from_bytes("t", pcap_file(1, &frames), &o).unwrap();
+    assert_eq!(f.line_count(), 1);
+    assert_eq!(s.unusable_rules.len(), 2);
+    assert!(s.notes().iter().any(|n| n.starts_with("a rule left out: syslog reads UDP only: `tcp=514` can't match")));
+    // The same check, for a rule given (the CLI's --route).
+    let check = |r: &str| check_route(&o, &r.parse().unwrap());
+    assert!(check("DLT:tcp=3490").is_ok() && check("syslog:514").is_ok());
+    assert!(check("DLT:eth=0x88F7").unwrap_err().starts_with("DLT reads UDP, TCP: `eth=0x88f7` can't match"));
+    assert_eq!(check("NOPE:1").unwrap_err(), "no protocol is named NOPE");
+    let def = beacon_options();
+    assert!(check_route(&def, &"BEACON:eth=0x88B6".parse().unwrap()).is_ok());
+    assert!(check_route(&def, &"BEACON:tcp=1".parse().unwrap()).is_err(), "one message per frame: no TCP");
+}

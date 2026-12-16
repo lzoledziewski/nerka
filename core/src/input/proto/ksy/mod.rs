@@ -310,6 +310,10 @@ impl KsyProtocol {
                     }
                     _ => as_text(r, "a rule")?.parse().map_err(|e: String| err(r.line, r.col, e))?,
                 };
+                // A rule its framing can't use: TCP for one message per
+                // datagram.
+                let reads = super::Reads { tcp: matches!(framing, Framing::Length(_)), eth: true };
+                reads.check(&name, &rule).map_err(|e| err(r.line, r.col, e))?;
                 routes.push(rule);
             }
         }
@@ -670,6 +674,10 @@ impl Protocol for KsyProtocol {
 
     fn streams(&self) -> bool {
         self.delimited()
+    }
+
+    fn frames(&self) -> bool {
+        true
     }
 
     /// The framing expression on what has arrived: a read past it asks

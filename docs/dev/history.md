@@ -20,7 +20,10 @@ in `features.md`, `gui-decisions.md` and the design docs.
   datagram no rule matches by its destination is matched by its source
   port (a reply from a known port); Ethernet frames that aren't IP reach
   definitions by EtherType (`eth=0x88F7`, `net.ethertype`, MAC addresses
-  as `net.src` / `net.dst`; `capture-rules.md`).
+  as `net.src` / `net.dst`; `capture-rules.md`). Rules fit their
+  protocol: one naming a transport or Ethernet its protocol doesn't read
+  is an error; Settings shows what each reads, the layer a choice of
+  those.
 - NFD's `first(X)` and `first(X, LIFECYCLE)`: the first line a query
   keeps in each file of the view, or in each run of a lifecycle.
 - Auto mode reads a lower-case `and`, `or`, `not` next to a query part

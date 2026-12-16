@@ -1,14 +1,15 @@
 //! Protocols in captures, in the GUI (docs/dev/protocol-definitions.md):
 //! definitions kept in `<config>/nerka/protocols`; the Settings section that
-//! turns protocols on and off and edits, rule by rule, which UDP datagrams
-//! are theirs; and the protocols of each capture of a tab, in its Files
-//! window.
+//! turns protocols on and off and edits, rule by rule, which datagrams,
+//! TCP connections and Ethernet frames are theirs (only what each can
+//! read: [`Reads`]); and the protocols of each capture of a tab, in its
+//! Files window.
 
 use crate::prefs::SearchPrefs;
 use eframe::egui::{self, RichText};
 use nerka_core::input::capture::route::{Match, Route};
-use nerka_core::input::proto::Protocol;
 use nerka_core::input::proto::ksy::KsyProtocol;
+use nerka_core::input::proto::{Protocol, Reads};
 use std::path::{Path, PathBuf};
 
 /// The native protocols, as rules and the Off list name them.
@@ -75,6 +76,17 @@ fn defaults(prefs: &SearchPrefs, name: &str) -> Vec<Match> {
             .map(|l| l.routes.clone())
             .unwrap_or_default(),
     }
+}
+
+/// What protocol `name` can be read from: a definition's (`def`), else a
+/// native one's.
+fn reads_of(name: &str, def: Option<&DefFile>) -> Reads {
+    if let Some(DefFile { loaded: Ok(l), .. }) = def {
+        return Reads::of(&*l.protocol);
+    }
+    let native = nerka_core::input::capture::native_protocols();
+    let p = native.iter().find(|p| p.name().eq_ignore_ascii_case(name));
+    p.map_or(Reads { tcp: false, eth: false }, |p| Reads::of(&**p))
 }
 
 /// Rules in a few words, for a collapsed row.
@@ -157,6 +169,14 @@ impl RuleRow {
         m.check().map_err(|e| (if eth { 0 } else { 2 }, e))?;
         Ok(m)
     }
+
+    /// [`Self::rule`], for protocol `name` that reads `reads`: a rule it
+    /// can't use is wrong at its layer.
+    fn rule_for(&self, name: &str, reads: Reads) -> Result<Match, (usize, String)> {
+        let m = self.rule()?;
+        reads.check(name, &m).map_err(|e| (LAYER, e))?;
+        Ok(m)
+    }
 }
 
 /// The Settings window's protocol rules while it is open: per protocol,
@@ -178,14 +198,63 @@ pub struct Change {
     pub reload: bool,
 }
 
+/// A rule's layer as a choice of what its protocol reads: any (UDP and
+/// TCP, as far as it reads them), UDP, TCP, Ethernet. A layer it can't
+/// read (a rule saved before) still shows, wrong (`bad`).
+fn layer_choice(
+    ui: &mut egui::Ui,
+    field: &mut String,
+    reads: Reads,
+    id: (&str, usize),
+    width: f32,
+    bad: bool,
+) -> egui::Response {
+    let mut choices = vec![("", "any"), ("udp", "UDP")];
+    if reads.tcp {
+        choices.push(("tcp", "TCP"));
+    }
+    if reads.eth {
+        choices.push(("eth", "Ethernet"));
+    }
+    let now = field.trim().to_ascii_lowercase();
+    let shown = match now.as_str() {
+        "" => "any".to_owned(),
+        "udp" => "UDP".to_owned(),
+        "tcp" => "TCP".to_owned(),
+        "eth" => "Ethernet".to_owned(),
+        other => other.to_owned(),
+    };
+    let text = if bad { RichText::new(shown).color(ui.visuals().error_fg_color) } else { RichText::new(shown) };
+    let before = field.clone();
+    let mut r = egui::ComboBox::from_id_salt(("layer", id.0, id.1))
+        .selected_text(text)
+        .width(width)
+        .show_ui(ui, |ui| {
+            for (value, label) in &choices {
+                if ui.selectable_label(now == *value, *label).clicked() {
+                    *field = (*value).to_owned();
+                }
+            }
+        })
+        .response;
+    if *field != before {
+        r.mark_changed();
+    }
+    r
+}
+
 /// The Protocols section of the Settings window.
 pub fn settings_section(ui: &mut egui::Ui, edit: &mut Edit, prefs: &SearchPrefs, defs: &[DefFile]) -> Change {
     let mut change = Change::default();
     ui.label(RichText::new("Captures: protocols").strong()).on_hover_text(
-        "Which protocols are read in captures (pcap, pcapng, MF4), and which UDP datagrams are each one's. \
-         Used for captures opened from now on; a tab's Files… window turns protocols off per capture.",
+        "Which protocols are read in captures (pcap, pcapng, MF4), and which UDP datagrams, TCP connections and \
+         Ethernet frames are each one's. Used for captures opened from now on; a tab's Files… window turns \
+         protocols off per capture.",
     );
-    ui.weak("Ticked protocols are read. Rules ▸ shows which datagrams are a protocol's: by port, source, destination, VLAN.");
+    ui.weak(
+        "Ticked protocols are read. Rules ▸ shows which traffic is a protocol's: by layer (UDP, TCP or Ethernet, \
+         as far as it reads them), port or EtherType, source, destination, VLAN.",
+    );
     let mut rows: Vec<(String, Option<&DefFile>)> = NATIVE.iter().map(|n| (n.to_string(), None)).collect();
     for d in defs {
         let name = match &d.loaded {
@@ -208,6 +277,7 @@ pub fn settings_section(ui: &mut egui::Ui, edit: &mut Edit, prefs: &SearchPrefs,
             continue;
         }
         let (now, own) = rules_of(prefs, name);
+        let reads = reads_of(name, *def);
         let slot = edit.open.iter().position(|(n, _)| n == name);
         ui.horizontal(|ui| {
             let off = prefs.disabled_protocols.iter().any(|d| d.eq_ignore_ascii_case(name));
@@ -219,6 +289,8 @@ pub fn settings_section(ui: &mut egui::Ui, edit: &mut Edit, prefs: &SearchPrefs,
             if let Some(d) = def {
                 label.on_hover_text(d.path.display().to_string());
             }
+            ui.add_sized([110.0, 18.0], egui::Label::new(RichText::new(reads.names()).small().weak()))
+                .on_hover_text("What this protocol is read from: its rules can name only these");
             let shown = slot.is_some();
             if ui
                 .selectable_label(shown, if shown { "Rules ▾" } else { "Rules ▸" })
@@ -256,11 +328,18 @@ pub fn settings_section(ui: &mut egui::Ui, edit: &mut Edit, prefs: &SearchPrefs,
                 ui.end_row();
                 let mut removed = None;
                 for (r, row) in rows.iter_mut().enumerate() {
-                    let wrong = row.rule().err();
+                    let wrong = row.rule_for(name, reads).err();
+                    let eth = row.fields[LAYER].trim().eq_ignore_ascii_case("eth");
                     for (i, (field, (_, tip))) in row.fields.iter_mut().zip(HEADS).enumerate() {
                         let width = if (2..=3).contains(&i) { 130.0 } else { 80.0 };
                         let bad = wrong.as_ref().is_some_and(|(at, _)| *at == i);
-                        let mut te = egui::TextEdit::singleline(field).hint_text("any").desired_width(width);
+                        if i == LAYER {
+                            changed |=
+                                layer_choice(ui, field, reads, (name, r), width, bad).on_hover_text(tip).changed();
+                            continue;
+                        }
+                        let hint = if eth && i == 0 { "EtherType" } else { "any" };
+                        let mut te = egui::TextEdit::singleline(field).hint_text(hint).desired_width(width);
                         if bad {
                             te = te.text_color(ui.visuals().error_fg_color);
                         }
@@ -311,7 +390,7 @@ pub fn settings_section(ui: &mut egui::Ui, edit: &mut Edit, prefs: &SearchPrefs,
             if changed
                 && problem.is_none()
                 && !(rows.is_empty() && def.is_none())
-                && let Ok(rules) = rows.iter().map(RuleRow::rule).collect::<Result<Vec<_>, _>>()
+                && let Ok(rules) = rows.iter().map(|r| r.rule_for(name, reads)).collect::<Result<Vec<_>, _>>()
             {
                 change.rules.push((name.clone(), rules));
             }
@@ -532,5 +611,30 @@ mod tests {
             out.textures_delta.clear();
         }
         assert_eq!(edit.open.len(), 1);
+        // A rule its protocol can't use (one saved before) draws, wrong.
+        edit.open.push(("syslog".into(), vec![RuleRow::of(&"tcp=514".parse().unwrap())]));
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let c = settings_section(ui, &mut edit, &prefs, &defs);
+            assert!(c.rules.is_empty());
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn rules_fit_their_protocol() {
+        let (dlt, syslog) = (reads_of("DLT", None), reads_of("syslog", None));
+        assert_eq!((dlt.names(), syslog.names()), ("UDP, TCP".into(), "UDP".into()));
+        let row = |r: &str| RuleRow::of(&r.parse().unwrap());
+        assert!(row("tcp=3490").rule_for("DLT", dlt).is_ok());
+        assert!(row("3490").rule_for("syslog", syslog).is_ok(), "no transport: whichever it reads");
+        let e = "syslog reads UDP only: `tcp=514` can't match (TCP needs messages that say their length)";
+        assert_eq!(row("tcp=514").rule_for("syslog", syslog), Err((LAYER, e.into())));
+        let e = "DLT reads UDP, TCP: `eth=0x88f7` can't match (Ethernet frames that aren't IP are read by protocol \
+                 definitions)";
+        assert_eq!(row("eth=0x88F7").rule_for("DLT", dlt), Err((LAYER, e.into())));
+        // A definition reads Ethernet frames; TCP as far as its framing does.
+        let prefs = prefs_with_dltk();
+        let def = DefFile { path: "dltk.ksy".into(), loaded: Ok(prefs.protocols[0].clone()) };
+        assert_eq!(reads_of("DLTK", Some(&def)).names(), "UDP, TCP, Ethernet");
     }
 }

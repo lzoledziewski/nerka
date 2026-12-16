@@ -387,10 +387,17 @@ fn a_definition_names_its_datagrams() {
     // A transport named, an Ethernet frame by its EtherType.
     let text = small("  - { id: x, type: u1 }", "    x: x").replace(
         "  framing: datagram",
-        "  framing: datagram\n  match: [ { udp: 13400 }, tcp=13400, { eth: 0x88B5, vlan: 5 } ]",
+        "  framing: datagram\n  match: [ { udp: 13400 }, 13401, { eth: 0x88B5, vlan: 5 } ]",
     );
     let rules: Vec<String> = load(&text).routes().iter().map(ToString::to_string).collect();
-    assert_eq!(rules, ["udp=13400", "tcp=13400", "eth=0x88b5,vlan=5"]);
+    assert_eq!(rules, ["udp=13400", "13401", "eth=0x88b5,vlan=5"]);
+    // TCP only for messages that say their length.
+    let tcp = small("  - { id: x, type: u1 }", "    x: x")
+        .replace("  framing: datagram", "  framing: datagram\n  match: [ tcp=13400 ]");
+    let e = "T reads UDP, Ethernet: `tcp=13400` can't match (TCP needs messages that say their length)";
+    assert_eq!(error(&tcp).2, e);
+    let framed = tcp.replace("framing: datagram", "framing: { length: 1 }");
+    assert_eq!(load(&framed).routes()[0].to_string(), "tcp=13400");
     let bad = small("  - { id: x, type: u1 }", "    x: x")
         .replace("  framing: datagram", "  framing: datagram\n  match: [ { eth: 0x88B5, port: 1 } ]");
     assert_eq!(error(&bad).2, "an Ethernet rule (eth=) can't have a port: it isn't IP");

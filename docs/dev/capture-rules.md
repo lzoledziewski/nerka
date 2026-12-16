@@ -16,6 +16,13 @@ Status: **built** (`input/capture/route.rs`, `net.rs`, `mod.rs`; GUI
   one key; `transport=` still reads.
 - **TECMP / ASAM CMP comes with CAN**, in the CAN / ISO-TP design, not
   before.
+- **Rules fit their protocol**: what a protocol reads (`Reads`: UDP;
+  TCP if `Protocol::streams`; Ethernet frames if `Protocol::frames`,
+  definitions only) bounds its rules. A rule naming what it can't read is
+  an error (`--route`, a definition's `match:`, the Settings row);
+  Settings shows each protocol's and offers only those as a rule's layer
+  (a choice, not text). A saved rule from before is left out when a
+  capture opens, with a note.
 
 ## What is wrong now
 

@@ -182,6 +182,16 @@ a frame into messages (`framing: { length: … }`); in its `match:`,
 cooked captures) and MF4 `ETH_Frame` records. Frames no rule matches are
 counted by EtherType in the capture's notes.
 
+**A rule fits its protocol.** Every protocol reads UDP; DLT, SOME/IP and
+a definition whose messages say their length (`framing: { length: … }`)
+read TCP too; only definitions read Ethernet frames that aren't IP. A rule
+naming what its protocol can't read is an error (`--route syslog:tcp=514`:
+syslog reads UDP only; `eth=` for DLT; `tcp=` in the `match:` of a
+`framing: datagram` definition); Settings shows what each protocol reads
+and offers only that as a rule's layer. A rule without a transport
+matches whichever its protocol reads. Such a rule saved before is left out
+when a capture opens, with a note saying why.
+
 A protocol's rules are the user's (`--route NAME:RULE`, Settings) if any, else
 its defaults: a native protocol's port list (`--dlt-port`, …), a definition's
 `match:`. A protocol can be turned off (`--disable-protocol NAME`, Settings),

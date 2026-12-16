@@ -130,6 +130,10 @@ pub(crate) fn capture_protocols(
         if !known(&r.protocol) {
             anyhow::bail!("no protocol is named {} (DLT, SOMEIP, syslog or a --protocol's name)", r.protocol);
         }
+        // A rule its protocol can't use: a TCP one for a protocol that
+        // reads UDP only, an Ethernet one for a native protocol.
+        nerka_core::input::capture::check_route(capture, r)
+            .map_err(|e| anyhow::anyhow!("--route {}:{}: {e}", r.protocol, r.rule))?;
     }
     for name in &cli.disable_protocol {
         if !known(name) {

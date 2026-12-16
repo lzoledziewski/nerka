@@ -108,6 +108,13 @@ pub trait Protocol: Send + Sync {
         false
     }
 
+    /// Whether it can be read from Ethernet frames that aren't IP (by
+    /// their EtherType): definitions can; the native protocols are what a
+    /// UDP datagram or TCP stream carries.
+    fn frames(&self) -> bool {
+        false
+    }
+
     /// The message at `msg[0]` as a segment of a larger one, if it is one.
     fn segment<'m>(&self, _msg: &'m [u8]) -> Option<SegmentOf<'m>> {
         None
@@ -305,6 +312,49 @@ impl Framed {
 
     pub(crate) fn proto(&self) -> ProtoId {
         ((self.at >> PROTO_SHIFT) as usize) & (MAX_PROTOCOLS - 1)
+    }
+}
+
+/// What a protocol can be read from, for its rules: UDP datagrams always,
+/// TCP streams when its messages say their length ([`Protocol::streams`]),
+/// Ethernet frames that aren't IP for definitions ([`Protocol::frames`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reads {
+    pub tcp: bool,
+    pub eth: bool,
+}
+
+impl Reads {
+    pub fn of(p: &dyn Protocol) -> Reads {
+        Reads { tcp: p.streams(), eth: p.frames() }
+    }
+
+    /// `UDP, TCP, Ethernet`: what it reads.
+    pub fn names(&self) -> String {
+        let mut out = vec!["UDP"];
+        if self.tcp {
+            out.push("TCP");
+        }
+        if self.eth {
+            out.push("Ethernet");
+        }
+        out.join(", ")
+    }
+
+    /// Whether `rule` can match anything protocol `name` reads; if not,
+    /// why. A rule without a transport matches whichever it reads.
+    pub fn check(&self, name: &str, rule: &crate::input::capture::route::Match) -> Result<(), String> {
+        let only = if self.tcp || self.eth { String::new() } else { " only".to_owned() };
+        let reads = format!("{name} reads {}{only}", self.names());
+        if rule.ethertype.is_some() && !self.eth {
+            return Err(format!(
+                "{reads}: `{rule}` can't match (Ethernet frames that aren't IP are read by protocol definitions)"
+            ));
+        }
+        if rule.tcp == Some(true) && !self.tcp {
+            return Err(format!("{reads}: `{rule}` can't match (TCP needs messages that say their length)"));
+        }
+        Ok(())
     }
 }
 

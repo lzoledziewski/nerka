@@ -28,8 +28,8 @@ pub mod unpack;
 use super::Bytes;
 use super::dlt::Dlt;
 use super::proto::{
-    Framed, LoadedProtocol, MAX_CHANNELS, MAX_ORIGINS, MAX_PROTOCOLS, MAX_SENDERS, Origins, ProtoId, Protocol, Records,
-    someip::SomeIp, syslog::Syslog,
+    Framed, LoadedProtocol, MAX_CHANNELS, MAX_ORIGINS, MAX_PROTOCOLS, MAX_SENDERS, Origins, ProtoId, Protocol, Reads,
+    Records, someip::SomeIp, syslog::Syslog,
 };
 use super::{Skip, SkipKind, Skips};
 use crate::{Error, LineNo, Progress, Result};
@@ -63,8 +63,24 @@ pub const SOMEIP: ProtoId = 1;
 pub const SYSLOG: ProtoId = 2;
 const NATIVE: usize = 3;
 
+/// The native protocols, in their [`ProtoId`] order.
+pub fn native_protocols() -> Vec<Arc<dyn Protocol>> {
+    vec![Arc::new(Dlt::default()), Arc::new(SomeIp), Arc::new(Syslog)]
+}
+
+/// Whether `route` names a protocol these options read and can match
+/// what it reads ([`Reads::check`]: no TCP rule for a protocol that reads
+/// UDP only, no Ethernet rule for a native one); if not, why.
+pub fn check_route(options: &CaptureOptions, route: &Route) -> std::result::Result<(), String> {
+    let protos = protocols(options).map_err(|e| e.to_string())?;
+    match protos.iter().find(|p| p.name().eq_ignore_ascii_case(&route.protocol)) {
+        Some(p) => Reads::of(&**p).check(p.name(), &route.rule),
+        None => Err(format!("no protocol is named {}", route.protocol)),
+    }
+}
+
 fn protocols(options: &CaptureOptions) -> Result<Vec<Arc<dyn Protocol>>> {
-    let mut all: Vec<Arc<dyn Protocol>> = vec![Arc::new(Dlt::default()), Arc::new(SomeIp), Arc::new(Syslog)];
+    let mut all = native_protocols();
     all.extend(options.protocols.iter().map(|p| p.protocol.clone()));
     if all.len() > MAX_PROTOCOLS {
         return Err(Error::Format(format!(
@@ -164,6 +180,9 @@ pub struct CaptureStats {
     /// Ethernet frames that aren't IP no rule sent to a protocol, by
     /// EtherType.
     pub unrouted_eth: HashMap<u16, u64>,
+    /// Rules given that their protocol can't use (a saved one from
+    /// before the check), left out: why, each.
+    pub unusable_rules: Vec<String>,
     /// Gaps in TCP streams: bytes the capture never saw.
     pub stream_gaps: u64,
     pub stream_gap_bytes: u64,
@@ -245,6 +264,7 @@ impl CaptureStats {
         if let Some(note) = unrouted_note(("Ethernet frame", "Ethernet frames"), "EtherTypes", &self.unrouted_eth) {
             out.push(note);
         }
+        out.extend(self.unusable_rules.iter().map(|why| format!("a rule left out: {why}")));
         let dropped: u64 = self.drops.iter().flatten().map(pcap::Drops::total).sum();
         if dropped > 0 {
             out.push(format!(
@@ -343,7 +363,7 @@ fn read(
     };
     super::prefault(bytes, progress);
     let protos = protocols(options)?;
-    let rules = rules(options, &protos);
+    let (rules, unusable_rules) = rules(options, &protos);
     // The rules TCP connections are matched by: of protocols that read
     // byte streams.
     let stream_rules: Vec<StreamRule> =
@@ -401,6 +421,7 @@ fn read(
     let protos = c.protos;
     let mut stats = c.stats;
     stats.net = net.stats;
+    stats.unusable_rules = unusable_rules;
     stats.file_skipped = file_skipped;
     skips.append(c.skips);
     skips.append(net.skips);
@@ -523,16 +544,28 @@ impl<'a> Sink<'a, '_> {
 
 /// Every enabled protocol's rules, most specific first (ties: the
 /// protocol listed first). A protocol's rules are the ones
-/// [`CaptureOptions::routes`] gives it, else its defaults.
-fn rules(options: &CaptureOptions, protos: &[Arc<dyn Protocol>]) -> Vec<(ProtoId, Match)> {
+/// [`CaptureOptions::routes`] gives it, else its defaults. A rule its
+/// protocol can't use is left out, and said why (second).
+fn rules(options: &CaptureOptions, protos: &[Arc<dyn Protocol>]) -> (Vec<(ProtoId, Match)>, Vec<String>) {
     let mut out = Vec::new();
+    let mut unusable = Vec::new();
     for (id, p) in protos.iter().enumerate() {
         let name = p.name();
         if options.disabled.iter().any(|d| d.eq_ignore_ascii_case(name)) {
             continue;
         }
-        let user: Vec<Match> =
-            options.routes.iter().filter(|r| r.protocol.eq_ignore_ascii_case(name)).map(|r| r.rule.clone()).collect();
+        let reads = Reads::of(&**p);
+        let user: Vec<Match> = (options.routes.iter())
+            .filter(|r| r.protocol.eq_ignore_ascii_case(name))
+            .filter(|r| match reads.check(name, &r.rule) {
+                Ok(()) => true,
+                Err(why) => {
+                    unusable.push(why);
+                    false
+                }
+            })
+            .map(|r| r.rule.clone())
+            .collect();
         let given = !user.is_empty();
         let rules = if given {
             user
@@ -550,7 +583,7 @@ fn rules(options: &CaptureOptions, protos: &[Arc<dyn Protocol>]) -> Vec<(ProtoId
     // defaults (a rule someone wrote never loses silently to a default
     // one), then the protocols' order (the sort is stable).
     out.sort_by_key(|(spec, given, _, _)| std::cmp::Reverse((*spec, *given)));
-    out.into_iter().map(|(_, _, id, r)| (id, r)).collect()
+    (out.into_iter().map(|(_, _, id, r)| (id, r)).collect(), unusable)
 }
 
 /// The protocol of a UDP datagram or an Ethernet frame: the first rule
