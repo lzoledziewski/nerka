@@ -25,6 +25,7 @@ Don't settle these silently: ask.
 6. **Pulling a needed query into the Selection** (needs a discussion first) and **query signals with saved signals' options** (a feature of its own, later).
 7. **Patterns: presence on Compare rows** (`A 3/3 · B 0/5`): to confirm (`patterns.md`).
 8. **Stack dumps** (`stack-dumps.md`): a split or a profile, which formats, the saved records format, a wait-for view; not now.
+9. **Capture rules** (`capture-rules.md`, proposed): the transport named in a rule (`udp=`, `tcp=`), UDP replies from a known port, Ethernet frames by EtherType (`eth=`); its open questions.
 
 ## State
 
