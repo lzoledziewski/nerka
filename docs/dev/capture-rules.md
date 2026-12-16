@@ -1,6 +1,7 @@
 # Capture rules: transports named, UDP replies, Ethernet frames
 
-Status: **settled**, not built. It extends the rules of
+Status: **built** (`input/capture/route.rs`, `net.rs`, `mod.rs`; GUI
+`ui/src/protocols.rs`). It extends the rules of
 `tcp-and-diagnostics.md` § 3 and the guide's "Matching" section
 (`docs/user/protocol-definitions.md`).
 

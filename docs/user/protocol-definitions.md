@@ -148,21 +148,39 @@ nerka --protocol examples/protocols/doip.ksy --pack examples/packs/ search --pic
 ## Matching: which datagrams are whose
 
 A **rule** names what it cares about; the rest matches anything. As text
-(CLI, settings): `3490`, `30000-30100`, or
+(CLI, settings): `3490`, `30000-30100`, `udp=3490`, `tcp=13400`,
+`eth=0x88F7`, or
 `port=3490,src=10.0.0.0/8,dst=fe80::1,sport=50000,vlan=5,transport=tcp`; `*`
-matches every datagram. Keys: `port` (destination), `sport`, `src`, `dst`
-(IPv4 / IPv6 address or network), `vlan` (any of the datagram's tags),
-`transport` (`udp` or `tcp`; none: both). On TCP a rule matches a
-connection: `port` is the server's port (where the connection was opened
-to, from its SYN; without one in the capture, the lower port), `sport` the
-client's, `src` and `dst` each direction's own, and both directions are
-read. Only a protocol whose messages say their length (`framing: { length:
-… }`, DLT, SOME/IP) reads TCP. A datagram goes to
-the protocol of the **most specific** matching rule (more conditions, then
-longer address prefixes; a port range counts as one condition, as a single
-port does). Of equally specific rules, a user's rule wins over a default one
-(`--route DLTK:3490` takes port 3490 from native DLT's default), then the
-protocol listed first (DLT, SOME/IP, syslog, then loaded definitions).
+matches every datagram. Keys: `port` (destination), `udp` / `tcp` (a port
+or range on that transport only), `sport`, `src`, `dst` (IPv4 / IPv6
+address or network), `vlan` (any of the datagram's tags), `transport`
+(`udp` or `tcp`; none: both, so `3490` reads UDP and TCP). On TCP a rule
+matches a connection: `port` is the server's port (where the connection
+was opened to, from its SYN; without one in the capture, the lower port),
+`sport` the client's, `src` and `dst` each direction's own, and both
+directions are read. On UDP a datagram is matched by its destination
+port; when no rule matches it, by its source port (as if sent the other
+way), so a reply from a known port is read: a DoIP vehicle
+identification answer from port 13400 to the tester's. Only a protocol
+whose messages say their length (`framing: { length: … }`, DLT,
+SOME/IP) reads TCP. A datagram goes to the protocol of the **most
+specific** matching rule (more conditions, then longer address prefixes; a
+port range counts as one condition, as a single port does, and so does a
+transport named). Of equally specific rules, a user's rule wins over a
+default one (`--route DLTK:3490` takes port 3490 from native DLT's
+default), then the protocol listed first (DLT, SOME/IP, syslog, then
+loaded definitions).
+
+**Ethernet frames that aren't IP** are matched by their EtherType:
+`eth=0x88F7` (after any VLAN tags), with `vlan`, and `src` / `dst` as MAC
+addresses (`eth=0x88B5,src=02:00:00:00:00:01`); IP rules never match them,
+nor they IP, and IPv4, IPv6 and the VLAN tag types aren't EtherTypes a
+rule can name. A definition reads one message per frame (`framing:
+datagram`; the padding Ethernet adds to short frames is ignored) or splits
+a frame into messages (`framing: { length: … }`); in its `match:`,
+`{ eth: 0x88B5 }`. They come from pcap and pcapng (Ethernet and Linux
+cooked captures) and MF4 `ETH_Frame` records. Frames no rule matches are
+counted by EtherType in the capture's notes.
 
 A protocol's rules are the user's (`--route NAME:RULE`, Settings) if any, else
 its defaults: a native protocol's port list (`--dlt-port`, …), a definition's
@@ -173,9 +191,11 @@ VLAN tags of each datagram, reassembled ones included; MF4 `DLT_Frame`
 channels still go straight to native DLT.
 
 The same facts are fields of every message in a capture, in the words of the rules: `net.src`, `net.dst` (addresses as
-text), `net.sport`, `net.port` (destination; on TCP, this direction's),
-`net.vlan` (the outer tag; no value when untagged), `net.transport` (`UDP`,
-`TCP`), `net.stream` (a TCP connection's number). They aren't columns and aren't in `raw`; the line
+text; MAC addresses on an Ethernet frame, none where the capture doesn't
+give them), `net.sport`, `net.port` (destination; on TCP, this direction's;
+none on an Ethernet frame), `net.vlan` (the outer tag; no value when
+untagged), `net.transport` (`UDP`, `TCP`, `ETH`), `net.stream` (a TCP
+connection's number), `net.ethertype` (an Ethernet frame's). They aren't columns and aren't in `raw`; the line
 window lists them. Each sender (addresses, ports, VLAN) is kept once, and a
 message stores its number in the bits of its index entry, so they cost no
 memory per message (an offset in a file is now at most 1 TiB). At most

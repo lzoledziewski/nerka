@@ -170,9 +170,11 @@ Network captures carry protocols over UDP and TCP; nerka reads them in place:
   `examples/protocols/doip.ksy` reads diagnostics, DoIP and UDS (13400),
   and pairs each request with its answers
   ([DoIP and UDS](protocol-definitions.md#example-doip-and-uds)).
-  A rule reads UDP and TCP alike unless it names one (`transport=tcp`).
+  A rule reads UDP and TCP alike unless it names one (`udp=3490`,
+  `tcp=13400`); a UDP reply from a known port is read too. Ethernet frames
+  that aren't IP go to a definition by their EtherType (`eth=0x88F7`).
   Settings: ⚙ Settings → Protocols (a rule per protocol: ports, ranges,
-  addresses, VLAN, transport; the most specific rule wins); CLI:
+  addresses, VLAN, layer; the most specific rule wins); CLI:
   `--dlt-port`, `--someip-port`, `--syslog-port`, `--route`,
   `--protocol-port`, `--disable-protocol`.
 - **SOME/IP:** the header as fields, the payload as hex. Service
@@ -191,8 +193,10 @@ Network captures carry protocols over UDP and TCP; nerka reads them in place:
   service == 0x1234`.
 - Every message has `net.src`, `net.dst`, `net.sport`, `net.port`, `net.vlan`
   (where its datagram or segment came from: on TCP, this direction's
-  ports), `net.transport` (`UDP`, `TCP`) and, on TCP, `net.stream` (the
-  connection's number in the capture, as Wireshark's `tcp.stream`). A
+  ports), `net.transport` (`UDP`, `TCP`, `ETH`), on TCP `net.stream` (the
+  connection's number in the capture, as Wireshark's `tcp.stream`), and on
+  an Ethernet frame `net.ethertype`, with MAC addresses as `net.src` /
+  `net.dst`. A
   capture with more than 65,536 senders keeps the first 65,536; the rest
   have no `net.*` values, and nerka says so.
 

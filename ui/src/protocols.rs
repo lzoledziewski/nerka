@@ -88,18 +88,24 @@ fn summary(rules: &[Match]) -> String {
 /// One rule as edited: a field per condition, empty for any.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct RuleRow {
-    /// Port, source port, source IP, destination IP, VLAN, transport.
+    /// Port (an EtherType on Ethernet), source port, source address,
+    /// destination address, VLAN, layer.
     fields: [String; 6],
 }
 
 const KEYS: [&str; 6] = ["port", "sport", "src", "dst", "vlan", "transport"];
+const LAYER: usize = 5;
 const HEADS: [(&str, &str); 6] = [
-    ("Port", "Port or range: 3490, 30000-30100. UDP: the destination port; TCP: the server's port"),
+    (
+        "Port",
+        "Port or range: 3490, 30000-30100. UDP: the destination port (else the source port: a reply); TCP: the \
+         server's port. Ethernet: the EtherType, 0x88F7",
+    ),
     ("Source port", "Port or range. UDP: the source port; TCP: the client's port"),
-    ("Source IP", "An address or a network: 10.0.0.7, 10.0.0.0/8, fe80::1"),
-    ("Destination IP", "An address or a network: 10.0.0.2, 192.168.0.0/16"),
+    ("Source", "An IP address or a network: 10.0.0.7, 10.0.0.0/8, fe80::1. Ethernet: a MAC address"),
+    ("Destination", "An IP address or a network: 10.0.0.2, 192.168.0.0/16. Ethernet: a MAC address"),
     ("VLAN", "A VLAN id the datagram is tagged with: 1 to 4094"),
-    ("Transport", "udp or tcp; empty: both"),
+    ("Layer", "udp, tcp or eth (an Ethernet frame that isn't IP, by its EtherType); empty: UDP and TCP"),
 ];
 
 impl RuleRow {
@@ -107,6 +113,19 @@ impl RuleRow {
         let range = |r: Option<(u16, u16)>| {
             r.map_or(String::new(), |(a, b)| if a == b { a.to_string() } else { format!("{a}-{b}") })
         };
+        let mac = |a: Option<[u8; 6]>| a.map(|m| m.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":"));
+        if let Some(e) = m.ethertype {
+            return RuleRow {
+                fields: [
+                    format!("{e:#06x}"),
+                    String::new(),
+                    mac(m.src_mac).unwrap_or_default(),
+                    mac(m.dst_mac).unwrap_or_default(),
+                    m.vlan.map_or(String::new(), |v| v.to_string()),
+                    "eth".into(),
+                ],
+            };
+        }
         RuleRow {
             fields: [
                 range(m.port),
@@ -122,11 +141,20 @@ impl RuleRow {
     /// The rule, or the first field that is wrong and why.
     fn rule(&self) -> Result<Match, (usize, String)> {
         let mut m = Match::default();
+        let eth = self.fields[LAYER].trim().eq_ignore_ascii_case("eth");
         for (i, (k, v)) in KEYS.iter().zip(&self.fields).enumerate() {
-            if !v.trim().is_empty() {
-                m.set(k, v).map_err(|e| (i, e))?;
+            if v.trim().is_empty() || (eth && i == LAYER) {
+                continue;
             }
+            // On Ethernet the Port field is the EtherType.
+            let k = if eth && i == 0 { "eth" } else { k };
+            m.set(k, v).map_err(|e| (i, e))?;
         }
+        if eth && m.ethertype.is_none() {
+            return Err((0, "an Ethernet rule needs its EtherType here (0x88F7)".into()));
+        }
+        // The field the error is about: the layer for what doesn't go with it.
+        m.check().map_err(|e| (if eth { 0 } else { 2 }, e))?;
         Ok(m)
     }
 }
@@ -452,6 +480,21 @@ mod tests {
         bad.fields[3] = "10.0.0.300".into();
         assert_eq!(bad.rule(), Err((3, "`10.0.0.300` isn't an IP address".into())));
         assert_eq!(RuleRow::default().rule().map(|m| m.to_string()), Ok("*".into()), "all empty: every datagram");
+        // Ethernet: the Port field is the EtherType, the addresses MACs.
+        let m: Match = "eth=0x88F7,src=02:00:00:00:00:01,vlan=5".parse().unwrap();
+        let row = RuleRow::of(&m);
+        assert_eq!(row.fields, ["0x88f7", "", "02:00:00:00:00:01", "", "5", "eth"].map(str::to_owned));
+        assert_eq!(row.rule(), Ok(m));
+        let mut bad = row.clone();
+        bad.fields[0].clear();
+        assert_eq!(bad.rule(), Err((0, "an Ethernet rule needs its EtherType here (0x88F7)".into())));
+        bad.fields[0] = "0x88F7".into();
+        bad.fields[1] = "50000".into();
+        assert_eq!(bad.rule(), Err((0, "an Ethernet rule (eth=) can't have a source port: it isn't IP".into())));
+        let mut mac = RuleRow::default();
+        mac.fields[2] = "02:00:00:00:00:01".into();
+        let e = "a MAC address is matched on Ethernet frames only: give eth=ETHERTYPE";
+        assert_eq!(mac.rule(), Err((2, e.into())));
     }
 
     #[test]

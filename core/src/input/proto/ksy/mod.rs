@@ -305,6 +305,7 @@ impl KsyProtocol {
                         for (k, v) in entries {
                             rule.set(&k.text, as_text(v, "a rule's value")?).map_err(|e| err(v.line, v.col, e))?;
                         }
+                        rule.check().map_err(|e| err(r.line, r.col, e))?;
                         rule
                     }
                     _ => as_text(r, "a rule")?.parse().map_err(|e: String| err(r.line, r.col, e))?,

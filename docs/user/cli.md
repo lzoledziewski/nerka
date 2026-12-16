@@ -435,7 +435,7 @@ These apply to every command:
 | `--dlt-port PORT`, `--someip-port PORT`, `--syslog-port PORT` | ports of these protocols in captures: UDP destination and TCP server ports (repeatable; defaults 3490, 30490, 514; syslog: UDP only) |
 | `--protocol FILE` | a [protocol definition](protocol-definitions.md) (`.ksy`) |
 | `--protocol-port NAME=PORT` | a protocol's port (short for `--route NAME:PORT`) |
-| `--route NAME:RULE` | which datagrams are a protocol's: a port or range, or conditions (`DLT:port=3490,src=10.0.0.0/8`; keys `port`, `sport`, `src`, `dst`, `vlan`) |
+| `--route NAME:RULE` | which datagrams are a protocol's: a port or range, or conditions (`DLT:port=3490,src=10.0.0.0/8`, `DOIP:tcp=13400`, `GPTP:eth=0x88F7`; keys `port`, `udp`, `tcp`, `eth`, `sport`, `src`, `dst`, `vlan`, `transport`) |
 | `--disable-protocol NAME` | don't read this protocol in captures |
 | `--fibex FILE` | FIBEX file for DLT non-verbose messages |
 | `--unpack-dir DIR` | where compressed MF4 data is unpacked (default: the per-user cache) |

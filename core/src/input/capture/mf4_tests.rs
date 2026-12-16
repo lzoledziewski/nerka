@@ -246,6 +246,37 @@ fn ethernet_frames_in_vlsd_groups() {
     assert_eq!((f.line_count(), f.side_bytes()), (2, 0));
 }
 
+/// Frames that aren't IP, by their EtherType, as in a pcap: the MF4
+/// record gives no MAC addresses here, so `net.src` has none.
+#[test]
+fn ethernet_frames_of_other_ethertypes() {
+    use super::super::tests::{beacon, beacon_options};
+    let mut tagged = vec![0, 5, 0x88, 0xB5];
+    tagged.extend_from_slice(&beacon(2, 8));
+    let frames = vec![
+        (1_000_000, 1, 0x88B5, beacon(1, 7)),
+        (2_000_000, 1, 0x8100, tagged),
+        (3_000_000, 1, 0x0800, ip_dlt(1, "NAV", "ip too")),
+    ];
+    let (f, s) = from_bytes("t.mf4", x2e(true, &frames, false, usize::MAX), &beacon_options()).unwrap();
+    assert_eq!(f.line_count(), 3);
+    let field = |l, n: &str| {
+        let id = f.schema().iter().position(|d| d.name == n).unwrap();
+        f.field(l, id).map(|v| match v {
+            crate::FieldValue::Str(b) => String::from_utf8_lossy(&b).into_owned(),
+            crate::FieldValue::U64(n) => n.to_string(),
+            crate::FieldValue::F64(x) => x.to_string(),
+        })
+    };
+    assert_eq!(
+        [field(0, "node"), field(0, "net.transport"), field(0, "net.src")],
+        [Some("1".into()), Some("ETH".into()), None]
+    );
+    assert_eq!([field(1, "node"), field(1, "net.vlan")], [Some("2".into()), Some("5".into())]);
+    assert_eq!(field(2, "proto").as_deref(), Some("DLT"));
+    assert_eq!(s.net.eth, 2);
+}
+
 /// A sorted data group of DLT frames whose bytes are in an SD block (the
 /// record holds the offset), with the ECU id in the record.
 #[test]

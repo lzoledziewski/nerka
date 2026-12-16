@@ -34,9 +34,13 @@ fn payload(source: &dyn LogSource, line: u64) -> String {
 #[test]
 fn every_message_of_the_session_is_read() {
     let s = session();
-    assert_eq!(s.line_count(), 42);
-    assert_eq!(lines(&s, "ptype == announcement").len(), 2);
-    assert_eq!(lines(&s, "net.transport == UDP"), lines(&s, "ptype == announcement"));
+    assert_eq!(s.line_count(), 44);
+    assert_eq!(lines(&s, "ptype == announcement").len(), 3);
+    assert_eq!(lines(&s, "net.transport == UDP"), lines(&s, "ptype == announcement OR ptype == vehicle_id_req"));
+    // The identification answer, from port 13400 to the tester's: read as
+    // a reply of the rule `13400`.
+    assert_eq!(lines(&s, "ptype == vehicle_id_req"), [42]);
+    assert_eq!(lines(&s, "ptype == announcement AND net.sport == 13400 AND net.port == 52000"), [43]);
     assert_eq!(lines(&s, "ptype == diag").len(), 27);
     assert_eq!(lines(&s, "ptype == diag_ack").len(), 10);
     assert_eq!(lines(&s, "net.stream == 1").len(), 2, "the second connection");
@@ -66,7 +70,7 @@ fn uds_fields_and_text() {
     assert_eq!(lines(&s, "spr == 1"), [29]);
     assert_eq!(lines(&s, "rid == 0xff00").len(), 2);
     assert_eq!(lines(&s, "sa == 0x0e80 AND ta == 0x1001 AND resp == request").len(), 12);
-    assert_eq!(lines(&s, "vin == TSTVIN00000000042").len(), 2);
+    assert_eq!(lines(&s, "vin == TSTVIN00000000042").len(), 3, "two announcements and the identification answer");
     assert_eq!(lines(&s, "code == success"), [3]);
     // `uds`: the UDS message's bytes as hex, for any byte pattern.
     assert_eq!(lines(&s, "uds ~ /^2e f1 90/"), [31], "the write");
@@ -157,7 +161,11 @@ fn the_uds_pack_finds_its_lines() {
     assert_eq!(found("slow", &[("ms", "100")]), [19, 25, 26, 27, 28]);
     assert_eq!(found("session", &[]), [6]);
     assert_eq!(found("doip_refused", &[]), [41]);
-    assert_eq!(found("ecu", &[("address", "0x1001")]).len(), 38, "all but B's and the routing request (no target)");
+    assert_eq!(
+        found("ecu", &[("address", "0x1001")]).len(),
+        39,
+        "all but B's, the routing request (no target) and the identification request"
+    );
     assert_eq!(pack.queries.len(), 8, "a query added here gets a line above");
 }
 

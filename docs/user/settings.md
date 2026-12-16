@@ -20,8 +20,10 @@ description: "nerka's settings and where it keeps them: time zones, the AI agent
 - **This window → Name:** a name in the window's title, to tell windows
   apart in **Move to window** and for an agent ([Windows](gui.md#windows)).
 - **Protocols:** which protocols are read in captures, and which datagrams
-  are each one's (rules by port, range, address, VLAN, transport; the most
-  specific wins; a rule without a transport reads UDP and TCP); load your [protocol definitions](protocol-definitions.md). A tab's
+  are each one's (rules by port, range, address, VLAN, layer; the most
+  specific wins; a rule without a layer reads UDP and TCP; layer `eth`
+  matches Ethernet frames that aren't IP, the Port field then being the
+  EtherType and the addresses MACs); load your [protocol definitions](protocol-definitions.md). A tab's
   **Files…** turns protocols on or off per capture.
 - **Text files → Profiles…:** how text files are read, one
   [profile](formats.md#profiles) per line, checked as you type; **Save**

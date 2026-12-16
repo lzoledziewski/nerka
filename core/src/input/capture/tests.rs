@@ -172,7 +172,10 @@ fn dlt_over_udp_is_read_in_place() {
     assert!(f.line_text(2).unwrap().starts_with("1970-01-01 00:01:41.250000\t"), "{:?}", f.line_text(2));
     assert_eq!(f.field(0, 0), Some(crate::FieldValue::Str(b"ECU1".as_slice().into())));
     assert_eq!((s.datagrams, s.messages, s.msg_skipped), (3, 4, 5));
-    assert_eq!((s.net.frames, s.net.udp, s.net.other, s.file_skipped), (6, 5, 1, 0));
+    assert_eq!((s.net.frames, s.net.udp, s.net.other, s.file_skipped), (6, 5, 0, 0));
+    // ARP: an Ethernet frame no protocol reads, counted by its EtherType.
+    assert_eq!((s.net.eth, s.unrouted_eth.get(&0x0806)), (1, Some(&1)));
+    assert!(s.notes().contains(&"1 Ethernet frame of EtherTypes no protocol reads: not read (0x0806: 1)".to_owned()));
     // Nothing was copied: every message is in the file.
     assert_eq!((f.line_count(), f.side_bytes()), (4, 0));
 
@@ -687,4 +690,93 @@ fn pcapng_interface_statistics_tell_the_capture_drops() {
         "{}",
         s.drops_report()
     );
+}
+
+/// A made-up protocol carried right in Ethernet frames (EtherType
+/// 0x88B5): node u2, count u4.
+pub(super) const BEACON: &str = "meta: { id: beacon, endian: be }
+seq:
+  - { id: node, type: u2 }
+  - { id: count, type: u4 }
+-nerka:
+  name: BEACON
+  framing: datagram
+  match: [ { eth: 0x88B5 } ]
+  fields:
+    node: node
+    count: count
+  columns:
+    - { name: node, width: 6 }
+    - { name: count, width: 8 }
+";
+
+pub(super) fn beacon_options() -> CaptureOptions {
+    let def = Arc::new(crate::input::proto::ksy::KsyProtocol::parse(BEACON).unwrap());
+    CaptureOptions { protocols: vec![crate::input::proto::LoadedProtocol::new(def)], ..Default::default() }
+}
+
+pub(super) fn beacon(node: u16, count: u32) -> Vec<u8> {
+    [node.to_be_bytes().as_slice(), &count.to_be_bytes()].concat()
+}
+
+#[test]
+fn ethernet_frames_by_their_ethertype() {
+    // Padded to Ethernet's 46 bytes, as on the wire.
+    let mut padded = beacon(1, 7);
+    padded.resize(46, 0);
+    let frames = vec![
+        (1, eth(0x88B5, &padded)),
+        (2, vlan(0x88B5, &beacon(2, 8))),
+        (3, eth(0x88B6, &beacon(3, 9))),
+        (4, eth(0x0800, &ipv4(17, 1, 0, &udp(3490, &dlt("NAV", "ip too"))))),
+    ];
+    let (f, s) = from_bytes("t", pcap_file(1, &frames), &beacon_options()).unwrap();
+    assert_eq!(f.line_count(), 3);
+    let s_ = |l, n| match field_named(&f, l, n) {
+        Some(crate::FieldValue::Str(v)) => String::from_utf8_lossy(&v).into_owned(),
+        Some(crate::FieldValue::U64(v)) => v.to_string(),
+        other => format!("{other:?}"),
+    };
+    assert_eq!([s_(0, "proto"), s_(0, "node"), s_(0, "count")], ["BEACON", "1", "7"]);
+    assert_eq!([s_(1, "node"), s_(1, "count"), s_(2, "proto")], ["2", "8", "DLT"]);
+    // Where they came from, in the words of the rules.
+    assert_eq!(
+        [s_(0, "net.transport"), s_(0, "net.ethertype"), s_(0, "net.src"), s_(0, "net.dst")],
+        ["ETH", "34997", "02:02:02:02:02:02", "02:02:02:02:02:02"]
+    );
+    assert_eq!(
+        [s_(0, "net.port"), s_(0, "net.sport"), s_(0, "net.vlan"), s_(1, "net.vlan")],
+        ["None", "None", "None", "5"]
+    );
+    assert_eq!([s_(2, "net.transport"), s_(2, "net.ethertype")], ["UDP", "None"]);
+    let q = Filter::Query(Query::compile("net.transport == eth AND net.ethertype == 0x88b5").unwrap());
+    assert_eq!(run_on(&f, &q), [0, 1]);
+    // The padding after a message isn't counted as skipped bytes; the
+    // other EtherType is a note.
+    assert_eq!((s.net.eth, s.msg_skipped), (3, 0));
+    assert!(s.notes().contains(&"1 Ethernet frame of EtherTypes no protocol reads: not read (0x88b6: 1)".to_owned()));
+    // A rule given replaces the definition's own: by VLAN, by MAC.
+    let routes = |r: &str| CaptureOptions { routes: vec![r.parse().unwrap()], ..beacon_options() };
+    let (f, _) = from_bytes("t", pcap_file(1, &frames), &routes("BEACON:eth=0x88B5,vlan=5")).unwrap();
+    assert_eq!(f.line_count(), 2, "the tagged frame and the DLT");
+    let (f, _) = from_bytes("t", pcap_file(1, &frames), &routes("BEACON:eth=0x88B6,src=02:02:02:02:02:02")).unwrap();
+    assert_eq!(field_named(&f, 0, "node"), Some(crate::FieldValue::U64(3)));
+}
+
+#[test]
+fn a_udp_reply_from_a_known_port_is_read() {
+    // DLT from port 3490 to a client's port, and SOME/IP's port winning
+    // over a source port: a destination's rule comes first.
+    let frames = vec![
+        (1, eth(0x0800, &ipv4(17, 1, 0, &udp_from(3490, 50123, &dlt("BACK", "reply"))))),
+        (2, eth(0x0800, &ipv4(17, 2, 0, &udp_from(3490, 41000, b"<13>Oct 17 10:00:01 host app: to syslog")))),
+        (3, eth(0x0800, &ipv4(17, 3, 0, &udp_from(50124, 50125, &dlt("YYY", "neither"))))),
+    ];
+    let o = CaptureOptions { syslog_udp_ports: vec![41000], ..Default::default() };
+    let (f, s) = from_bytes("t", pcap_file(1, &frames), &o).unwrap();
+    assert_eq!(field_named(&f, 0, "proto"), Some(crate::FieldValue::Str(b"DLT".as_slice().into())));
+    assert!(f.line_text(0).unwrap().contains("reply"), "{:?}", f.line_text(0));
+    assert_eq!(field_named(&f, 1, "proto"), Some(crate::FieldValue::Str(b"syslog".as_slice().into())));
+    assert_eq!(f.line_count(), 2);
+    assert_eq!(s.unrouted.get(&50125), Some(&1), "counted by its destination");
 }

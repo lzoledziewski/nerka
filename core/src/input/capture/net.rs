@@ -1,4 +1,5 @@
-//! Transport: link-layer frames to UDP payloads and TCP segments.
+//! Transport: link-layer frames to UDP payloads, TCP segments and
+//! Ethernet frames that aren't IP (by their EtherType).
 //!
 //! Ethernet (with stacked VLAN tags), Linux cooked
 //! captures, raw IP and loopback; IPv4 and IPv6 (extension headers); UDP
@@ -24,10 +25,13 @@ pub enum Payload<'a> {
     Assembled(Vec<u8>),
 }
 
-/// What a frame carries that is read on: a UDP datagram, or a TCP segment.
+/// What a frame carries that is read on: a UDP datagram, a TCP segment,
+/// or an Ethernet frame that isn't IP (its MAC addresses, VLAN tags and
+/// EtherType in the [`Datagram`]; its bytes after the EtherType and tags).
 pub enum Packet<'a> {
     Udp(Datagram, Payload<'a>),
     Tcp(Segment<'a>),
+    Eth(Datagram, &'a [u8]),
 }
 
 /// A TCP segment, as it is in the frame.
@@ -65,6 +69,8 @@ pub struct NetStats {
     pub incomplete: u64,
     /// Frames that weren't IP / UDP, or were too short.
     pub other: u64,
+    /// Ethernet frames that aren't IP, passed on by EtherType.
+    pub eth: u64,
     /// TCP segments with a payload.
     pub tcp: u64,
     /// Their payload bytes.
@@ -117,9 +123,19 @@ impl Net {
     pub fn frame<'a>(&mut self, link: u32, data: &'a [u8], secs: u32, out: &mut dyn FnMut(Packet<'a>)) {
         self.begin(secs);
         let ok = match link {
-            1 => data.len() >= 14 && self.ether_payload(be16(data, 12), &data[14..], out),
-            113 if data.len() >= 16 => self.ether_payload(be16(data, 14), &data[16..], out),
-            276 if data.len() >= 20 => self.ether_payload(be16(data, 0), &data[20..], out),
+            1 if data.len() >= 14 => {
+                let macs = (mac(&data[6..12]), mac(&data[..6]));
+                self.ether_payload(be16(data, 12), &data[14..], macs, out)
+            }
+            // Linux cooked captures: the sender's address only.
+            113 if data.len() >= 16 => {
+                let src = if be16(data, 4) == 6 { mac(&data[6..12]) } else { [0; 6] };
+                self.ether_payload(be16(data, 14), &data[16..], (src, [0; 6]), out)
+            }
+            276 if data.len() >= 20 => {
+                let src = if data[11] == 6 { mac(&data[12..18]) } else { [0; 6] };
+                self.ether_payload(be16(data, 0), &data[20..], (src, [0; 6]), out)
+            }
             101 | 12 | 14 => self.raw_ip(data, out),
             228 => self.ipv4(data, NO_VLAN, out),
             229 => self.ipv6(data, NO_VLAN, out),
@@ -145,7 +161,7 @@ impl Net {
     /// bus logger's `ETH_Frame` record), captured at `secs`.
     pub fn ether_frame<'a>(&mut self, ethertype: u16, data: &'a [u8], secs: u32, out: &mut dyn FnMut(Packet<'a>)) {
         self.begin(secs);
-        if !self.ether_payload(ethertype, data, out) {
+        if !self.ether_payload(ethertype, data, ([0; 6], [0; 6]), out) {
             self.stats.other += 1;
         }
     }
@@ -199,7 +215,15 @@ impl Net {
         });
     }
 
-    fn ether_payload<'a>(&mut self, mut ty: u16, mut d: &'a [u8], out: &mut dyn FnMut(Packet<'a>)) -> bool {
+    /// The payload of an Ethernet frame of type `ty` from and to `macs`
+    /// (source, destination; zero: not known).
+    fn ether_payload<'a>(
+        &mut self,
+        mut ty: u16,
+        mut d: &'a [u8],
+        macs: ([u8; 6], [u8; 6]),
+        out: &mut dyn FnMut(Packet<'a>),
+    ) -> bool {
         let mut vlan = NO_VLAN;
         let mut tags = 0;
         while matches!(ty, 0x8100 | 0x88A8 | 0x9100 | 0x9101 | 0x9200) && d.len() >= 4 {
@@ -213,7 +237,17 @@ impl Net {
         match ty {
             0x0800 => self.ipv4(d, vlan, out),
             0x86DD => self.ipv6(d, vlan, out),
-            _ => false,
+            // Below 0x0600 the field is an 802.3 frame's length (LLC):
+            // not read.
+            0..0x0600 => false,
+            _ => {
+                let mut meta = Datagram { vlan, ethertype: ty, ..Datagram::default() };
+                meta.src[..6].copy_from_slice(&macs.0);
+                meta.dst[..6].copy_from_slice(&macs.1);
+                self.stats.eth += 1;
+                out(Packet::Eth(meta, d));
+                true
+            }
         }
     }
 
@@ -405,6 +439,10 @@ const TCP: u8 = 6;
 
 /// No VLAN tags.
 const NO_VLAN: [u16; 2] = [0, 0];
+
+fn mac(b: &[u8]) -> [u8; 6] {
+    b[..6].try_into().expect("6 bytes")
+}
 
 fn be16(b: &[u8], at: usize) -> u16 {
     u16::from_be_bytes([b[at], b[at + 1]])

@@ -37,7 +37,7 @@ Don't settle these silently: ask.
 
 The open work, in no fixed order; the open review findings are in `docs/dev/review/2026-11-29-findings.md` (among them: a session opening any path it names, R11) and `2026-11-28-findings.md`.
 
-- **0.5.0:** TCP and diagnostics in captures, built (`tcp-and-diagnostics.md`). Not built: CAN / ISO-TP (needs a design; TECMP / ASAM CMP with it), pairing for native SOME/IP. Settled, not built: **capture rules** (`capture-rules.md`): `udp=` / `tcp=` / `eth=` rules, UDP replies matched by their source port, Ethernet frames by EtherType. To reconsider for a later alpha (owner): **time bookmarks**, a bookmark at a moment with no line of its own (a plot cursor kept).
+- **0.5.0:** TCP and diagnostics in captures, built (`tcp-and-diagnostics.md`). Not built: CAN / ISO-TP (needs a design; TECMP / ASAM CMP with it), pairing for native SOME/IP. Built: **capture rules** (`capture-rules.md`): `udp=` / `tcp=` / `eth=` rules, UDP replies matched by their source port, Ethernet frames by EtherType. To reconsider for a later alpha (owner): **time bookmarks**, a bookmark at a moment with no line of its own (a plot cursor kept).
 - **Performance at scale** (`review/2026-11-14-performance-findings.md`, "Still open"): lanes built on the UI thread at first, the merge by time on one thread, the MF4 reader, lanes with defaults drawn point by point, P5, P6, a parallel `.dlt` index.
 - **Benchmark:** the baselines are `review/baseline/bench-*.tsv` (`tools/bench.sh`); the mixed-view cases aren't in `tools/bench.sh` yet.
 - **Time per file and profiles** (`text-profiles.md`): the level rule, anchors and a zone per file not built. **Saved views** (`workspaces.md`): named sessions and the CLI's not built.

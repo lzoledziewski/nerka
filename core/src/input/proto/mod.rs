@@ -308,20 +308,24 @@ impl Framed {
     }
 }
 
-/// The fields a capture adds: where each message's UDP datagram or TCP
-/// segment came from and went to (no value for messages without one: MF4
-/// `DLT_Frame`, or a sender past [`MAX_SENDERS`]); `net.stream` only on
-/// TCP. Not columns, and not in `raw`.
-pub const NET_FIELDS: [FieldDef; 7] = [
+/// The fields a capture adds: where each message's UDP datagram, TCP
+/// segment or Ethernet frame came from and went to (no value for messages
+/// without one: MF4 `DLT_Frame`, or a sender past [`MAX_SENDERS`]);
+/// `net.stream` only on TCP; on an Ethernet frame that isn't IP, the MAC
+/// addresses (when known) and `net.ethertype`, no ports. Not columns, and
+/// not in `raw`.
+pub const NET_FIELDS: [FieldDef; 8] = [
     FieldDef::new("net.src", FieldKind::Str, false),
     FieldDef::new("net.dst", FieldKind::Str, false),
     FieldDef::new("net.sport", FieldKind::U64, false),
     FieldDef::new("net.port", FieldKind::U64, false),
     FieldDef::new("net.vlan", FieldKind::U64, false),
-    // UDP or TCP
+    // UDP, TCP or ETH
     FieldDef::new("net.transport", FieldKind::Name, false),
     // a TCP connection's number, as Wireshark's `tcp.stream`
     FieldDef::new("net.stream", FieldKind::U64, false),
+    // an Ethernet frame's EtherType (not IP)
+    FieldDef::new("net.ethertype", FieldKind::U64, false),
 ];
 
 /// Where a capture's messages came from, by `Framed::origin`: an id below
@@ -335,8 +339,9 @@ pub struct Origins {
     /// Origins from `MAX_CHANNELS` on: a channel and an index into `senders`.
     pairs: Vec<(u16, u32)>,
     senders: Vec<crate::input::capture::route::Datagram>,
-    /// Each sender's source and destination address as text.
-    texts: Vec<[String; 2]>,
+    /// Each sender's source and destination address as text (a MAC
+    /// address not known: none).
+    texts: Vec<[Option<String>; 2]>,
 }
 
 impl Origins {
@@ -345,7 +350,11 @@ impl Origins {
         pairs: Vec<(u16, u32)>,
         senders: Vec<crate::input::capture::route::Datagram>,
     ) -> Origins {
-        let texts = senders.iter().map(|d| [addr_text(&d.src, d.v6), addr_text(&d.dst, d.v6)]).collect();
+        use crate::input::capture::route::mac_text;
+        let text = |d: &crate::input::capture::route::Datagram, a: &[u8; 16]| {
+            if d.ethertype != 0 { mac_text(a) } else { Some(addr_text(a, d.v6)) }
+        };
+        let texts = senders.iter().map(|d| [text(d, &d.src), text(d, &d.dst)]).collect();
         Origins { channels, pairs, senders, texts }
     }
 
@@ -368,7 +377,7 @@ impl Origins {
         self.channels.capacity() * 4
             + self.pairs.capacity() * 8
             + self.senders.capacity() * size_of::<crate::input::capture::route::Datagram>()
-            + self.texts.iter().map(|t| t[0].capacity() + t[1].capacity() + 48).sum::<usize>()
+            + self.texts.iter().flatten().map(|t| t.as_ref().map_or(0, String::capacity) + 24).sum::<usize>()
     }
 }
 
@@ -694,15 +703,24 @@ impl Records {
         let Index::Framed { msgs, .. } = &self.index else { return None };
         let s = self.origins.sender(msgs.get(usize::try_from(line).ok()?)?.origin())?;
         let d = self.origins.senders.get(s)?;
+        let eth = d.ethertype != 0;
         Some(match k {
-            0 => FieldValue::Str(self.origins.texts[s][0].as_bytes().into()),
-            1 => FieldValue::Str(self.origins.texts[s][1].as_bytes().into()),
-            2 => FieldValue::U64(d.src_port.into()),
-            3 => FieldValue::U64(d.dst_port.into()),
+            0 | 1 => FieldValue::Str(self.origins.texts[s][k].as_deref()?.as_bytes().into()),
+            2 if !eth => FieldValue::U64(d.src_port.into()),
+            3 if !eth => FieldValue::U64(d.dst_port.into()),
             4 if d.vlan[0] != 0 => FieldValue::U64(d.vlan[0].into()),
-            4 => return None,
-            5 => FieldValue::Str(if d.tcp { b"TCP".as_slice() } else { b"UDP".as_slice() }.into()),
+            5 => FieldValue::Str(
+                if eth {
+                    b"ETH".as_slice()
+                } else if d.tcp {
+                    b"TCP".as_slice()
+                } else {
+                    b"UDP".as_slice()
+                }
+                .into(),
+            ),
             6 if d.tcp => FieldValue::U64(d.stream.into()),
+            7 if eth => FieldValue::U64(d.ethertype.into()),
             _ => return None,
         })
     }

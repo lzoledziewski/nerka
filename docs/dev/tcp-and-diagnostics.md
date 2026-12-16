@@ -114,7 +114,8 @@ fn sync(&self, buf: &[u8]) -> Option<usize>;    // default: the first offset who
 
 ### 3. Rules and fields
 
-- A rule matches both transports unless it names one (`transport=tcp` /
+- A rule matches both transports unless it names one (`tcp=13400`,
+  `capture-rules.md`; or `transport=tcp` /
   `udp`; CLI `--route`, Settings → Captures → Rules ▸ gets a column).
   The port options (`--dlt-port`, `--someip-port`, `--protocol-port`)
   keep their names and match both.

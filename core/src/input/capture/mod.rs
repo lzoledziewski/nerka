@@ -161,6 +161,9 @@ pub struct CaptureStats {
     /// TCP segments (with a payload) of connections no rule sent to a
     /// protocol, by the server's port.
     pub unrouted_tcp: HashMap<u16, u64>,
+    /// Ethernet frames that aren't IP no rule sent to a protocol, by
+    /// EtherType.
+    pub unrouted_eth: HashMap<u16, u64>,
     /// Gaps in TCP streams: bytes the capture never saw.
     pub stream_gaps: u64,
     pub stream_gap_bytes: u64,
@@ -233,10 +236,13 @@ impl CaptureStats {
                 self.stream_gap_bytes
             ));
         }
-        if let Some(note) = unrouted_note(("UDP datagram", "UDP datagrams"), &self.unrouted) {
+        if let Some(note) = unrouted_note(("UDP datagram", "UDP datagrams"), "ports", &self.unrouted) {
             out.push(note);
         }
-        if let Some(note) = unrouted_note(("TCP segment", "TCP segments"), &self.unrouted_tcp) {
+        if let Some(note) = unrouted_note(("TCP segment", "TCP segments"), "ports", &self.unrouted_tcp) {
+            out.push(note);
+        }
+        if let Some(note) = unrouted_note(("Ethernet frame", "Ethernet frames"), "EtherTypes", &self.unrouted_eth) {
             out.push(note);
         }
         let dropped: u64 = self.drops.iter().flatten().map(pcap::Drops::total).sum();
@@ -256,20 +262,25 @@ impl CaptureStats {
 }
 
 /// `40 UDP datagrams on ports no protocol reads: not read (30501: 30,
-/// 30502: 10)`: the busiest three ports, then how many others.
-fn unrouted_note(what: (&str, &str), ports: &HashMap<u16, u64>) -> Option<String> {
+/// 30502: 10)`: the busiest three ports, then how many others; EtherTypes
+/// (`by` "EtherTypes") in hex.
+fn unrouted_note(what: (&str, &str), by: &str, ports: &HashMap<u16, u64>) -> Option<String> {
     let total: u64 = ports.values().sum();
     if total == 0 {
         return None;
     }
     let mut busiest: Vec<(u16, u64)> = ports.iter().map(|(&p, &n)| (p, n)).collect();
     busiest.sort_by_key(|&(p, n)| (std::cmp::Reverse(n), p));
-    let mut each: Vec<String> = busiest.iter().take(3).map(|(p, n)| format!("{p}: {n}")).collect();
+    let hex = by == "EtherTypes";
+    let key = |p: u16| if hex { format!("{p:#06x}") } else { p.to_string() };
+    let mut each: Vec<String> = busiest.iter().take(3).map(|(p, n)| format!("{}: {n}", key(*p))).collect();
     if busiest.len() > 3 {
         let rest = busiest.len() - 3;
-        each.push(format!("{rest} other port{}", if rest == 1 { "" } else { "s" }));
+        let one = &by[..by.len() - 1];
+        each.push(format!("{rest} other {}", if rest == 1 { one } else { by }));
     }
-    Some(format!("{} on ports no protocol reads: not read ({})", counted(total, what.0, what.1), each.join(", ")))
+    let on = if hex { "of" } else { "on" };
+    Some(format!("{} {on} {by} no protocol reads: not read ({})", counted(total, what.0, what.1), each.join(", ")))
 }
 
 /// `1 gap`, `2 gaps`.
@@ -450,6 +461,7 @@ impl<'a> Sink<'a, '_> {
         self.net.frame(link, data, secs, &mut |packet| match packet {
             Packet::Udp(dg, payload) => c.udp(rules, &dg, &payload, channel),
             Packet::Tcp(s) => c.tcp(streams, stream_rules, s.meta, s.seq, s.flags, Cow::Borrowed(s.payload), channel),
+            Packet::Eth(dg, payload) => c.eth(rules, &dg, &Payload::InFrame(payload), channel),
         });
     }
 
@@ -464,6 +476,7 @@ impl<'a> Sink<'a, '_> {
                 Packet::Tcp(s) => {
                     c.tcp(streams, stream_rules, s.meta, s.seq, s.flags, Cow::Borrowed(s.payload), channel)
                 }
+                Packet::Eth(dg, payload) => c.eth(rules, &dg, &Payload::InFrame(payload), channel),
             }),
             // Not in the file: whatever comes out of it is copied.
             Cow::Owned(v) => self.net.ether_frame(ethertype, &v, secs, &mut |packet| match packet {
@@ -475,6 +488,7 @@ impl<'a> Sink<'a, '_> {
                     let payload = Cow::Owned(s.payload.to_vec());
                     c.tcp(streams, stream_rules, s.meta, s.seq, s.flags, payload, channel);
                 }
+                Packet::Eth(dg, payload) => c.eth(rules, &dg, &Payload::Assembled(payload.to_vec()), channel),
             }),
         }
     }
@@ -539,9 +553,17 @@ fn rules(options: &CaptureOptions, protos: &[Arc<dyn Protocol>]) -> Vec<(ProtoId
     out.into_iter().map(|(_, _, id, r)| (id, r)).collect()
 }
 
-/// The protocol of a UDP datagram: the first rule that matches it.
+/// The protocol of a UDP datagram or an Ethernet frame: the first rule
+/// that matches it.
 fn route(rules: &[(ProtoId, Match)], dg: &Datagram) -> Option<ProtoId> {
     rules.iter().find(|(_, r)| r.matches(dg)).map(|(p, _)| *p)
+}
+
+/// The protocol of a UDP datagram: by the rules, else as if it were sent
+/// the other way (owner: a reply from a known port, as a DoIP vehicle
+/// identification response from port 13400 to the tester's, is read).
+fn route_udp(rules: &[(ProtoId, Match)], dg: &Datagram) -> Option<ProtoId> {
+    route(rules, dg).or_else(|| route(rules, &dg.reversed()))
 }
 
 /// A rule for TCP connections: its protocol and that protocol's reader.
@@ -641,12 +663,24 @@ impl OriginTable {
 impl<'a> Collector<'a> {
     /// A UDP datagram: to its protocol, or counted.
     fn udp(&mut self, rules: &[(ProtoId, Match)], dg: &Datagram, payload: &Payload<'_>, channel: usize) {
-        match route(rules, dg) {
+        match route_udp(rules, dg) {
             Some(proto) => {
                 let (secs, usecs) = self.at;
                 self.too_far |= !self.datagram(payload, proto, channel, Some(dg), secs, usecs);
             }
             None => *self.stats.unrouted.entry(dg.dst_port).or_default() += 1,
+        }
+    }
+
+    /// An Ethernet frame that isn't IP: to the protocol of its EtherType,
+    /// or counted.
+    fn eth(&mut self, rules: &[(ProtoId, Match)], dg: &Datagram, payload: &Payload<'_>, channel: usize) {
+        match route(rules, dg) {
+            Some(proto) => {
+                let (secs, usecs) = self.at;
+                self.too_far |= !self.datagram(payload, proto, channel, Some(dg), secs, usecs);
+            }
+            None => *self.stats.unrouted_eth.entry(dg.ethertype).or_default() += 1,
         }
     }
 

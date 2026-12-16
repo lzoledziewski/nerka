@@ -384,6 +384,16 @@ fn a_definition_names_its_datagrams() {
     let bad = small("  - { id: x, type: u1 }", "    x: x")
         .replace("  framing: datagram", "  framing: datagram\n  match: [ { port: 1, vlan: 0 } ]");
     assert_eq!(error(&bad).2, "VLAN id 0 isn't 1 to 4094");
+    // A transport named, an Ethernet frame by its EtherType.
+    let text = small("  - { id: x, type: u1 }", "    x: x").replace(
+        "  framing: datagram",
+        "  framing: datagram\n  match: [ { udp: 13400 }, tcp=13400, { eth: 0x88B5, vlan: 5 } ]",
+    );
+    let rules: Vec<String> = load(&text).routes().iter().map(ToString::to_string).collect();
+    assert_eq!(rules, ["udp=13400", "tcp=13400", "eth=0x88b5,vlan=5"]);
+    let bad = small("  - { id: x, type: u1 }", "    x: x")
+        .replace("  framing: datagram", "  framing: datagram\n  match: [ { eth: 0x88B5, port: 1 } ]");
+    assert_eq!(error(&bad).2, "an Ethernet rule (eth=) can't have a port: it isn't IP");
 }
 
 #[test]

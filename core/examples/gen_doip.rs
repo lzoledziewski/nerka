@@ -1,7 +1,9 @@
 //! A made-up diagnostic session as a pcap: two ECUs announce themselves
 //! over UDP, a tester opens DoIP over TCP to each and sends UDS requests;
 //! the answers include pending responses (0x78), refusals, a request that
-//! is never answered and one whose answer is suppressed. Every address,
+//! is never answered and one whose answer is suppressed; at the end the
+//! tester asks for vehicle identification over UDP and ECU A answers from
+//! port 13400 to the tester's port (a reply). Every address,
 //! VIN and number is invented. For examples/protocols/doip.ksy's tests
 //! (core/tests/doip_ksy.rs includes this file) and the user guide.
 //!
@@ -89,8 +91,12 @@ impl Capture {
     }
 
     fn udp(&mut self, src: [u8; 4], dst: [u8; 4], port: u16, payload: &[u8]) {
-        let mut u = port.to_be_bytes().to_vec();
-        u.extend_from_slice(&port.to_be_bytes());
+        self.udp_ports(src, dst, port, port, payload);
+    }
+
+    fn udp_ports(&mut self, src: [u8; 4], dst: [u8; 4], sport: u16, dport: u16, payload: &[u8]) {
+        let mut u = sport.to_be_bytes().to_vec();
+        u.extend_from_slice(&dport.to_be_bytes());
         u.extend_from_slice(&((8 + payload.len()) as u16).to_be_bytes());
         u.extend_from_slice(&[0, 0]);
         u.extend_from_slice(payload);
@@ -237,5 +243,17 @@ pub fn capture() -> Vec<u8> {
     c.tcp(&mut l.to, 0x18, &bad);
     c.after(2);
     c.tcp(&mut l.back, 0x18, &ack(0x7777, TESTER, 0x03, &[0x22, 0xf1, 0x90]));
+
+    // Vehicle identification over UDP: asked from the tester's port,
+    // answered from 13400 to it.
+    c.after(100);
+    c.udp_ports([10, 0, 0, 1], [255, 255, 255, 255], 52000, 13400, &doip(0x0001, &[]));
+    c.after(4);
+    let mut a = VIN.to_vec();
+    a.extend_from_slice(&ECU_A.to_be_bytes());
+    a.extend_from_slice(&[0x02, 0, 0, 0, 0, ECU_A as u8]);
+    a.extend_from_slice(&[0; 6]);
+    a.extend_from_slice(&[0, 0]);
+    c.udp_ports(ip_a, [10, 0, 0, 1], 13400, 52000, &doip(0x0004, &a));
     c.pcap()
 }
