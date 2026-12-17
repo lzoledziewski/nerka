@@ -275,7 +275,8 @@ fn header(line: &str, content: &str, ln: usize) -> Result<PackQuery, (usize, Str
                             return at(
                                 start,
                                 format!(
-                                    "invalid signal '{s}' (group:options: num, enum, time, filtered, per(LIFECYCLE), default(VALUE))"
+                                    "invalid signal '{s}' (group:options: num, enum, time, filtered, per(LIFECYCLE), \
+                                     default(VALUE), value(EXPR))"
                                 ),
                             );
                         }

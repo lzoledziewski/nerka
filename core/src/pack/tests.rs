@@ -101,6 +101,14 @@ fn signals_attribute_pins_kinds() {
     assert!(format_query(q).starts_with("query q  signals: s:enum:per(ecu1):default(not ready), t:time\n"));
     let e = parse_pack("t", "pack p\nquery q  signals: s:per(9)\n    /x/\n").unwrap_err();
     assert!(e.to_string().contains("not a lifecycle's name"), "{e}");
+    // An advanced value, spaces and all, written back the same; a wrong one
+    // said when the pack is read.
+    let text = "pack p\nquery q  signals: s:default(0):value(@s + ($v == up)), t:time\n    /v=(?<v>\\w+)/\n";
+    let q = &pack(text).queries[0];
+    assert_eq!(q.signals[0].1.value.as_deref(), Some("@s + ($v == up)"));
+    assert!(format_query(q).starts_with("query q  signals: s:default(0):value(@s + ($v == up)), t:time\n"));
+    let e = parse_pack("t", "pack p\nquery q  signals: s:value($s = 1)\n    /x/\n").unwrap_err();
+    assert!(e.to_string().contains("write == to compare"), "{e}");
 }
 
 #[test]

@@ -124,6 +124,8 @@ impl SignalOptions {
                 continue;
             }
             if let Some(v) = arg("value(") {
+                // Said when it is read (a pack's line), not when it is used.
+                parse_value(&v)?;
                 o.value = Some(v.trim().to_owned());
                 continue;
             }
@@ -2058,9 +2060,12 @@ pub fn query_signals(
             let mut def = SignalDef::new(&g.name, SignalKind::Enum, &text, Some(&g.name)).ok()?;
             def.queries = g.queries;
             let options = chosen(&def.name).unwrap_or_default().over(&g.pin);
-            def.kind = match options.kind {
-                Some(k) => k,
-                None => def.infer_kind(source),
+            def.kind = match (options.kind, options.value.as_deref().map(ValueExpr::parse)) {
+                (Some(k), _) => k,
+                // A value's kind is its own: a text, else a number.
+                (None, Some(Ok(v))) if v.gives_text() => SignalKind::Enum,
+                (None, Some(Ok(_))) => SignalKind::Num,
+                (None, _) => def.infer_kind(source),
             };
             // A default that doesn't fit the kind is left out, not the signal.
             let without_default = SignalOptions { default: None, ..options.clone() };
@@ -2461,6 +2466,18 @@ mod tests {
         let num = SignalOptions { kind: Some(SignalKind::Num), ..Default::default() };
         let s = query_signals(&parts, &file, &|_| Some(num.clone())).remove(0);
         assert_eq!((s.kind(), s.default_value(), s.per()), (SignalKind::Num, None, Some("ecu1")));
+        // A value in the pack's options: its kind from the value, not the
+        // captured text.
+        let pins = [("s".to_owned(), SignalOptions::parse("value($s == up)").unwrap())];
+        let parts = [QueryPart { name: "p.state", nfd: r"/s=(?<s>\w+)/", pins: &pins }];
+        let s = query_signals(&parts, &file, &|_| None).remove(0);
+        assert_eq!((s.kind(), s.value_source()), (SignalKind::Num, Some("$s == up")));
+        let ev: Vec<_> = s.series(&file, &Progress::new()).unwrap().iter().map(|(r, v)| (r, s.format(v))).collect();
+        assert_eq!(ev, [(0, "1".to_owned()), (1, "0".to_owned())]);
+        assert_eq!(
+            SignalOptions::parse("value($s = up)").unwrap_err().to_string(),
+            "value($s = up): write == to compare (at 4)"
+        );
     }
 
     #[test]
