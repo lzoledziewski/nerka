@@ -1,4 +1,4 @@
-# Signal values (design, not built)
+# Signal values (built)
 
 A signal's value today is its regex group's capture (or a message's
 argument). An **advanced value** replaces the capture with a value worked
@@ -25,9 +25,11 @@ gap:value(@t_rx - @t_tx)=
 - The query is as today: it can't use signals (owner: so that filtering
   is deterministic). Only `EXPR` reads signals.
 - **`EXPR`**: numbers, text (`'…'`, or a bare word compared with:
-  `$s == started`), `$g` (a group of the line's regexes), `@x` (a
-  signal's state before this line; `@x.elapsed`, `@x.remaining`), `+ - *
-  /`, comparisons and `and / or / not` (1 or 0), parentheses, `has($g)`
+  `$s == started`), `$g` (a group of the line's regexes), `@x` (another
+  signal's state on the line, as a filter reads it: an event on this line
+  counts, so `value(@speed * 3.6)` on the speed's own line works; its own
+  `@name`: its state before the line), `@x.elapsed`, `@x.remaining`, `+ -
+  * /`, comparisons and `and / or / not` (1 or 0), parentheses, `has($g)`
   (1 if the group matched). A value that needs something missing (a group
   that didn't match, a signal with no state yet and no default) is none:
   the line carries no value.
@@ -38,14 +40,21 @@ gap:value(@t_rx - @t_tx)=
 
 ## Order and determinism
 
-Advanced signals are worked out in line order, each value from the
-states just before its line: a counter reading its own state (`@starts +
-1`) and two advanced signals reading each other are deterministic, with
-no dependency check. Each query is searched as a regex signal's is (fast
-path, in parallel); then one pass over the matches, in row order, works
-out the values.
+A signal's inputs are built before it (each one's series, cached as
+usual); a signal reads its own state before each line. Signals reading
+each other in a circle are an error naming it (`a → b → a`): simpler to
+follow than values interleaved line by line, and a counter still works.
+Reading a `filtered` signal is an error too (its events depend on the
+filter). Lifecycles don't use signals with a value (a lifecycle's
+`reset @x` or time signal), so no circle runs through one.
 
-A signal with a value read from a `filtered` signal is `filtered` too.
+Parallelism: the query is searched as a regex signal's is (fast path, in
+parallel), and each matched line's reads (groups, inputs' states) are
+done in parallel. Only a value that reads its own state is worked out in
+row order, over those reads (arithmetic only); the others in parallel.
+The events are built per source and lifecycles and cached
+(`SignalDef::value_series`, as a lifecycle's events), since a counter's
+values depend on where lifecycles start.
 
 ## Recomputed from its inputs: not queryable
 
@@ -63,7 +72,8 @@ either.
   into **Value**; the query may then be left empty (not queryable,
   said under the field). Preview shows the values.
 - `--signal 'kmh:value($v * 3.6)=/speed=(?<v>\d+)/'`; the saved signals
-  file stores the same line.
+  file stores the same line; a pack query's `signals:` options take
+  `value(…)` too.
 - The spec parser finds the `=` before the query outside parentheses
   (`value($s == started)`), and `:` likewise.
 

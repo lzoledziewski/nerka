@@ -678,6 +678,18 @@ impl SignalCond {
                 pos: self.pos,
             });
         }
+        if let Some(why) = def.value_error() {
+            return Err(DslError { msg: format!("'@{}': {why}", self.name), pos: self.pos });
+        }
+        if !def.is_queryable() {
+            return Err(DslError {
+                msg: format!(
+                    "'@{}' is worked out from other signals' events (its value has no query): a filter can't use it",
+                    self.name
+                ),
+                pos: self.pos,
+            });
+        }
         if def.scope() == SignalScope::Filtered {
             return Err(DslError {
                 msg: format!(

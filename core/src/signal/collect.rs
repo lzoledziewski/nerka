@@ -175,7 +175,7 @@ impl Signals {
         // (bound definition, the field it is keyed by, the value it wants)
         let mut keyed: Vec<(SignalDef, FieldId, Want)> = Vec::new();
         for d in self.iter() {
-            if !matches!(d.builtin, Builtin::No) || d.cached(key).is_some() {
+            if !matches!(d.builtin, Builtin::No) || d.value.is_some() || d.cached(key).is_some() {
                 continue;
             }
             // Copies share their events: collected once.

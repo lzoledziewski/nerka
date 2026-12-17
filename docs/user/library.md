@@ -145,7 +145,7 @@ query frame_drops(cam)  parent: cam_scope  labels: system/vision, perf  color: v
   - `signals:` options for its named groups as [signals](signals.md):
     `GROUP:OPTIONS`, comma-separated, the options being those of a saved
     signal (`num`, `enum`, `time`, `filtered`, `per(LIFECYCLE)`,
-    `default(VALUE)`, joined by `:`). Example:
+    `default(VALUE)`, `value(EXPR)`, joined by `:`). Example:
     `signals: t:time, ota:enum:per(ecu1):default(idle)`. What isn't given
     is worked out (the kind from the first values). The Signals panel can
     change them for a tab; 💾 (**Save to pack**) writes them here. An entry for

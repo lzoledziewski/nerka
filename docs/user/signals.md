@@ -28,6 +28,7 @@ defaults to the signal's name. Parts:
 | `all` (default), `filtered` | where events come from: every line, or only the lines the filter keeps (the panel and plot; a filter can't use such a signal) |
 | `per(LIFECYCLE)` | reset at each start of a [lifecycle](lifecycles.md) instead of each file's start |
 | `default(VALUE)` | the value before the first event (per lifecycle with `per`) |
+| `value(EXPR)` | an [advanced value](#advanced-values) in place of the group's capture |
 
 `off ` in front keeps a saved signal but doesn't compute it.
 
@@ -54,6 +55,44 @@ defaults to the signal's name. Parts:
   Profiles… (a signal of yours with the same name wins);
 - [lifecycles](lifecycles.md) (`@ecu1`, the lifecycle's number) and
   [checks](checks.md) (`@storm`, a count of what the check found).
+
+## Advanced values
+
+`value(EXPR)` works out a line's value instead of taking a group's
+capture: the line carries a value where the query matches, as before.
+In the Signals panel's form: **Advanced**, then **Value** in place of
+**Group**.
+
+```
+active:value($s == started)=/engine (?<s>started|stopped)/
+kmh:value($v * 3.6)=/speed=(?<v>\d+)/
+starts:default(0):value(@starts + 1)=/engine started/
+speed_at_reset:value(@speed)=/ECU reset/
+gap:value(@t_rx - @t_tx)=
+```
+
+- `EXPR`: numbers, text (`'…'`, or a word: `$s == started`), `$g` (a
+  named group of the query's regexes), `has($g)` (1 if the group matched),
+  `@x` (another signal's state on the line, as a filter reads it: an
+  event on this line counts), `@x.elapsed`, `@x.remaining`, `+ - * /`,
+  `== != < <= > >=` and `and or not` (giving 1 or 0), parentheses. Two
+  values that read as numbers compare as numbers, else as text.
+- The signal's **own** `@name` is its state before the line: `@starts +
+  1` counts (from its `default`, again at each file, or each lifecycle
+  with `per`).
+- A value that needs what isn't there (a group that didn't match, a
+  signal without a state, a division by zero, text where a number is
+  needed) is none: the line carries no value.
+- Its kind: given (`:num`, `:enum`, `:time`), else `enum` when the value
+  is a text (`value(idle)`), else `num`.
+- The query still can't use signals; only the value reads them.
+- **Without a query** (`gap:value(@t_rx - @t_tx)=`) the value is worked
+  out again on every event of a signal it reads. A filter can't use such a
+  signal (nor one whose value reads it); the panel, the plot and the line
+  window show it.
+- Signals whose values read each other in a circle are an error naming
+  it; so is reading a `filtered` signal. Lifecycles don't reset on or
+  take their time from a signal with a value.
 
 ## Events and states
 

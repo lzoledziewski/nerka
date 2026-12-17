@@ -36,6 +36,11 @@ in `features.md`, `gui-decisions.md` and the design docs.
 - DoIP's message text is the field `payload` (was `data`), as every
   protocol's, so `payload ~ …` finds DoIP lines in a capture of several
   protocols too.
+- Signals take an advanced value, `value(EXPR)`, in place of a group's
+  capture: constants, groups, arithmetic, comparisons, other signals'
+  states and their own (a counter); without a query, worked out on the
+  events of the signals it reads, and not usable in filters
+  (`signal-values.md`).
 
 ## 0.4.1-alpha.1 (2026-12-12, pre-release)
 

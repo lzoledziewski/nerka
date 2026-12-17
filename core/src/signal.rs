@@ -47,6 +47,8 @@
 //!        | [ "off " ] "lifecycle " LIFECYCLE-SPEC -- crate::lifecycle
 //!                                           -- off: kept, not computed
 //! PART  := KIND | SCOPE | "per(" LIFECYCLE ")" | "default(" VALUE ")"
+//!        | "value(" EXPR ")"   -- the value worked out on the line
+//!                              (value.rs); QUERY may then be empty
 //! KIND  := num | enum | time           -- default num
 //! SCOPE := all | filtered              -- default all
 //! GROUP := regex group name            -- default NAME
@@ -55,6 +57,16 @@
 //!
 //! e.g. `speed=/speed=(?<speed>\d+)/`, `gear(g):enum=apid == NAV AND payload ~ /gear (?<g>\w)/`
 //! or `ota(s):enum:per(boot):default(idle)=/OTA state=(?<s>\w+)/`.
+//!
+//! **Advanced values** (`value(EXPR)`, `signal/value.rs`, docs/dev/signal-values.md):
+//! the value is worked out on each line the query matches, from constants,
+//! the line's groups (`$g`) and signals' states (`@x`, on the line, as a
+//! filter reads it; the signal's own `@name` is its state before the
+//! line, so a counter works). The query still can't use signals. Without
+//! a query the value is worked out again on every event of a signal it
+//! reads, and a filter can't use the signal ([`SignalDef::is_queryable`]).
+//! Signals reading each other in a circle are an error; lifecycles don't
+//! use signals with a value.
 
 use crate::dsl::{Cond, DslError, Expr, FieldTest, Query};
 use crate::engine::search::{Filter, Matcher, scan};
@@ -67,6 +79,9 @@ use regex::bytes::Regex;
 use std::sync::{Arc, Mutex, OnceLock};
 
 mod collect;
+mod value;
+
+use value::{Inputs, Val, ValueExpr};
 
 /// How a signal is set up, apart from its name and query: a saved signal's
 /// spec between its name and `=` (`:enum:filtered:per(ecu1):default(idle)`),
@@ -81,14 +96,17 @@ pub struct SignalOptions {
     pub per: Option<String>,
     /// Its state where no event set it (`default(VALUE)`), as written.
     pub default: Option<String>,
+    /// An advanced value (`value(EXPR)`), as written.
+    pub value: Option<String>,
 }
 
 impl SignalOptions {
     /// `:`-separated words: a kind (`num`, `enum`, `time`), a scope (`all`,
-    /// `filtered`), `per(LIFECYCLE)`, `default(VALUE)`, in any order.
+    /// `filtered`), `per(LIFECYCLE)`, `default(VALUE)`, `value(EXPR)`, in
+    /// any order (a `:` inside parentheses or quotes doesn't separate).
     pub fn parse(words: &str) -> Result<SignalOptions, SignalError> {
         let mut o = SignalOptions::default();
-        for w in words.split(':') {
+        for w in split_top(words, ':') {
             let w = w.trim();
             let lower = w.to_ascii_lowercase();
             let arg = |key: &str| {
@@ -105,12 +123,17 @@ impl SignalOptions {
                 o.default = Some(d);
                 continue;
             }
+            if let Some(v) = arg("value(") {
+                o.value = Some(v.trim().to_owned());
+                continue;
+            }
             match lower.as_str() {
                 "all" => o.scope = Some(SignalScope::All),
                 "filtered" => o.scope = Some(SignalScope::Filtered),
                 k => o.kind = Some(SignalKind::parse(k).ok_or_else(|| {
                     SignalError::Spec(format!(
-                        "unknown kind or scope '{w}' (num, enum, time; all, filtered; per(LIFECYCLE), default(VALUE))"
+                        "unknown kind or scope '{w}' (num, enum, time; all, filtered; per(LIFECYCLE), default(VALUE), \
+                         value(EXPR))"
                     ))
                 })?),
             }
@@ -133,6 +156,9 @@ impl SignalOptions {
         if let Some(d) = &self.default {
             words.push(format!("default({d})"));
         }
+        if let Some(v) = &self.value {
+            words.push(format!("value({v})"));
+        }
         words.join(":")
     }
 
@@ -143,6 +169,7 @@ impl SignalOptions {
             scope: self.scope.or(base.scope),
             per: self.per.clone().or_else(|| base.per.clone()),
             default: self.default.clone().or_else(|| base.default.clone()),
+            value: self.value.clone().or_else(|| base.value.clone()),
         }
     }
 
@@ -150,11 +177,12 @@ impl SignalOptions {
         *self == SignalOptions::default()
     }
 
-    /// `def` with these options' scope, lifecycle and default (its kind is
-    /// set where it is made: a default is read in it).
+    /// `def` with these options' scope, lifecycle, value and default (its
+    /// kind is set where it is made: a default is read in it).
     pub fn apply(&self, def: SignalDef) -> Result<SignalDef, SignalError> {
         def.with_scope(self.scope.unwrap_or_default())
             .with_per(self.per.as_deref())
+            .with_value(self.value.as_deref())?
             .with_default(self.default.as_deref())
     }
 }
@@ -780,7 +808,26 @@ pub struct SignalDef {
     /// The profiles it comes from (a text file's `signal` clause), each
     /// file's own: edited there, not in the Signals panel.
     profiles: Vec<String>,
+    /// An advanced value, in place of the group's capture.
+    value: Option<Arc<ValueSig>>,
 }
+
+/// A signal's advanced value (`value(EXPR)`), with the signals it reads.
+#[derive(Debug)]
+struct ValueSig {
+    expr: ValueExpr,
+    /// No query: worked out on its inputs' events, and not queryable.
+    recomputed: bool,
+    /// The signals `expr` reads (its own name aside), linked by name
+    /// ([`Signals::link`]).
+    inputs: Vec<Arc<SignalDef>>,
+    /// Why it can't be worked out: a signal it reads isn't defined, is
+    /// `filtered`, or reads it back.
+    broken: Option<String>,
+}
+
+/// The query of a signal with a value and no query: never searched.
+const NO_QUERY: &str = "/(?<no_query>)/";
 
 impl SignalDef {
     /// `group` defaults to `name`. The query is compiled but not bound:
@@ -823,6 +870,7 @@ impl SignalDef {
             queries: Vec::new(),
             argument: None,
             profiles: Vec::new(),
+            value: None,
         })
     }
 
@@ -856,12 +904,98 @@ impl SignalDef {
             queries: vec![from.to_owned()],
             argument: Some(index),
             profiles: Vec::new(),
+            value: None,
         })
     }
 
     /// The message argument it takes, for one made by [`Self::argument`].
     pub fn argument_index(&self) -> Option<usize> {
         self.argument
+    }
+
+    /// A signal with an advanced value (`value(EXPR)`, module docs) on the
+    /// lines `query` matches; an empty query: worked out on the events of
+    /// the signals it reads (not queryable). Its kind is `kind`, else
+    /// `enum` if the value is a text, else `num`.
+    pub fn computed(name: &str, kind: Option<SignalKind>, query: &str, value: &str) -> Result<SignalDef, SignalError> {
+        let expr = parse_value(value)?;
+        let kind = kind.unwrap_or(if expr.gives_text() { SignalKind::Enum } else { SignalKind::Num });
+        let recomputed = query.trim().is_empty();
+        let mut def = if recomputed {
+            if !is_name(name.trim()) {
+                return Err(SignalError::Name(format!(
+                    "'{}' isn't a name (letters, digits and _, not first a digit)",
+                    name.trim()
+                )));
+            }
+            SignalDef { name: name.trim().to_ascii_lowercase(), kind, ..SignalDef::source_time() }
+        } else {
+            let query = Query::compile(query).map_err(SignalError::Query)?;
+            if uses_signals(query.expr()) {
+                return Err(SignalError::Query(DslError {
+                    msg: "a signal's query can't use other signals (its value can)".into(),
+                    pos: 0,
+                }));
+            }
+            SignalDef { name: name.trim().to_ascii_lowercase(), kind, query, ..SignalDef::source_time() }
+        };
+        def.group = def.name.clone();
+        def.builtin = Builtin::No;
+        if recomputed {
+            def.query = Query::compile(NO_QUERY).expect("valid");
+        }
+        def.value = Some(Arc::new(ValueSig { expr, recomputed, inputs: Vec::new(), broken: None }));
+        def.with_value(Some(value))
+    }
+
+    /// The same signal with an advanced value in place of its capture
+    /// (`None`: as it is). The groups it reads must be its query's.
+    pub fn with_value(mut self, value: Option<&str>) -> Result<SignalDef, SignalError> {
+        let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else { return Ok(self) };
+        let expr = parse_value(value)?;
+        let recomputed = self.value.as_ref().is_some_and(|v| v.recomputed);
+        let mut have = Vec::new();
+        positive_regexes(self.query.expr(), false, &mut |re| {
+            have.extend(re.capture_names().flatten().map(str::to_owned));
+        });
+        for g in expr.groups() {
+            if recomputed {
+                return Err(SignalError::Group(format!(
+                    "value: ${g} needs a query with that group (this one has none)"
+                )));
+            }
+            if !have.contains(&g) {
+                let has = if have.is_empty() { "no named groups".to_owned() } else { have.join(", ") };
+                return Err(SignalError::Group(format!("value: no regex captures '{g}' (the query has: {has})")));
+            }
+        }
+        self.value = Some(Arc::new(ValueSig { expr, recomputed, inputs: Vec::new(), broken: None }));
+        self.cache = Cache::default();
+        self.built = Built::default();
+        Ok(self)
+    }
+
+    /// Its advanced value as written, if it has one.
+    pub fn value_source(&self) -> Option<&str> {
+        self.value.as_ref().map(|v| v.expr.source())
+    }
+
+    /// Its query as written: empty for a value without one.
+    pub fn query_text(&self) -> &str {
+        if self.value.as_ref().is_some_and(|v| v.recomputed) { "" } else { self.query.source() }
+    }
+
+    /// Whether a filter can use it: not a value worked out from other
+    /// signals' events (no query), nor reading one (owner: such signals
+    /// aren't queryable).
+    pub fn is_queryable(&self) -> bool {
+        self.value.as_ref().is_none_or(|v| !v.recomputed && v.inputs.iter().all(|i| i.is_queryable()))
+    }
+
+    /// Why its value can't be worked out (a signal it reads isn't defined,
+    /// is `filtered`, or reads it back).
+    pub fn value_error(&self) -> Option<&str> {
+        self.value.as_ref()?.broken.as_deref()
     }
 
     /// The profiles it comes from (empty: not a profile's).
@@ -935,6 +1069,7 @@ impl SignalDef {
             queries: Vec::new(),
             argument: None,
             profiles: Vec::new(),
+            value: None,
         }
     }
 
@@ -958,6 +1093,7 @@ impl SignalDef {
             queries: Vec::new(),
             argument: None,
             profiles: Vec::new(),
+            value: None,
         }
     }
 
@@ -1129,7 +1265,8 @@ impl SignalDef {
                 .map_err(|e| SignalError::Spec(format!("lifecycle: {}", e.at(rest))));
         }
         let bad = || SignalError::Spec(format!("'{spec}' isn't NAME[(GROUP)][:KIND][:SCOPE]=QUERY"));
-        let (head, query) = spec.split_once('=').ok_or_else(bad)?;
+        let eq = find_top(spec, '=').ok_or_else(bad)?;
+        let (head, query) = (&spec[..eq], &spec[eq + 1..]);
         let (head, options) = match head.split_once(':') {
             Some((h, o)) => (h, SignalOptions::parse(o)?),
             None => (head, SignalOptions::default()),
@@ -1138,6 +1275,12 @@ impl SignalDef {
             Some((n, g)) => (n, Some(g.trim().strip_suffix(')').ok_or_else(bad)?)),
             None => (head, None),
         };
+        if let Some(v) = &options.value {
+            if group.is_some() {
+                return Err(SignalError::Spec("a signal with a value takes no (GROUP)".into()));
+            }
+            return options.apply(SignalDef::computed(name, options.kind, query, v)?);
+        }
         let def = SignalDef::new(name, options.kind.unwrap_or(SignalKind::Num), query, group)?;
         options.apply(def)
     }
@@ -1145,6 +1288,7 @@ impl SignalDef {
     /// The options a spec line gives this signal, as [`SignalOptions`].
     pub fn options(&self) -> SignalOptions {
         SignalOptions {
+            value: self.value_source().map(str::to_owned),
             kind: Some(self.kind),
             scope: Some(self.scope),
             per: self.per.clone(),
@@ -1161,7 +1305,7 @@ impl SignalDef {
     /// What its events depend on: two definitions with the same key collect
     /// the same events from a file. `None` for built-in signals.
     fn events_key(&self) -> Option<String> {
-        matches!(self.builtin, Builtin::No)
+        (matches!(self.builtin, Builtin::No) && self.value.is_none())
             .then(|| format!("{}|{}|{:?}|{}", self.kind.as_str(), self.group, self.argument, self.query.source()))
     }
 
@@ -1184,7 +1328,8 @@ impl SignalDef {
             return format!("{name}:{kind}{scope}{per}{default} = argument {i} of {query}");
         }
         let group = if self.group == self.name { String::new() } else { format!("({})", self.group) };
-        format!("{off}{}{group}:{}{scope}{per}{default}={}", self.name, self.kind.as_str(), self.query.source())
+        let value = self.value_source().map(|v| format!(":value({v})")).unwrap_or_default();
+        format!("{off}{}{group}:{}{scope}{per}{default}{value}={}", self.name, self.kind.as_str(), self.query_text())
     }
 
     pub fn name(&self) -> &str {
@@ -1207,6 +1352,9 @@ impl SignalDef {
     /// `bookmark` is refused here, when the signal is used, not when it is
     /// read (`lifecycle::NO_BOOKMARKS`).
     pub fn bind(&self, schema: &[FieldDef]) -> Result<SignalDef, DslError> {
+        if self.value.as_ref().is_some_and(|v| v.recomputed) {
+            return Ok(self.clone());
+        }
         if self.query.uses_bookmarks() {
             let pos = self.query.source().to_ascii_lowercase().find("bookmark").unwrap_or(0);
             return Err(DslError { msg: crate::lifecycle::NO_BOOKMARKS.into(), pos });
@@ -1224,6 +1372,7 @@ impl SignalDef {
             }
             // Known from the whole source only.
             Builtin::Life(_) | Builtin::Check(_) => return None,
+            Builtin::No if self.value.is_some() => return None,
             Builtin::No => {}
         }
         if let Some(index) = self.argument {
@@ -1268,12 +1417,7 @@ impl SignalDef {
     fn built_parts(&self, source: &dyn LogSource, life: Option<&Arc<Lifecycles>>) -> Vec<Part> {
         let key = source_key(source);
         let mut built = self.built.lock().unwrap_or_else(|e| e.into_inner());
-        let same_life = |b: &BuiltParts| match (&b.life, life) {
-            (None, None) => true,
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            _ => false,
-        };
-        if let Some(b) = built.as_ref().filter(|b| b.key == key && same_life(b)) {
+        if let Some(b) = built.as_ref().filter(|b| b.key == key && same_life(b, life)) {
             return b.parts.clone();
         }
         let mut parts = Vec::new();
@@ -1338,6 +1482,9 @@ impl SignalDef {
             }
             Builtin::No => {}
         }
+        if let Some(v) = &self.value {
+            return self.value_series(v, source, progress, life);
+        }
         match source.parts() {
             Some(ps) => {
                 for p in ps {
@@ -1353,6 +1500,9 @@ impl SignalDef {
     /// Why it has no series on `source` and won't get one: the lifecycle
     /// it is, or is `per`, wasn't found (a UI then stops waiting for it).
     pub fn failed(&self, source: &dyn LogSource) -> Option<String> {
+        if let Some(why) = self.value_error() {
+            return Some(why.to_owned());
+        }
         let l = self.as_lifecycle().or(self.life.as_ref())?;
         let e = l.done(source)?.err()?;
         Some(if self.as_lifecycle().is_some() { e } else { format!("its lifecycle @{}: {e}", l.name()) })
@@ -1367,6 +1517,11 @@ impl SignalDef {
         };
         if matches!(self.builtin, Builtin::Life(_) | Builtin::Check(_)) {
             return self.series(source, &Progress::new()).ok();
+        }
+        if self.value.is_some() {
+            let parts = self.built_value(source_key(source), life.as_ref())?;
+            let (key, default) = (source_key(source), self.default.clone());
+            return Some(SignalSeries { key, parts, life, default, runs: Default::default() });
         }
         let parts = leaves(source)
             .into_iter()
@@ -1383,7 +1538,7 @@ impl SignalDef {
 
     /// Progress units [`Self::series`] still has to do on `source`.
     pub(crate) fn series_work(&self, source: &dyn LogSource) -> u64 {
-        if !matches!(self.builtin, Builtin::No) {
+        if !matches!(self.builtin, Builtin::No) || self.value.is_some() {
             return 0;
         }
         match source.parts() {
@@ -1392,6 +1547,133 @@ impl SignalDef {
             None => {
                 self.bind(source.schema()).map_or(0, |d| crate::engine::search::work(source, &Filter::Query(d.query)))
             }
+        }
+    }
+
+    /// An advanced value's events as built for `key` and `life`, if they are.
+    fn built_value(&self, key: (usize, LineNo), life: Option<&Arc<Lifecycles>>) -> Option<Vec<Part>> {
+        let built = self.built.lock().unwrap_or_else(|e| e.into_inner());
+        built.as_ref().filter(|b| b.key == key && same_life(b, life)).map(|b| b.parts.clone())
+    }
+
+    /// An advanced value's events in `source`: the rows its query matches
+    /// (none: its inputs' events), each line's groups and inputs read in
+    /// parallel, then the values worked out, in row order when it reads
+    /// its own state. Built once per source and lifecycles ([`Built`]).
+    fn value_series(
+        &self,
+        v: &ValueSig,
+        source: &dyn LogSource,
+        progress: &Progress,
+        life: Option<Arc<Lifecycles>>,
+    ) -> crate::Result<SignalSeries> {
+        if let Some(why) = &v.broken {
+            return Err(crate::Error::Format(format!("@{}: {why}", self.name)));
+        }
+        let key = source_key(source);
+        let series = |parts| SignalSeries {
+            key,
+            parts,
+            life: life.clone(),
+            default: self.default.clone(),
+            runs: Default::default(),
+        };
+        if let Some(parts) = self.built_value(key, life.as_ref()) {
+            return Ok(series(parts));
+        }
+        let reads = v.expr.reads();
+        let mut inputs: Vec<(&SignalDef, SignalSeries)> = Vec::new();
+        for d in &v.inputs {
+            let s = d.series(source, progress)?;
+            if reads.iter().any(|(n, view)| *n == d.name && *view != SignalView::State) && d.as_lifecycle().is_none() {
+                s.runs(source);
+            }
+            inputs.push((d, s));
+        }
+        let (rows, query) = if v.recomputed {
+            let mut rows: Vec<LineNo> = inputs.iter().flat_map(|(_, s)| s.iter().map(|(r, _)| r)).collect();
+            rows.sort_unstable();
+            rows.dedup();
+            (rows, None)
+        } else {
+            let def = self.bind(source.schema())?;
+            (scan(source, &Filter::Query(def.query.clone()), progress)?, Some(def.query))
+        };
+        let groups = v.expr.groups();
+        // What each line reads: its groups and the inputs' states there.
+        let read = |r: LineNo| -> OnLine {
+            let mut ev = Event::from_source(source, r);
+            let groups = groups
+                .iter()
+                .map(|g| (g.clone(), query.as_ref().and_then(|q| capture(q.expr(), g, &mut ev))))
+                .collect();
+            let signals = reads
+                .iter()
+                .filter(|(n, _)| *n != self.name)
+                .map(|(n, view)| {
+                    let got = inputs.iter().find(|(d, _)| d.name == *n).and_then(|(d, s)| match view {
+                        SignalView::State if d.is_from_source() => d.source_value(source, r).map(Val::Num),
+                        SignalView::State => s.state_at(r).map(|(_, v)| Val::from(v)),
+                        _ => d.timing(s, source, r, *view).map(Val::Num),
+                    });
+                    (n.clone(), *view, got)
+                })
+                .collect();
+            OnLine { own_name: &self.name, groups, signals, own: None }
+        };
+        let own_reads = reads.iter().any(|(n, _)| *n == self.name);
+        let found: Vec<(LineNo, SignalValue)> = if own_reads {
+            // Its own state before each line: worked out in row order.
+            let lines: Vec<OnLine> = rows.par_iter().map(|&r| read(r)).collect();
+            let files: Vec<LineNo> = leaves(source).iter().map(|l| l.0).collect();
+            let run = |r: LineNo| match life.as_ref().and_then(|l| l.at(r)) {
+                Some((i, _)) => (1, i as LineNo),
+                None => (0, files.partition_point(|&f| f <= r) as LineNo),
+            };
+            let default = self.default.as_ref().map(|d| Val::from(d.as_ref()));
+            let mut last: Option<(LineNo, Val)> = None;
+            let mut out = Vec::new();
+            for (&r, mut line) in rows.iter().zip(lines) {
+                line.own = match &last {
+                    Some((p, v)) if run(*p) == run(r) => Some(v.clone()),
+                    _ => default.clone(),
+                };
+                if let Some(val) = v.expr.eval(&line).and_then(|x| self.of_val(x)) {
+                    last = Some((r, Val::from(val.as_ref())));
+                    out.push((r, val));
+                }
+            }
+            out
+        } else {
+            rows.par_iter()
+                .filter_map(|&r| v.expr.eval(&read(r)).and_then(|x| self.of_val(x)).map(|x| (r, x)))
+                .collect()
+        };
+        if progress.is_cancelled() {
+            return Err(crate::Error::Cancelled);
+        }
+        let mut parts = Vec::new();
+        let mut at = 0;
+        for (first, n, k) in leaves(source) {
+            let end = at + found[at..].partition_point(|(r, _)| *r < first + n);
+            let mine = found[at..end].iter().map(|(r, v)| (r - first, v.clone())).collect();
+            parts.push((first, k, Arc::new(Events::build(mine, self.kind))));
+            at = end;
+        }
+        let mut built = self.built.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(b) = built.as_ref().filter(|b| b.key == key && same_life(b, life.as_ref())) {
+            return Ok(series(b.parts.clone()));
+        }
+        *built = Some(BuiltParts { key, life: life.clone(), parts: parts.clone() });
+        Ok(series(parts))
+    }
+
+    /// A worked-out value as this signal's.
+    fn of_val(&self, v: Val) -> Option<SignalValue> {
+        match (v, self.kind) {
+            (Val::Num(n), SignalKind::Enum) => Some(SignalValue::Enum(n.to_string().into_bytes())),
+            (Val::Num(n), _) => Some(SignalValue::Num(n)),
+            (Val::Text(t), _) => self.read(&t),
         }
     }
 
@@ -1518,6 +1800,58 @@ impl Signals {
                 *d = Arc::new(new);
             }
         }
+        self.link_values();
+    }
+
+    /// Give each signal with a value the signals it reads, as they are
+    /// now; one whose input changed is replaced (built again). Repeated
+    /// until nothing changes: an input replaced replaces its readers.
+    fn link_values(&mut self) {
+        if self.0.iter().all(|d| d.value.is_none()) {
+            return;
+        }
+        let circles = value_cycles(&self.0);
+        for _ in 0..=self.0.len() {
+            let mut changed = false;
+            for i in 0..self.0.len() {
+                let Some(v) = self.0[i].value.clone() else { continue };
+                let name = self.0[i].name.clone();
+                let mut inputs = Vec::new();
+                let mut broken = circles.get(&name).cloned();
+                for s in v.expr.signals().into_iter().filter(|s| *s != name) {
+                    if broken.is_some() {
+                        break;
+                    }
+                    match self.get(&s) {
+                        None => broken = Some(format!("its value reads '@{s}', which isn't defined (or is off)")),
+                        Some(d) if d.scope == SignalScope::Filtered => {
+                            broken = Some(format!(
+                                "its value reads '@{s}', which takes its events from the filtered lines only (make \
+                                 it 'all')"
+                            ))
+                        }
+                        Some(d) => inputs.push(d.clone()),
+                    }
+                }
+                if broken.is_some() {
+                    inputs.clear();
+                }
+                let same = broken == v.broken
+                    && inputs.len() == v.inputs.len()
+                    && inputs.iter().zip(&v.inputs).all(|(a, b)| Arc::ptr_eq(a, b));
+                if same {
+                    continue;
+                }
+                let mut new = (*self.0[i]).clone();
+                new.value = Some(Arc::new(ValueSig { expr: v.expr.clone(), recomputed: v.recomputed, inputs, broken }));
+                new.built = Built::default();
+                self.0[i] = Arc::new(new);
+                changed = true;
+            }
+            if !changed {
+                break;
+            }
+        }
     }
 
     /// These signals plus the built-ins `@time` and `@uptime` when `source`
@@ -1632,7 +1966,7 @@ impl Signals {
 impl crate::saved::SpecList for Signals {
     type Item = SignalDef;
     fn header() -> &'static str {
-        "# nerka signals: [off] NAME[(GROUP)][:KIND][:SCOPE][:per(LIFECYCLE)][:default(VALUE)]=QUERY \
+        "# nerka signals: [off] NAME[(GROUP)][:KIND][:SCOPE][:per(LIFECYCLE)][:default(VALUE)][:value(EXPR)]=QUERY \
          or [off] lifecycle NAME: CLAUSES, one per line"
     }
     fn parse_item(line: &str) -> Result<SignalDef, String> {
@@ -1807,6 +2141,114 @@ fn leaves(source: &dyn LogSource) -> Vec<(LineNo, LineNo, (usize, LineNo))> {
         Some(ps) => ps.iter().map(|p| (p.first, p.source.line_count(), source_key(p.source.as_ref()))).collect(),
         None => vec![(0, source.line_count(), source_key(source))],
     }
+}
+
+/// `value(EXPR)`'s expression, its error as a spec error.
+fn parse_value(value: &str) -> Result<ValueExpr, SignalError> {
+    ValueExpr::parse(value)
+        .map_err(|e| SignalError::Spec(format!("value({}): {} (at {})", value.trim(), e.msg, e.pos + 1)))
+}
+
+/// Whether `b` was built for the lifecycles `life` (the same ones).
+fn same_life(b: &BuiltParts, life: Option<&Arc<Lifecycles>>) -> bool {
+    match (&b.life, life) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
+/// Where `sep` is in `s` outside parentheses and quotes, first.
+fn find_top(s: &str, sep: char) -> Option<usize> {
+    let (mut depth, mut quote) = (0i32, None);
+    for (i, c) in s.char_indices() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '(') => depth += 1,
+            (None, ')') => depth -= 1,
+            (None, _) if c == sep && depth <= 0 => return Some(i),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `s` split at `sep` outside parentheses and quotes.
+fn split_top(s: &str, sep: char) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = s;
+    while let Some(i) = find_top(rest, sep) {
+        out.push(&rest[..i]);
+        rest = &rest[i + sep.len_utf8()..];
+    }
+    out.push(rest);
+    out
+}
+
+impl From<ValueRef<'_>> for Val {
+    fn from(v: ValueRef<'_>) -> Val {
+        match v {
+            ValueRef::Num(n) => Val::Num(n),
+            ValueRef::Enum(t) => Val::Text(t.to_vec()),
+        }
+    }
+}
+
+/// What an advanced value reads on one line ([`Inputs`]).
+struct OnLine<'a> {
+    own_name: &'a str,
+    groups: Vec<(String, Option<Vec<u8>>)>,
+    signals: Vec<(String, SignalView, Option<Val>)>,
+    /// Its own state before the line.
+    own: Option<Val>,
+}
+
+impl Inputs for OnLine<'_> {
+    fn group(&self, name: &str) -> Option<Vec<u8>> {
+        self.groups.iter().find(|(g, _)| g == name)?.1.clone()
+    }
+
+    fn signal(&self, name: &str, view: SignalView) -> Option<Val> {
+        if name == self.own_name {
+            return if view == SignalView::State { self.own.clone() } else { None };
+        }
+        self.signals.iter().find(|(n, v, _)| n == name && *v == view)?.2.clone()
+    }
+}
+
+/// The signals with a value that read each other in a circle, each with
+/// why (`its value reads signals in a circle: a → b → a`).
+fn value_cycles(defs: &[Arc<SignalDef>]) -> std::collections::HashMap<String, String> {
+    let reads: std::collections::HashMap<&str, Vec<String>> = defs
+        .iter()
+        .filter_map(|d| {
+            let v = d.value.as_ref()?;
+            Some((d.name.as_str(), v.expr.signals().into_iter().filter(|s| *s != d.name).collect()))
+        })
+        .collect();
+    fn path(reads: &std::collections::HashMap<&str, Vec<String>>, at: &str, to: &str, trail: &mut Vec<String>) -> bool {
+        for next in reads.get(at).into_iter().flatten() {
+            if trail.contains(next) && next != to {
+                continue;
+            }
+            trail.push(next.clone());
+            if next == to || path(reads, next, to, trail) {
+                return true;
+            }
+            trail.pop();
+        }
+        false
+    }
+    let mut out = std::collections::HashMap::new();
+    for &name in reads.keys() {
+        let mut trail = vec![name.to_owned()];
+        if path(&reads, name, name, &mut trail) {
+            out.insert(name.to_owned(), format!("its value reads signals in a circle: {}", trail.join(" → ")));
+        }
+    }
+    out
 }
 
 /// Decimal, float or `0x` hex, surrounding blanks ignored; finite only.
@@ -2052,6 +2494,134 @@ mod tests {
         assert!(
             matches!(SignalDef::parse_spec("x:sometimes=/(?<x>.)/"), Err(SignalError::Spec(m)) if m.contains("'sometimes'"))
         );
+    }
+
+    fn events_of(sig: &Signals, name: &str, file: &dyn LogSource) -> Vec<(LineNo, String)> {
+        let d = sig.get(name).unwrap();
+        let series = d.series(file, &Progress::new()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        series.iter().map(|(r, v)| (r, d.format(v))).collect()
+    }
+
+    fn signals(specs: &[&str]) -> Signals {
+        let mut sig = Signals::default();
+        for s in specs {
+            sig.set(SignalDef::parse_spec(s).unwrap_or_else(|e| panic!("{s}: {e}")));
+        }
+        sig
+    }
+
+    #[test]
+    fn advanced_values_read_and_write_back() {
+        for spec in [
+            "active:num:value($s == started)=/engine (?<s>started|stopped)/",
+            "kmh:num:value($v * 3.6)=/speed=(?<v>\\d+)/",
+            "starts:num:default(0):value(@starts + 1)=/engine started/",
+            "mode:enum:value(idle)=/gear (P|N)/",
+            "gap:num:value(@t_rx - @t_tx)=",
+            "a:num:value(has($on))=/(?<on>up)/ OR /down/",
+        ] {
+            let d = SignalDef::parse_spec(spec).unwrap_or_else(|e| panic!("{spec}: {e}"));
+            assert_eq!(d.spec(), spec);
+            assert_eq!(SignalDef::parse_spec(&d.spec()).unwrap().spec(), spec);
+        }
+        // The kind: given, else enum for a text, else num.
+        assert_eq!(SignalDef::parse_spec("m:value(idle)=/x/").unwrap().kind(), SignalKind::Enum);
+        assert_eq!(SignalDef::parse_spec("m:value('a:b')=/x/").unwrap().value_source(), Some("'a:b'"));
+        assert_eq!(SignalDef::parse_spec("m:value($v)=/(?<v>.)/").unwrap().kind(), SignalKind::Num);
+        assert_eq!(SignalDef::parse_spec("m:enum:value($v)=/(?<v>.)/").unwrap().kind(), SignalKind::Enum);
+        let o = SignalOptions::parse("enum:value(@a == 'x:y')").unwrap();
+        assert_eq!((o.value.as_deref(), o.spec()), (Some("@a == 'x:y'"), "enum:value(@a == 'x:y')".into()));
+        let e = |s: &str| SignalDef::parse_spec(s).unwrap_err().to_string();
+        assert_eq!(e("a:value($s = on)=/(?<s>.)/"), "value($s = on): write == to compare (at 4)");
+        assert_eq!(e("a:value($x)=/(?<s>.)/"), "group: value: no regex captures 'x' (the query has: s)");
+        assert_eq!(e("a:value($x)="), "group: value: $x needs a query with that group (this one has none)");
+        assert_eq!(e("a(g):value(1)=/(?<g>.)/"), "a signal with a value takes no (GROUP)");
+        assert!(e("a:value(1)=@b > 1").contains("can't use other signals"));
+    }
+
+    #[test]
+    fn advanced_values_on_lines() {
+        let file = crate::TextFile::from_bytes(
+            "t",
+            b"engine started\nspeed=10\nx\nengine stopped\nspeed=20\nengine started\n".to_vec(),
+        );
+        let sig = signals(&[
+            r"active:value($s == started)=/engine (?<s>started|stopped)/",
+            r"kmh:value($v * 3.6)=/speed=(?<v>\d+)/",
+            r"starts:default(0):value(@starts + 1)=/engine started/",
+            r"at_stop:value(@kmh)=/engine stopped/",
+            r"speed=/speed=(?<speed>\d+)/",
+            r"twice:value(@speed * 2)=/speed/",
+            r"word:value($s)=/engine (?<s>\w+)/",
+        ]);
+        let ev = |n: &str| events_of(&sig, n, &file);
+        let s = |v: &[(LineNo, &str)]| v.iter().map(|(r, x)| (*r, x.to_string())).collect::<Vec<_>>();
+        assert_eq!(ev("active"), s(&[(0, "1"), (3, "0"), (5, "1")]));
+        assert_eq!(ev("kmh"), s(&[(1, "36"), (4, "72")]));
+        assert_eq!(ev("starts"), s(&[(0, "1"), (5, "2")]), "its own state before the line");
+        assert_eq!(ev("at_stop"), s(&[(3, "36")]), "another's state on the line");
+        assert_eq!(ev("twice"), s(&[(1, "20"), (4, "40")]), "an event on the same line counts");
+        assert!(ev("word").is_empty(), "a num signal: text isn't a number");
+        // A filter uses them as any signal, the fast path agreeing.
+        let f = |q: &str| {
+            let q = Query::compile_in(q, file.schema(), &sig).unwrap_or_else(|e| panic!("{q}: {e}"));
+            crate::engine::search::tests::run_on(&file, &Filter::Query(q))
+        };
+        assert_eq!(f("@active == 1"), [0, 1, 2, 5]);
+        assert_eq!(f("@starts == 2 OR @kmh > 50"), [4, 5]);
+    }
+
+    #[test]
+    fn a_counter_starts_again_with_each_lifecycle() {
+        let file = crate::TextFile::from_bytes("t", b"boot\nping\nping\nboot\nping\n".to_vec());
+        let mut sig = signals(&[r"pings:per(run):default(0):value(@pings + 1)=/ping/"]);
+        sig.set(SignalDef::parse_spec("lifecycle run: start /boot/").unwrap());
+        assert_eq!(events_of(&sig, "pings", &file), [(1, "1".into()), (2, "2".into()), (4, "1".into())]);
+        // Unbound, with each file of a view.
+        let sig = signals(&[r"pings:default(0):value(@pings + 1)=/ping/"]);
+        let part = |t: &[u8]| -> Box<dyn LogSource> { Box::new(crate::TextFile::from_bytes("t", t.to_vec())) };
+        let two = crate::input::concat::Concat::new(vec![part(b"ping\nping\n"), part(b"x\nping\n")]).unwrap();
+        assert_eq!(events_of(&sig, "pings", &two), [(0, "1".into()), (1, "2".into()), (3, "1".into())]);
+    }
+
+    #[test]
+    fn worked_out_from_other_signals_not_queryable() {
+        let file = crate::TextFile::from_bytes("t", b"a=1\nb=5\na=3\nx\n".to_vec());
+        let sig =
+            signals(&[r"a=/a=(?<a>\d)/", r"b=/b=(?<b>\d)/", r"sum:value(@a + @b)=", r"twice:value(@sum * 2)=/x/"]);
+        // On every event of an input, once both have a state.
+        assert_eq!(events_of(&sig, "sum", &file), [(1, "6".into()), (2, "8".into())]);
+        assert_eq!(events_of(&sig, "twice", &file), [(3, "16".into())]);
+        assert!(!sig.get("sum").unwrap().is_queryable());
+        assert!(!sig.get("twice").unwrap().is_queryable(), "it reads one");
+        let e = Query::compile_in("@sum > 1", &[], &sig).unwrap_err();
+        assert!(e.msg.contains("a filter can't use it"), "{e}");
+        assert!(Query::compile_in("@twice > 1", &[], &sig).is_err());
+    }
+
+    #[test]
+    fn values_that_cant_be_worked_out_say_why() {
+        let file = crate::TextFile::from_bytes("t", b"x\n".to_vec());
+        let sig = signals(&[
+            r"a:value(@b + 1)=/x/",
+            r"b:value(@a + 1)=/x/",
+            r"c:value(@nope)=/x/",
+            r"f:filtered=/(?<f>x)/",
+            r"g:value(@f)=/x/",
+        ]);
+        let why = |n: &str| sig.get(n).unwrap().value_error().unwrap_or_default().to_owned();
+        assert_eq!(why("a"), "its value reads signals in a circle: a → b → a");
+        assert_eq!(why("b"), "its value reads signals in a circle: b → a → b");
+        assert_eq!(why("c"), "its value reads '@nope', which isn't defined (or is off)");
+        assert!(why("g").contains("filtered lines only"));
+        assert!(sig.get("a").unwrap().series(&file, &Progress::new()).is_err());
+        assert_eq!(sig.get("c").unwrap().failed(&file).as_deref(), Some(why("c").as_str()));
+        let e = Query::compile_in("@c > 1", &[], &sig).unwrap_err();
+        assert!(e.msg.contains("isn't defined"), "{e}");
+        // Defined later: linked then.
+        let mut sig = sig;
+        sig.set(SignalDef::parse_spec(r"nope=/(?<nope>x)/").unwrap());
+        assert_eq!(sig.get("c").unwrap().value_error(), None);
     }
 
     #[test]

@@ -669,7 +669,8 @@ impl LifecycleDef {
     /// a `time` signal for sources without their own time. A fresh cache
     /// when they changed.
     pub fn linked(&self, signals: &Signals) -> LifecycleDef {
-        let defined = |d: &&Arc<SignalDef>| !d.is_builtin();
+        // Not a signal with a value: it may read this lifecycle.
+        let defined = |d: &&Arc<SignalDef>| !d.is_builtin() && d.value_source().is_none();
         let reset_sig = match self.reset.as_ref().map(|r| &r.value) {
             Some(ResetValue::Signal(s)) => signals.get(s).filter(defined).cloned(),
             _ => None,
