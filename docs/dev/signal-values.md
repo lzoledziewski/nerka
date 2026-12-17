@@ -1,0 +1,91 @@
+# Signal values (design, not built)
+
+A signal's value today is its regex group's capture (or a message's
+argument). An **advanced value** replaces the capture with a value worked
+out on the line: a constant, a computation, another signal's state. It
+doesn't add a kind of signal or a second way to define one: a signal is
+still one definition, one query, its options in one place (owner: advanced
+gives a custom value, it doesn't create signals).
+
+## Definition
+
+A part `value(EXPR)`, next to `per(…)` and `default(…)`:
+
+```
+active:value($s == started)=/engine (?<s>started|stopped)/
+kmh:value($v * 3.6)=/speed=(?<v>\d+)/
+starts:default(0):value(@starts + 1)=/engine started/
+req_at_reset:enum:value(@req)=/ECU reset/
+gap:value(@t_rx - @t_tx)=
+```
+
+- With a query: a line carries a value when the query matches; `EXPR` is
+  worked out there. Without `value`, nothing changes (the group's
+  capture).
+- The query is as today: it can't use signals (owner: so that filtering
+  is deterministic). Only `EXPR` reads signals.
+- **`EXPR`**: numbers, text (`'…'`, or a bare word compared with:
+  `$s == started`), `$g` (a group of the line's regexes), `@x` (a
+  signal's state before this line; `@x.elapsed`, `@x.remaining`), `+ - *
+  /`, comparisons and `and / or / not` (1 or 0), parentheses, `has($g)`
+  (1 if the group matched). A value that needs something missing (a group
+  that didn't match, a signal with no state yet and no default) is none:
+  the line carries no value.
+- **Kind:** given (`:num`, `:enum`, `:time`), else `num` if `EXPR` gives
+  a number, `enum` if text.
+- `per`, `default`, `all` / `filtered` and `off` as for any signal; a
+  pack query's `signals:` options take `value(…)` too.
+
+## Order and determinism
+
+Advanced signals are worked out in line order, each value from the
+states just before its line: a counter reading its own state (`@starts +
+1`) and two advanced signals reading each other are deterministic, with
+no dependency check. Each query is searched as a regex signal's is (fast
+path, in parallel); then one pass over the matches, in row order, works
+out the values.
+
+A signal with a value read from a `filtered` signal is `filtered` too.
+
+## Recomputed from its inputs: not queryable
+
+Without a query (`gap:value(@t_rx - @t_tx)=`), a signal is worked out
+again on every event of a signal `EXPR` reads, from their states there.
+Such a signal is **not queryable** (owner): the Signals panel, the plot,
+the line window, `--json` and other values use it; a filter can't
+(`'gap' is worked out from other signals: a filter can't use it`), as
+with `filtered` signals. A signal whose value reads one is not queryable
+either.
+
+## GUI and CLI
+
+- Signals panel → the signal form: **Advanced** turns the Group field
+  into **Value**; the query may then be left empty (not queryable,
+  said under the field). Preview shows the values.
+- `--signal 'kmh:value($v * 3.6)=/speed=(?<v>\d+)/'`; the saved signals
+  file stores the same line.
+- The spec parser finds the `=` before the query outside parentheses
+  (`value($s == started)`), and `:` likewise.
+
+## Not in this design
+
+- **Labels for enum values** (owner: a separate feature, on the text
+  layer: an enum's values shown as names, as a protocol definition's
+  `map:` does).
+- Time-based processing (a rate, a moving average, debouncing, the value
+  some time ago): checks are closer to it.
+- A start and a stop line of different shapes need one query for both
+  (`/(?<on>engine started)/ OR apid == PWR AND /shutdown/`, value
+  `has($on)`), as signals do today.
+
+## Tests
+
+- Parser: `value(…)` read and written back, errors with positions, `=`
+  and `:` inside parentheses.
+- Values: constants, groups, arithmetic, comparisons, `has`, own state
+  (a counter, reset by `per`), another regex signal's and another
+  advanced signal's state, none where a group is missing.
+- Not queryable: a filter on one is an error; a signal reading one is
+  not queryable either; the panel and `--json` show it.
+- Engine invariant: filters on advanced signals with a query, fast path
+  against the per-line path.

@@ -25,6 +25,7 @@ Don't settle these silently: ask.
 6. **Pulling a needed query into the Selection** (needs a discussion first) and **query signals with saved signals' options** (a feature of its own, later).
 7. **Patterns: presence on Compare rows** (`A 3/3 · B 0/5`): to confirm (`patterns.md`).
 8. **Stack dumps** (`stack-dumps.md`): a split or a profile, which formats, the saved records format, a wait-for view; not now.
+9. **Signal values** (`signal-values.md`): an advanced value in place of a signal's capture (`value(EXPR)`: constants, groups, arithmetic, other signals' states); recomputed ones not queryable. Designed, to confirm before it is built. **Labels for enum values** on the text layer: a feature of its own, not designed.
 
 ## State
 
