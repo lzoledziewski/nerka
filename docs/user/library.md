@@ -57,6 +57,17 @@ nerka-gui examples/demo.dlt --pack examples/packs/demo.nerka-pack --library
   keeps (click its swatch). `✎` edits a node; **Save to** writes it into a
   pack (or **Create** a new one). **+ New** starts a query of your own.
 
+  The query editor's **Signals** lists the signals the query gives: one per
+  named group it captures, and any it only sets. Each takes a **value**
+  worked out on the lines the query keeps ([advanced
+  values](signals.md#advanced-values); empty: the group's capture), so two
+  queries can set one signal: `started` gives `@active` the value `1`,
+  `stopped` gives it `0`, with no capture group. **+ signal** adds one the
+  query doesn't capture. A line several picked queries match takes the
+  first one's value (the Signals panel marks it ⚠). The value is saved
+  with the query (`signals: active:value(1)`); kind, lifecycle and default
+  are the signal's, set in the Signals panel.
+
 Applying the selection puts its expansion in the Filter box (NFD mode).
 
 ### Instances of a parameterised query
@@ -148,9 +159,12 @@ query frame_drops(cam)  parent: cam_scope  labels: system/vision, perf  color: v
     `default(VALUE)`, `value(EXPR)`, joined by `:`). Example:
     `signals: t:time, ota:enum:per(ecu1):default(idle)`. What isn't given
     is worked out (the kind from the first values). The Signals panel can
-    change them for a tab; 💾 (**Save to pack**) writes them here. An entry for
-    a group no regex of the query (or its parents) captures is listed as a
-    warning at the top of the Library, and removed when the query is saved.
+    change them for a tab; 💾 (**Save to pack**) writes them here (into
+    every picked query that gives the signal, each keeping its own
+    `value(…)`). An entry with a value sets that signal even without the
+    group; one without, for a group no regex of the query (or its parents)
+    captures, is listed as a warning at the top of the Library, and
+    removed when the query is saved.
 - The **body** is the indented lines below, kept as written.
 - `$name` or `${name}` is a **parameter**, declared in the query's list.
   `$$` is a `$`; so is a `$` not followed by a name (`/down$/`).

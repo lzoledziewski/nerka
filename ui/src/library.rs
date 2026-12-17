@@ -387,6 +387,24 @@ impl Picks {
         self.nodes.insert(to.min(self.nodes.len()), n);
     }
 
+    /// Open the picked query shown as `name` (an instance: `name (CAM1)`)
+    /// for editing: a library query in the Library's editor (true), an
+    /// edited or local one in its own editor here (false). `None`: no such
+    /// query.
+    pub fn open_query(&mut self, view: &mut LibraryView, lib: &Library, name: &str) -> Option<bool> {
+        let n = self.nodes.iter_mut().find(|n| {
+            let d = n.display_name();
+            name == d || name.strip_prefix(d.as_str()).is_some_and(|rest| rest.starts_with(" ("))
+        })?;
+        if let Some(id) = n.source.clone().filter(|_| !n.edited && !n.detached)
+            && edit_query(view, lib, &id)
+        {
+            return Some(true);
+        }
+        n.open = true;
+        Some(false)
+    }
+
     pub fn node_mut(&mut self, key: u64) -> Option<&mut Node> {
         self.nodes.iter_mut().find(|n| n.key == key)
     }
@@ -468,15 +486,15 @@ impl Picks {
         // Each query once, with the arguments of its first part that has it.
         let mut targets: Vec<(u64, Params)> = Vec::new();
         for (i, p) in applied.exp.parts.iter().enumerate() {
-            if p.role != pack::Role::Exclude
-                && applied.exp.part_nfd(p).to_ascii_lowercase().contains(&wanted)
-                && !targets.iter().any(|(k, _)| *k == applied.keys[i])
-            {
+            // Its group, or a value it gives the signal without one.
+            let feeds = applied.exp.part_nfd(p).to_ascii_lowercase().contains(&wanted)
+                || applied.pins[i].iter().any(|(g, o)| g.eq_ignore_ascii_case(group) && o.value.is_some());
+            if p.role != pack::Role::Exclude && feeds && !targets.iter().any(|(k, _)| *k == applied.keys[i]) {
                 targets.push((applied.keys[i], effective(&shared, &p.args)));
             }
         }
         if targets.is_empty() {
-            return Err(format!("no picked query has the group (?<{group}>…)"));
+            return Err(format!("no picked query has the group (?<{group}>…) or gives @{group} a value"));
         }
         let (mut packs, mut locals) = (Vec::new(), 0);
         for (key, args) in targets {
@@ -486,10 +504,14 @@ impl Picks {
             // `drops_CAM1`, its values with parameters kept where they
             // still give what is saved (owner, 2026-11-15).
             let (name, write) = as_written(&n.signals, &n.text, group, &options, &args);
+            // Each query keeps its own value (owner: a value belongs to its
+            // query); the rest is the signal's.
             let set = |signals: &mut Vec<(String, SignalOptions)>| {
+                let value = signals.iter().find(|(g, _)| *g == name).and_then(|(_, o)| o.value.clone());
+                let write = SignalOptions { value, ..write.clone() };
                 signals.retain(|(g, _)| *g != name);
                 if !write.is_empty() {
-                    signals.push((name.clone(), write.clone()));
+                    signals.push((name.clone(), write));
                 }
             };
             set(&mut n.signals);
@@ -752,12 +774,22 @@ pub fn edit_new(
     view.editing = Some(LibEdit { pack: pack.to_owned(), old: None, node, confirm_delete: false });
 }
 
+/// Open library query `id` (`pack.query`) in the editor; false if it
+/// isn't loaded (an edited or local one of the selection).
+pub fn edit_query(view: &mut LibraryView, lib: &Library, id: &str) -> bool {
+    let Some(mut node) = Node::of_library(0, lib, id, Use::Include) else { return false };
+    let Some((pack, old)) = id.split_once('.') else { return false };
+    node.open = true;
+    view.editing = Some(LibEdit { pack: pack.to_owned(), old: Some(old.to_owned()), node, confirm_delete: false });
+    true
+}
+
 /// A library query being edited (or a new one).
 #[derive(Debug, Clone)]
 pub struct LibEdit {
-    pack: String,
+    pub(crate) pack: String,
     /// The query's name before editing; `None` for a new query.
-    old: Option<String>,
+    pub(crate) old: Option<String>,
     node: Node,
     /// Delete was clicked once and asks for confirmation.
     confirm_delete: bool,
@@ -1396,6 +1428,98 @@ fn library_editor(ui: &mut egui::Ui, lib: &mut Library, e: &mut LibEdit) -> Edit
     outcome
 }
 
+/// A query's signals and the value it gives each (its `signals:` entries'
+/// `value(…)`): a row per named group it captures (empty: the capture) and
+/// per signal it sets without one; a new one by name and value (owner: a
+/// value belongs to its query, edited in the Library).
+fn signals_ui(ui: &mut egui::Ui, n: &mut Node) {
+    let mut names: Vec<(String, bool)> =
+        nerka_core::pack::captured_groups(&n.text).into_iter().map(|g| (g, true)).collect();
+    for (g, o) in &n.signals {
+        if o.value.is_some() && !names.iter().any(|(x, _)| x == g) {
+            names.push((g.clone(), false));
+        }
+    }
+    let changed = egui::CollapsingHeader::new(format!("Signals ({})", names.len()))
+        .id_salt(("signals", n.key))
+        .default_open(n.signals.iter().any(|(_, o)| o.value.is_some()))
+        .show(ui, |ui| {
+            ui.weak("A value worked out on the lines it keeps, in place of a group's capture");
+            let mut changed = false;
+            egui::Grid::new(("signal_values", n.key)).num_columns(2).show(ui, |ui| {
+                for (g, captured) in &names {
+                    ui.label(format!("@{g}"));
+                    let mut text = value_of(&n.signals, g);
+                    let hint = if *captured { "its capture" } else { "a value, e.g. 1" };
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut text)
+                            .code_editor()
+                            .hint_text(hint)
+                            .desired_width(f32::INFINITY),
+                    );
+                    if r.changed() {
+                        set_value(&mut n.signals, g, &text);
+                        changed = true;
+                    }
+                    r.on_hover_text(
+                        "Numbers, 'text' or a word, $group (this query's), @signal (its state on the line; the \
+                         signal's own: before the line, @n + 1 counts), + - * /, == != < <= > >=, and or not \
+                         (1 or 0), has($group). Empty: the group's capture (a signal it only sets goes)",
+                    );
+                    ui.end_row();
+                }
+                // A signal it sets without capturing it.
+                let id = ui.make_persistent_id(("signal_new", n.key));
+                let (mut name, mut value): (String, String) = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
+                ui.add(egui::TextEdit::singleline(&mut name).hint_text("+ signal").desired_width(90.0));
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut value)
+                            .code_editor()
+                            .hint_text("its value")
+                            .desired_width((ui.available_width() - 50.0).max(60.0)),
+                    );
+                    let ok = nerka_core::pack::is_name(name.trim()) && !value.trim().is_empty();
+                    if ui.add_enabled(ok, egui::Button::new("Add")).clicked() {
+                        set_value(&mut n.signals, &name.trim().to_ascii_lowercase(), &value);
+                        (name, value) = Default::default();
+                        changed = true;
+                    }
+                });
+                ui.data_mut(|d| d.insert_temp(id, (name, value)));
+                ui.end_row();
+            });
+            changed
+        })
+        .body_returned
+        .unwrap_or(false);
+    if changed {
+        n.edited = true;
+        n.error = None;
+    }
+}
+
+/// The value a `signals:` line gives `group`, as written ("" if none).
+fn value_of(signals: &[(String, SignalOptions)], group: &str) -> String {
+    signals.iter().find(|(g, _)| g == group).and_then(|(_, o)| o.value.clone()).unwrap_or_default()
+}
+
+/// Give `group` the value `text` (empty: none) in a `signals:` line, its
+/// other options kept; an entry left with nothing goes.
+fn set_value(signals: &mut Vec<(String, SignalOptions)>, group: &str, text: &str) {
+    let value = Some(text.trim().to_owned()).filter(|v| !v.is_empty());
+    match signals.iter_mut().position(|(g, _)| g == group) {
+        Some(i) => {
+            signals[i].1.value = value;
+            if signals[i].1.is_empty() {
+                signals.remove(i);
+            }
+        }
+        None if value.is_some() => signals.push((group.to_owned(), SignalOptions { value, ..Default::default() })),
+        None => {}
+    }
+}
+
 /// Name, labels, colour, parent and NFD text of a query, with validation.
 /// `parents` are the queries it may refine.
 fn fields_ui(ui: &mut egui::Ui, n: &mut Node, parents: &[String], need_name: bool) -> Result<(), String> {
@@ -1466,6 +1590,7 @@ fn fields_ui(ui: &mut egui::Ui, n: &mut Node, parents: &[String], need_name: boo
         n.edited = true;
         n.error = None;
     }
+    signals_ui(ui, n);
     let valid = n.validate(need_name);
     match (&n.error, &valid) {
         (Some(e), _) | (None, Err(e)) => {
@@ -2282,6 +2407,29 @@ mod tests {
         let q = e.node.as_query("nav_gear");
         assert_eq!((q.text.as_str(), q.signals.len()), ("raw ~ /gear (?<gear>D|P)/", 1));
         assert!(pack::format_query(&q).contains("signals: gear:enum"), "{}", pack::format_query(&q));
+    }
+
+    #[test]
+    fn a_query_sets_its_signals_values() {
+        let mut signals = vec![("speed".to_owned(), SignalOptions::parse("num:per(run)").unwrap())];
+        set_value(&mut signals, "speed", " $v * 3.6 ");
+        assert_eq!(signals[0].1.spec(), "num:per(run):value($v * 3.6)");
+        assert_eq!(value_of(&signals, "speed"), "$v * 3.6");
+        set_value(&mut signals, "active", "1");
+        assert_eq!(value_of(&signals, "active"), "1");
+        // Emptied: the value goes, the other options stay; nothing left: the entry.
+        set_value(&mut signals, "speed", "");
+        assert_eq!(signals[0].1.spec(), "num:per(run)");
+        set_value(&mut signals, "active", "  ");
+        assert_eq!(signals.len(), 1);
+        // A query that doesn't parse as written isn't valid.
+        let n = Node {
+            name: "q".into(),
+            text: "/x/".into(),
+            signals: vec![("a".into(), SignalOptions { value: Some("1 +".into()), ..Default::default() })],
+            ..Node::blank(0, Use::Include)
+        };
+        assert!(n.validate(true).unwrap_err().contains("value(1 +)"));
     }
 
     #[test]

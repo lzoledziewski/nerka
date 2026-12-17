@@ -90,6 +90,13 @@ gap:value(@t_rx - @t_tx)=
   out again on every event of a signal it reads. A filter can't use such a
   signal (nor one whose value reads it); the panel, the plot and the line
   window show it.
+- **In the Library**, a value belongs to its query: each picked query
+  that gives a signal can give it a value of its own (the query editor's
+  **Signals**, saved in its `signals:` line), so `engine started` sets
+  `@active` to 1 and `engine stopped` to 0 ([The Library](library.md)).
+  A line several of them match takes the first picked one's (⚠ on the
+  signal's row); the signal's row (**query ← 2 ƒ**) lists each query's
+  value and opens the query in the Library.
 - Signals whose values read each other in a circle are an error naming
   it; so is reading a `filtered` signal. Lifecycles don't reset on or
   take their time from a signal with a value.

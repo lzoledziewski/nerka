@@ -830,10 +830,12 @@ impl Tab {
                 Default::default();
             for p in &parts {
                 for (g, o) in p.pins.iter().filter(|(g, _)| p.nfd.contains(&format!("<{g}>"))) {
+                    // A value is its query's, not the signal's: no conflict.
+                    let o = nerka_core::SignalOptions { value: None, ..o.clone() };
                     // Keyed by the signal's name: lower case.
                     let e = self.pack_options.entry(g.to_ascii_lowercase()).or_default();
-                    *e = e.over(o);
-                    given.entry(g.to_ascii_lowercase()).or_default().push((p.name.to_owned(), o.clone()));
+                    *e = e.over(&o);
+                    given.entry(g.to_ascii_lowercase()).or_default().push((p.name.to_owned(), o));
                 }
             }
             self.option_conflicts = given

@@ -40,7 +40,9 @@ in `features.md`, `gui-decisions.md` and the design docs.
   capture: constants, groups, arithmetic, comparisons, other signals'
   states and their own (a counter); without a query, worked out on the
   events of the signals it reads, and not usable in filters
-  (`signal-values.md`).
+  (`signal-values.md`). Library queries give a signal values of their
+  own (the query editor's Signals): `started` sets `@active` to 1,
+  `stopped` to 0.
 
 ## 0.4.1-alpha.1 (2026-12-12, pre-release)
 

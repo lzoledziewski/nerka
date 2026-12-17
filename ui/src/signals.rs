@@ -253,6 +253,9 @@ pub struct Output {
     pub default: Option<(String, String)>,
     /// Write this query signal's options into its packs ("Save to pack").
     pub save_to_pack: Option<String>,
+    /// Open this picked query (as shown) for editing: one that feeds a
+    /// signal its value (the Library's editor for a library query).
+    pub edit_query: Option<String>,
     /// Drop the options this tab chose for a signal: the pack's again.
     pub reset_options: Option<String>,
     /// An agent's signal the user keeps: saved, theirs from now on.
@@ -670,11 +673,38 @@ pub fn signals_panel(ui: &mut egui::Ui, st: &mut SignalsUi, input: Input<'_>) ->
                                 1 => "query".to_owned(),
                                 k => format!("query ← {k}"),
                             };
-                            ui.weak(from).on_hover_text(format!(
-                                "From the named group (?<{}>…) of: {}\nIt goes away with the query. {in_pack}",
-                                d.group(),
-                                d.queries().join(", "),
-                            ));
+                            let values = d.query_values();
+                            if values.is_empty() {
+                                ui.weak(from).on_hover_text(format!(
+                                    "From the named group (?<{}>…) of: {}\nIt goes away with the query. {in_pack}",
+                                    d.group(),
+                                    d.queries().join(", "),
+                                ));
+                            } else {
+                                // Each query's value, edited in the Library (owner).
+                                ui.menu_button(RichText::new(format!("{from} ƒ")).weak(), |ui| {
+                                    ui.weak("Each query gives its value; edit it in the Library:");
+                                    for (q, v) in &values {
+                                        let v = v.map_or("its capture".to_owned(), |v| format!("value({v})"));
+                                        if ui.button(format!("{q}: {v}")).clicked() {
+                                            out.edit_query = Some((*q).to_owned());
+                                            ui.close();
+                                        }
+                                    }
+                                    ui.weak(format!(
+                                        "A line several match takes the first one's. Kind, lifecycle, default: \
+                                         the signal's (⚙). {in_pack}"
+                                    ));
+                                });
+                            }
+                            let several = d.overlaps(file);
+                            if several > 0 {
+                                ui.colored_label(ui.visuals().warn_fg_color, "⚠").on_hover_text(format!(
+                                    "{several} lines match more than one of its queries: the first one's value \
+                                     counts there ({})",
+                                    d.queries().join(" before ")
+                                ));
+                            }
                             options_menu(ui, st, d, &lifecycles, &mut out);
                             if let Some(list) = conflicts.get(d.name()) {
                                 let lines: Vec<String> =

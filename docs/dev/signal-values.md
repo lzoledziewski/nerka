@@ -38,6 +38,25 @@ gap:value(@t_rx - @t_tx)=
 - `per`, `default`, `all` / `filtered` and `off` as for any signal; a
   pack query's `signals:` options take `value(…)` too.
 
+## A value per library query (owner)
+
+A library query's named groups become signals, and picked queries that
+capture one name feed one signal. A value belongs to its query, not to
+the signal (owner: the same signal set from different queries): each
+picked query's `signals:` entry may carry its own `value(…)`, edited in
+the Library's query editor (**Signals**), not in the Signals panel. A
+query that sets a signal with a value doesn't need the group
+(`signals: active:value(1)` on `/engine started/`); such an entry isn't
+stale. Kind, scope, lifecycle and default stay the signal's (the first
+query's that gives one, ⚠ on a conflict), and **Save to pack** writes
+them into every query that feeds the signal, each keeping its value. A
+line several queries match takes the first picked one's value; the
+signal's row counts those lines (⚠). The signal's row lists its queries
+with their values; one opens in the Library's editor (an edited or local
+query: its Selection editor). A query's value has its own groups (`$g`).
+Internally a signal with values has a branch per query
+(`ValueSig::branches`); one the user defines has one.
+
 ## Order and determinism
 
 A signal's inputs are built before it (each one's series, cached as

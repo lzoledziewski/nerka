@@ -670,7 +670,7 @@ impl LifecycleDef {
     /// when they changed.
     pub fn linked(&self, signals: &Signals) -> LifecycleDef {
         // Not a signal with a value: it may read this lifecycle.
-        let defined = |d: &&Arc<SignalDef>| !d.is_builtin() && d.value_source().is_none();
+        let defined = |d: &&Arc<SignalDef>| !d.is_builtin() && !d.has_value();
         let reset_sig = match self.reset.as_ref().map(|r| &r.value) {
             Some(ResetValue::Signal(s)) => signals.get(s).filter(defined).cloned(),
             _ => None,

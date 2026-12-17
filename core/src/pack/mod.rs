@@ -260,7 +260,8 @@ impl Library {
     /// The `signals:` entries of query `q` (of pack `pack`, saved or about
     /// to be) for groups that no regex of it or its parents captures: a
     /// typo, or a group renamed or removed since (owner, 2026-11-15: they
-    /// are removed when the query is saved, with a warning).
+    /// are removed when the query is saved, with a warning). An entry with
+    /// a value isn't one: the query feeds that signal its value.
     pub fn stale_signals(&self, pack: &str, q: &PackQuery) -> Vec<String> {
         let mut groups = captured_groups(&q.text);
         let mut parent = q.parent.as_ref().map(|p| if p.contains('.') { p.clone() } else { format!("{pack}.{p}") });
@@ -273,7 +274,11 @@ impl Library {
         // `$cam` and `${cam}` are one parameter.
         let same = |s: &str| render(s, false, |n, _, _| Ok::<_, ()>(format!("${{{n}}}")), |_| ()).unwrap_or_default();
         let groups: Vec<String> = groups.iter().map(|g| same(g)).collect();
-        q.signals.iter().map(|(g, _)| g).filter(|g| !groups.contains(&same(g))).cloned().collect()
+        // An entry with a value feeds its signal without the group.
+        (q.signals.iter())
+            .filter(|(g, o)| o.value.is_none() && !groups.contains(&same(g)))
+            .map(|(g, _)| g.clone())
+            .collect()
     }
 
     /// [`stale_signals`](Self::stale_signals) of every loaded query:

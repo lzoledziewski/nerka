@@ -31,13 +31,13 @@ fn stale_signals_entries_are_found() {
     let text = "pack p
 query base
     /ecu=(?<ecu>\\w+)/
-query speed  parent: base  signals: speed:num, ecu:enum, sped:num
+query speed  parent: base  signals: speed:num, ecu:enum, sped:num, moving:value(1)
     /speed=(?<speed>\\d+)/
 ";
     let mut lib = Library::new();
     lib.add(parse_pack("p.nerka-pack", text).unwrap()).unwrap();
     let (_, q) = lib.get("p.speed").unwrap();
-    assert_eq!(lib.stale_signals("p", q), ["sped"], "the parent's ecu counts");
+    assert_eq!(lib.stale_signals("p", q), ["sped"], "the parent's ecu counts; moving has a value");
     assert_eq!(lib.all_stale_signals(), [("p.speed".to_owned(), "sped".to_owned())]);
 }
 
