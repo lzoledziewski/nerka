@@ -1468,27 +1468,39 @@ fn signals_ui(ui: &mut egui::Ui, n: &mut Node) {
                     );
                     ui.end_row();
                 }
-                // A signal it sets without capturing it.
-                let id = ui.make_persistent_id(("signal_new", n.key));
-                let (mut name, mut value): (String, String) = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
-                ui.add(egui::TextEdit::singleline(&mut name).hint_text("+ signal").desired_width(90.0));
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut value)
-                            .code_editor()
-                            .hint_text("its value")
-                            .desired_width((ui.available_width() - 50.0).max(60.0)),
-                    );
-                    let ok = nerka_core::pack::is_name(name.trim()) && !value.trim().is_empty();
-                    if ui.add_enabled(ok, egui::Button::new("Add")).clicked() {
-                        set_value(&mut n.signals, &name.trim().to_ascii_lowercase(), &value);
-                        (name, value) = Default::default();
-                        changed = true;
-                    }
-                });
-                ui.data_mut(|d| d.insert_temp(id, (name, value)));
-                ui.end_row();
             });
+            // A signal it sets without capturing it: `@ name = value  Add`.
+            ui.add_space(2.0);
+            ui.weak("Set another signal on these lines:");
+            let id = ui.make_persistent_id(("signal_new", n.key));
+            let (mut name, mut value): (String, String) = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
+            ui.horizontal(|ui| {
+                ui.label("@");
+                ui.add(egui::TextEdit::singleline(&mut name).hint_text("name").desired_width(80.0));
+                ui.label("=");
+                ui.add(
+                    egui::TextEdit::singleline(&mut value)
+                        .code_editor()
+                        .hint_text("value, e.g. 1")
+                        .desired_width((ui.available_width() - 45.0).max(60.0)),
+                );
+                let name_ok = nerka_core::pack::is_name(name.trim());
+                let why = if !name_ok {
+                    "Give the signal's name first (letters, digits, _; not first a digit), then its value"
+                } else if value.trim().is_empty() {
+                    "Give its value: what the signal is on the lines this query keeps (1, 'on', @other + 1)"
+                } else {
+                    ""
+                };
+                let add = ui.add_enabled(why.is_empty(), egui::Button::new("Add"));
+                if add.clicked() {
+                    set_value(&mut n.signals, &name.trim().to_ascii_lowercase(), &value);
+                    (name, value) = Default::default();
+                    changed = true;
+                }
+                add.on_disabled_hover_text(why);
+            });
+            ui.data_mut(|d| d.insert_temp(id, (name, value)));
             changed
         })
         .body_returned
