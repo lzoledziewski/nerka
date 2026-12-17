@@ -163,7 +163,9 @@ impl RuleRow {
             // DSAP.
             if eth && i == 0 {
                 let mut words = v.split_whitespace();
-                m.set("eth", words.next().unwrap_or_default()).map_err(|e| (i, e))?;
+                // Said in this cell's words: `llc` here, not `eth=llc`.
+                let here = |e: String| (i, e.replace("eth=llc)", "write llc here; llc 0x42 for one DSAP)"));
+                m.set("eth", words.next().unwrap_or_default()).map_err(here)?;
                 if let Some(sap) = words.next() {
                     m.set("sap", sap).map_err(|e| (i, e))?;
                 }
@@ -587,6 +589,11 @@ mod tests {
         let mut bad = row.clone();
         bad.fields[0] = "llc 0x420".into();
         assert_eq!(bad.rule(), Err((0, "`0x420` isn't a SAP (0x00 to 0xff)".into())));
+        // A length where the EtherType goes: told what to write in this cell.
+        bad.fields[0] = "0x500".into();
+        let e = "`0x500` isn't an EtherType (0x0600 and up; below is an 802.3 frame's length: write llc here; llc \
+                 0x42 for one DSAP)";
+        assert_eq!(bad.rule(), Err((0, e.into())));
         let mut mac = RuleRow::default();
         mac.fields[2] = "02:00:00:00:00:01".into();
         let e = "a MAC address is matched on Ethernet frames only: give eth=ETHERTYPE";
