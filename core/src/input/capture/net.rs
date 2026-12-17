@@ -27,7 +27,8 @@ pub enum Payload<'a> {
 
 /// What a frame carries that is read on: a UDP datagram, a TCP segment,
 /// or an Ethernet frame that isn't IP (its MAC addresses, VLAN tags and
-/// EtherType in the [`Datagram`]; its bytes after the EtherType and tags).
+/// EtherType in the [`Datagram`]; its bytes after the EtherType and tags;
+/// an 802.3 frame's from its LLC header on, to its length).
 pub enum Packet<'a> {
     Udp(Datagram, Payload<'a>),
     Tcp(Segment<'a>),
@@ -234,14 +235,30 @@ impl Net {
             ty = be16(d, 2);
             d = &d[4..];
         }
+        let mut sap = 0;
+        if ty < 0x0600 {
+            // An 802.3 frame: its length (the rest is padding), then LLC:
+            // DSAP, SSAP, control.
+            d = &d[..d.len().min(usize::from(ty))];
+            if d.len() < 3 {
+                return false;
+            }
+            match d {
+                // SNAP with OUI 0 carries an EtherType (RFC 1042): read
+                // as that type.
+                [0xAA, 0xAA, 0x03, 0, 0, 0, a, b, ..] if u16::from_be_bytes([*a, *b]) >= 0x0600 => {
+                    ty = u16::from_be_bytes([*a, *b]);
+                    d = &d[8..];
+                }
+                // The length stays its EtherType (`net.ethertype`).
+                _ => sap = d[0],
+            }
+        }
         match ty {
             0x0800 => self.ipv4(d, vlan, out),
             0x86DD => self.ipv6(d, vlan, out),
-            // Below 0x0600 the field is an 802.3 frame's length (LLC):
-            // not read.
-            0..0x0600 => false,
             _ => {
-                let mut meta = Datagram { vlan, ethertype: ty, ..Datagram::default() };
+                let mut meta = Datagram { vlan, ethertype: ty, sap, ..Datagram::default() };
                 meta.src[..6].copy_from_slice(&macs.0);
                 meta.dst[..6].copy_from_slice(&macs.1);
                 self.stats.eth += 1;

@@ -56,6 +56,8 @@ fn uds_fields_and_text() {
     // A named DID shows its number too, so a search for `f190` finds it.
     assert_eq!(payload(&s, 19), "ReadDataByIdentifier+ vin 0xf190 \"TSTVIN00000000042\"");
     assert_eq!(payload(&s, 12), "SecurityAccess- invalidKey 0x35");
+    // The text is `payload`, as every protocol's: one query for all of them.
+    assert_eq!(lines(&s, "payload ~ /invalidKey/"), [12]);
     assert_eq!(payload(&s, 41), "unknown_target 0x3 22 f1 90");
     assert_eq!(lines(&s, "service == SecurityAccess").len(), 6, "requests and their answers");
     assert_eq!(lines(&s, "service == SecurityAccess AND resp == negative"), [12]);

@@ -80,7 +80,7 @@ payload: `<undecoded> {_rest:hex}` after the arguments read, as native DLT.
   pair:                          # requests and their answers (optional; see below)
     request: { if: kind == 1, key: id }
     answer: { if: kind == 2, key: id, last: not pending, outcome: { from: result } }
-  columns:                       # after `time`; the last one is the payload
+  columns:                       # after `time`; the last one is the payload (name its field `payload`)
     - { name: tmsp, from: body.tmsp / 10000.0, decimals: 4, width: 11 }
     - { name: ecu, width: 4 }
     - payload
@@ -95,7 +95,10 @@ names are lower case and not NFD's own (`raw`, `level`, `bookmark`, `proto`,
 `file`, `nfd`, and `net.` names, which are the capture's own). `level` maps to level names (checked when the file loads).
 `origin.channel`, `origin.secs` and `origin.usecs` are what the container
 knows about the message. A column names a field (with an optional `width`), or
-defines its own value with `name` and `from`. Field values are as read; cells
+defines its own value with `name` and `from`. Call the last column's field
+`payload`, as the native protocols do: in a capture of several protocols that
+column is headed `payload`, and `payload ~ …` then finds every protocol's
+lines. Field values are as read; cells
 show control characters as spaces, and the detailed view keeps line breaks and
 tabs (as native DLT shows payloads).
 
@@ -130,8 +133,8 @@ name (`service`, and `resp`: `request`, `positive`, `negative`), the
 negative response code (`nrc`), the session, data identifiers (`did`,
 named for the common `F1xx` ones, shown with their number: `vin 0xf190`;
 add your own to its `did` enum), routine ids, P2 / P2* from a session's
-answer, and the UDS message's bytes as hex (`uds`, for any byte pattern:
-`uds ~ /^2e f1 90/`). Levels: a negative answer (not
+answer, the UDS message's bytes as hex (`uds`, for any byte pattern:
+`uds ~ /^2e f1 90/`) and the message as text (`payload`, as every protocol's). Levels: a negative answer (not
 "pending", 0x78) and a DoIP NACK are errors, positive answers info,
 requests and pending answers debug. It pairs a request with its answers,
 by the tester's and the ECU's addresses and the service.
@@ -182,6 +185,16 @@ a frame into messages (`framing: { length: … }`); in its `match:`,
 cooked captures) and MF4 `ETH_Frame` records. Frames no rule matches are
 counted by EtherType in the capture's notes.
 
+**802.3 frames** have a length where the EtherType would be (below
+0x0600), then an LLC header: DSAP, SSAP, control. `eth=llc` matches them,
+`eth=llc,sap=0x42` those of one DSAP; the definition reads the frame
+from its LLC header on, up to its length (the padding after it isn't
+read). A SNAP header with OUI 000000 carries an EtherType, and the frame
+is read as one of that type (`eth=0x88B5`, or IP). An 802.3 frame's
+`net.ethertype` is the value in the frame (its length: `net.ethertype <
+0x600`), and `net.sap` its DSAP. The capture's notes count the ones no
+rule reads by DSAP (`llc sap 0x42: 3`).
+
 **A rule fits its protocol.** Every protocol reads UDP; DLT, SOME/IP and
 a definition whose messages say their length (`framing: { length: … }`)
 read TCP too; only definitions read Ethernet frames that aren't IP. A rule
@@ -204,8 +217,9 @@ The same facts are fields of every message in a capture, in the words of the rul
 text; MAC addresses on an Ethernet frame, none where the capture doesn't
 give them), `net.sport`, `net.port` (destination; on TCP, this direction's;
 none on an Ethernet frame), `net.vlan` (the outer tag; no value when
-untagged), `net.transport` (`UDP`, `TCP`, `ETH`), `net.stream` (a TCP
-connection's number), `net.ethertype` (an Ethernet frame's). They aren't columns and aren't in `raw`; the line
+untagged), `net.transport` (`UDP`, `TCP`, `ETH`, `LLC`), `net.stream` (a TCP
+connection's number), `net.ethertype` (an Ethernet frame's; on 802.3 the
+length), `net.sap` (an 802.3 frame's DSAP). They aren't columns and aren't in `raw`; the line
 window lists them. Each sender (addresses, ports, VLAN) is kept once, and a
 message stores its number in the bits of its index entry, so they cost no
 memory per message (an offset in a file is now at most 1 TiB). At most

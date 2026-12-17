@@ -11,8 +11,9 @@
 //! the connection was opened to) and `sport` the client's, in both
 //! directions; `src` and `dst` are the direction's own. `eth=0x88F7`
 //! matches Ethernet frames of that EtherType (after VLAN tags), with
-//! `vlan`, and `src` / `dst` as MAC addresses; IP rules never match them,
-//! nor they IP. A datagram goes to the protocol of the most specific rule
+//! `vlan`, and `src` / `dst` as MAC addresses; `eth=llc` 802.3 frames (a
+//! length where the EtherType would be, then LLC), with `sap=0x42` those
+//! of one DSAP; IP rules never match them, nor they IP. A datagram goes to the protocol of the most specific rule
 //! that matches it (more conditions, then longer address prefixes); of
 //! equally specific rules, the user's win over defaults, then the protocol
 //! listed first (DLT, SOME/IP, syslog, then loaded ones). A port range
@@ -41,10 +42,24 @@ pub struct Datagram {
     /// A TCP connection's number in the capture, from 0 in the order they
     /// appear (Wireshark's `tcp.stream`); 0 for UDP.
     pub stream: u32,
-    /// An Ethernet frame that isn't IP: its EtherType (0: IP). `src` and
-    /// `dst` then hold the MAC addresses in their first 6 bytes (all
-    /// zero: not known, as in an MF4 `ETH_Frame`); ports are 0.
+    /// An Ethernet frame that isn't IP: its EtherType (0: IP), as in the
+    /// frame; below 0x0600, an 802.3 frame's length
+    /// ([`Self::is_llc`]). `src` and `dst` then hold the MAC addresses
+    /// in their first 6 bytes (all zero: not known, as in an MF4
+    /// `ETH_Frame`); ports are 0.
     pub ethertype: u16,
+    /// An 802.3 frame's DSAP (its LLC header's first byte).
+    pub sap: u8,
+}
+
+/// [`Match::ethertype`] for 802.3 frames (`eth=llc`): an 802.3 frame
+/// read on has a length of 3 or more (its LLC header), so this is never
+/// a frame's own.
+pub const LLC: u16 = 1;
+
+/// `0x88f7`, or `llc` for an 802.3 frame.
+pub fn ethertype_text(e: u16) -> String {
+    if e == LLC { "llc".into() } else { format!("{e:#06x}") }
 }
 
 impl Datagram {
@@ -54,7 +69,11 @@ impl Datagram {
         use crate::input::proto::addr_text;
         if self.ethertype != 0 {
             let mac = |a: &[u8; 16]| mac_text(a).unwrap_or_else(|| "?".into());
-            let mut out = format!("{} → {} EtherType {:#06x}", mac(&self.src), mac(&self.dst), self.ethertype);
+            let what = match self.ethertype {
+                e if self.is_llc() => format!("802.3 length {e} DSAP {:#04x}", self.sap),
+                e => format!("EtherType {e:#06x}"),
+            };
+            let mut out = format!("{} → {} {what}", mac(&self.src), mac(&self.dst));
             for v in self.vlan.iter().filter(|&&v| v != 0) {
                 out.push_str(&format!(" VLAN {v}"));
             }
@@ -75,6 +94,11 @@ impl Datagram {
             out.push_str(&format!(" TCP stream {}", self.stream));
         }
         out
+    }
+
+    /// An 802.3 frame: a length where the EtherType would be, then LLC.
+    pub fn is_llc(&self) -> bool {
+        (1..0x0600).contains(&self.ethertype)
     }
 
     /// The datagram as if sent the other way: addresses and ports
@@ -194,9 +218,11 @@ pub struct Match {
     pub vlan: Option<u16>,
     /// Only UDP (`false`) or only TCP (`true`).
     pub tcp: Option<bool>,
-    /// An Ethernet frame of this EtherType (not IP): the rule matches
-    /// only such frames, and IP rules never do.
+    /// An Ethernet frame of this EtherType (not IP; [`LLC`]: 802.3): the
+    /// rule matches only such frames, and IP rules never do.
     pub ethertype: Option<u16>,
+    /// An 802.3 frame's DSAP.
+    pub sap: Option<u8>,
     /// An Ethernet frame's MAC addresses.
     pub src_mac: Option<[u8; 6]>,
     pub dst_mac: Option<[u8; 6]>,
@@ -212,7 +238,9 @@ impl Match {
         let in_range = |r: Option<(u16, u16)>, p: u16| r.is_none_or(|(a, b)| (a..=b).contains(&p));
         if let Some(e) = self.ethertype {
             let mac = |want: Option<[u8; 6]>, a: &[u8; 16]| want.is_none_or(|m| a[..6] == m);
-            return d.ethertype == e
+            let ty = if e == LLC { d.is_llc() } else { d.ethertype == e };
+            return ty
+                && self.sap.is_none_or(|s| d.sap == s)
                 && mac(self.src_mac, &d.src)
                 && mac(self.dst_mac, &d.dst)
                 && self.vlan.is_none_or(|v| d.vlan.contains(&v) && v != 0);
@@ -236,6 +264,7 @@ impl Match {
             + usize::from(self.vlan.is_some())
             + usize::from(self.tcp.is_some())
             + usize::from(self.ethertype.is_some())
+            + usize::from(self.sap.is_some())
             + usize::from(self.src_mac.is_some())
             + usize::from(self.dst_mac.is_some());
         let bits = self.src.map_or(0, |p| u32::from(p.bits)) + self.dst.map_or(0, |p| u32::from(p.bits));
@@ -257,6 +286,7 @@ impl Match {
             "udp" => transport(self, false)?,
             "tcp" => transport(self, true)?,
             "eth" => self.ethertype = Some(ethertype(value)?),
+            "sap" => self.sap = Some(sap(value)?),
             "sport" => self.sport = Some(range(value)?),
             "src" => match parse_mac(value) {
                 Some(m) => self.src_mac = Some(m),
@@ -282,7 +312,7 @@ impl Match {
             }
             other => {
                 return Err(format!(
-                    "`{other}` isn't a rule key (port, udp, tcp, eth, sport, src, dst, vlan, transport)"
+                    "`{other}` isn't a rule key (port, udp, tcp, eth, sap, sport, src, dst, vlan, transport)"
                 ));
             }
         }
@@ -290,8 +320,12 @@ impl Match {
     }
 
     /// Whether the conditions go together: an Ethernet rule has no ports,
-    /// transport or IP addresses; MAC addresses need `eth=`.
+    /// transport or IP addresses; MAC addresses need `eth=`, a SAP
+    /// `eth=llc`.
     pub fn check(&self) -> Result<(), String> {
+        if self.sap.is_some() && self.ethertype != Some(LLC) {
+            return Err("a SAP is matched on 802.3 frames only: give eth=llc".into());
+        }
         if self.ethertype.is_some() {
             let ip = [
                 (self.port.is_some(), "a port"),
@@ -309,20 +343,33 @@ impl Match {
     }
 }
 
-/// `0x88F7` or `35063`: an EtherType of a frame that isn't IP.
+/// `0x88F7` or `35063`: an EtherType of a frame that isn't IP; `llc`:
+/// an 802.3 frame.
 fn ethertype(s: &str) -> Result<u16, String> {
+    if s.eq_ignore_ascii_case("llc") {
+        return Ok(LLC);
+    }
     let n = match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
         Some(hex) => u16::from_str_radix(hex, 16).ok(),
         None => s.parse().ok(),
     };
     let Some(n) = n else { return Err(format!("`{s}` isn't an EtherType (0x88F7)")) };
     if n < 0x0600 {
-        return Err(format!("`{s}` isn't an EtherType (0x0600 and up; below is a frame's length)"));
+        return Err(format!("`{s}` isn't an EtherType (0x0600 and up; below is an 802.3 frame's length: eth=llc)"));
     }
     if let Some((_, what)) = NOT_ETH.iter().find(|(e, _)| *e == n) {
         return Err(format!("{n:#06x} is {what}, read by the transport: match IP by its ports (udp=, tcp=)"));
     }
     Ok(n)
+}
+
+/// `0x42` or `66`: an LLC service access point.
+fn sap(s: &str) -> Result<u8, String> {
+    match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        Some(hex) => u8::from_str_radix(hex, 16).ok(),
+        None => s.parse().ok(),
+    }
+    .ok_or_else(|| format!("`{s}` isn't a SAP (0x00 to 0xff)"))
 }
 
 fn range(s: &str) -> Result<(u16, u16), String> {
@@ -374,7 +421,10 @@ impl fmt::Display for Match {
             && self.tcp.is_none();
         let mac = |m: [u8; 6]| m.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":");
         if let Some(e) = self.ethertype {
-            parts.push(format!("eth={e:#06x}"));
+            parts.push(format!("eth={}", ethertype_text(e)));
+        }
+        if let Some(s) = self.sap {
+            parts.push(format!("sap={s:#04x}"));
         }
         // The transport with the port in one key: `udp=3490`.
         let named = self.tcp.filter(|_| self.port.is_some());
@@ -454,6 +504,8 @@ mod tests {
             "src=10.0.0.0/8,transport=tcp",
             "eth=0x88f7",
             "eth=0x88b5,src=02:00:00:00:00:01,dst=ff:ff:ff:ff:ff:ff,vlan=5",
+            "eth=llc",
+            "eth=llc,sap=0x42,dst=01:80:c2:00:00:00",
         ] {
             assert_eq!(text.parse::<Match>().unwrap().to_string(), text);
         }
@@ -464,6 +516,7 @@ mod tests {
             "eth=35063,src=02-00-00-00-00-0A".parse::<Match>().unwrap().to_string(),
             "eth=0x88f7,src=02:00:00:00:00:0a"
         );
+        assert_eq!("eth=LLC,sap=66".parse::<Match>().unwrap().to_string(), "eth=llc,sap=0x42");
         assert_eq!("port=40000".parse::<Match>().unwrap().to_string(), "40000");
         assert_eq!(" 1 , vlan = 7 ".parse::<Match>().unwrap().to_string(), "port=1,vlan=7");
         let r: Route = "DLTK:port=3491,dst=10.0.0.2".parse().unwrap();
@@ -478,10 +531,17 @@ mod tests {
         assert_eq!(e("src=10.0.0.300"), "`10.0.0.300` isn't an IP address");
         assert_eq!(e("dst=10.0.0.0/33"), "/33 is longer than the address (32 bits)");
         assert_eq!(e("vlan=5000"), "VLAN id 5000 isn't 1 to 4094");
-        assert_eq!(e("host=x"), "`host` isn't a rule key (port, udp, tcp, eth, sport, src, dst, vlan, transport)");
+        assert_eq!(e("host=x"), "`host` isn't a rule key (port, udp, tcp, eth, sap, sport, src, dst, vlan, transport)");
         assert_eq!(e("udp=x"), "`x` isn't a port");
         assert_eq!(e("eth=ip"), "`ip` isn't an EtherType (0x88F7)");
-        assert_eq!(e("eth=0x05DC"), "`0x05DC` isn't an EtherType (0x0600 and up; below is a frame's length)");
+        assert_eq!(
+            e("eth=0x05DC"),
+            "`0x05DC` isn't an EtherType (0x0600 and up; below is an 802.3 frame's length: eth=llc)"
+        );
+        assert_eq!(e("eth=llc,sap=0x100"), "`0x100` isn't a SAP (0x00 to 0xff)");
+        assert_eq!(e("sap=0x42"), "a SAP is matched on 802.3 frames only: give eth=llc");
+        assert_eq!(e("eth=0x88F7,sap=0x42"), "a SAP is matched on 802.3 frames only: give eth=llc");
+        assert_eq!(e("eth=llc,3490"), "an Ethernet rule (eth=) can't have a port: it isn't IP");
         assert_eq!(e("eth=0x0800"), "0x0800 is IPv4, read by the transport: match IP by its ports (udp=, tcp=)");
         assert_eq!(e("eth=0x8100"), "0x8100 is a VLAN tag, read by the transport: match IP by its ports (udp=, tcp=)");
         assert_eq!(e("eth=0x88F7,3490"), "an Ethernet rule (eth=) can't have a port: it isn't IP");
@@ -536,6 +596,11 @@ mod tests {
         assert_eq!(mac_text(&frame.src).as_deref(), Some("02:00:00:00:00:01"));
         assert_eq!(mac_text(&frame.dst), None, "all zero: not known");
         assert_eq!(frame.describe(), "02:00:00:00:00:01 → ? EtherType 0x88f7 VLAN 5");
+        // 802.3 frames: by their DSAP, never by an EtherType.
+        let stp = Datagram { ethertype: 38, sap: 0x42, ..frame };
+        assert!(m("eth=llc", &stp) && m("eth=llc,sap=0x42", &stp) && !m("eth=llc,sap=0x43", &stp));
+        assert!(!m("eth=llc", &frame) && !m("eth=0x88F7", &stp) && !m("*", &stp));
+        assert_eq!(stp.describe(), "02:00:00:00:00:01 → ? 802.3 length 38 DSAP 0x42 VLAN 5");
     }
 
     #[test]
@@ -546,5 +611,6 @@ mod tests {
         assert!(s("3490") > s("*"));
         assert!(s("udp=3490") > s("3490"), "a transport named is a condition");
         assert!(s("eth=0x88F7,vlan=5") > s("eth=0x88F7"));
+        assert!(s("eth=llc,sap=0x42") > s("eth=llc"));
     }
 }

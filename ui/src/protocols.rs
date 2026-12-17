@@ -7,7 +7,7 @@
 
 use crate::prefs::SearchPrefs;
 use eframe::egui::{self, RichText};
-use nerka_core::input::capture::route::{Match, Route};
+use nerka_core::input::capture::route::{Match, Route, ethertype_text};
 use nerka_core::input::proto::ksy::KsyProtocol;
 use nerka_core::input::proto::{Protocol, Reads};
 use std::path::{Path, PathBuf};
@@ -111,13 +111,13 @@ const HEADS: [(&str, &str); 6] = [
     (
         "Port",
         "Port or range: 3490, 30000-30100. UDP: the destination port (else the source port: a reply); TCP: the \
-         server's port. Ethernet: the EtherType, 0x88F7",
+         server's port. Ethernet: the EtherType, 0x88F7; llc for 802.3 frames, llc 0x42 for those of DSAP 0x42",
     ),
     ("Source port", "Port or range. UDP: the source port; TCP: the client's port"),
     ("Source", "An IP address or a network: 10.0.0.7, 10.0.0.0/8, fe80::1. Ethernet: a MAC address"),
     ("Destination", "An IP address or a network: 10.0.0.2, 192.168.0.0/16. Ethernet: a MAC address"),
     ("VLAN", "A VLAN id the datagram is tagged with: 1 to 4094"),
-    ("Layer", "udp, tcp or eth (an Ethernet frame that isn't IP, by its EtherType); empty: UDP and TCP"),
+    ("Layer", "udp, tcp or eth (an Ethernet frame that isn't IP, by its EtherType or as 802.3); empty: UDP and TCP"),
 ];
 
 impl RuleRow {
@@ -127,9 +127,10 @@ impl RuleRow {
         };
         let mac = |a: Option<[u8; 6]>| a.map(|m| m.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":"));
         if let Some(e) = m.ethertype {
+            let ty = ethertype_text(e);
             return RuleRow {
                 fields: [
-                    format!("{e:#06x}"),
+                    m.sap.map_or(ty.clone(), |s| format!("{ty} {s:#04x}")),
                     String::new(),
                     mac(m.src_mac).unwrap_or_default(),
                     mac(m.dst_mac).unwrap_or_default(),
@@ -158,8 +159,16 @@ impl RuleRow {
             if v.trim().is_empty() || (eth && i == LAYER) {
                 continue;
             }
-            // On Ethernet the Port field is the EtherType.
-            let k = if eth && i == 0 { "eth" } else { k };
+            // On Ethernet the Port field is the EtherType, or `llc` and a
+            // DSAP.
+            if eth && i == 0 {
+                let mut words = v.split_whitespace();
+                m.set("eth", words.next().unwrap_or_default()).map_err(|e| (i, e))?;
+                if let Some(sap) = words.next() {
+                    m.set("sap", sap).map_err(|e| (i, e))?;
+                }
+                continue;
+            }
             m.set(k, v).map_err(|e| (i, e))?;
         }
         if eth && m.ethertype.is_none() {
@@ -570,6 +579,14 @@ mod tests {
         bad.fields[0] = "0x88F7".into();
         bad.fields[1] = "50000".into();
         assert_eq!(bad.rule(), Err((0, "an Ethernet rule (eth=) can't have a source port: it isn't IP".into())));
+        // 802.3: `llc` and the DSAP in the Port field.
+        let m: Match = "eth=llc,sap=0x42".parse().unwrap();
+        let row = RuleRow::of(&m);
+        assert_eq!(row.fields[0], "llc 0x42");
+        assert_eq!(row.rule(), Ok(m));
+        let mut bad = row.clone();
+        bad.fields[0] = "llc 0x420".into();
+        assert_eq!(bad.rule(), Err((0, "`0x420` isn't a SAP (0x00 to 0xff)".into())));
         let mut mac = RuleRow::default();
         mac.fields[2] = "02:00:00:00:00:01".into();
         let e = "a MAC address is matched on Ethernet frames only: give eth=ETHERTYPE";

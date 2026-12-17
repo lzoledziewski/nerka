@@ -11,7 +11,8 @@
 # positive, negative), nrc, sub (a sub-function without its suppress bit),
 # spr (that bit), session, did, rid, p2 / p2star (ms, from a session
 # control response), uds (the UDS message's bytes as hex, for any byte
-# pattern: uds ~ /^2e f1 90/). Level: a negative response is an error, a pending one
+# pattern: uds ~ /^2e f1 90/), payload (the message as text, as the last
+# column shows it). Level: a negative response is an error, a pending one
 # (0x78) debug; DoIP NACKs and refused routing activations are errors;
 # positive responses info; requests debug. Pairing adds rt (ms from the
 # request to an answer), pending (pending answers before the last one),
@@ -299,7 +300,7 @@ enums:
     rid: { from: body.diag.uds.rid.to_i, kind: u64 }
     p2: body.diag.uds.p2
     p2star: body.diag.uds.p2star
-    data: { from: body, costly: true }
+    payload: { from: body, costly: true }
     uds: { from: body.diag.uds.all_bytes, render: hex, costly: true }
   # A UDS request and its answers: from the tester to the ECU and back,
   # for the same service. A pending answer (0x78) isn't the last; a
@@ -320,4 +321,4 @@ enums:
     - { name: ptype, width: 13 }
     - { name: sa, from: body.sa, render: hex, width: 7 }
     - { name: ta, from: body.ta, render: hex, width: 7 }
-    - data
+    - payload

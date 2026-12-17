@@ -29,6 +29,13 @@ in `features.md`, `gui-decisions.md` and the design docs.
 - Auto mode reads a lower-case `and`, `or`, `not` next to a query part
   as an operator (`level >= ERROR and apid == NAV`); between plain words
   they stay part of the phrase (`error and timeout`).
+- 802.3 frames (a length instead of an EtherType) reach definitions by
+  their LLC header: `eth=llc`, `sap=0x42`; `net.transport == LLC`,
+  `net.ethertype` their length, `net.sap` their DSAP; SNAP with OUI 0 is
+  read as the EtherType it carries.
+- DoIP's message text is the field `payload` (was `data`), as every
+  protocol's, so `payload ~ …` finds DoIP lines in a capture of several
+  protocols too.
 
 ## 0.4.1-alpha.1 (2026-12-12, pre-release)
 

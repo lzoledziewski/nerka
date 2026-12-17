@@ -24,7 +24,8 @@ description: "nerka's settings and where it keeps them: time zones, the AI agent
   specific wins). Each protocol says what it reads (UDP, TCP, Ethernet),
   and a rule's **Layer** offers only that: any (UDP and TCP, as far as the
   protocol reads them), UDP, TCP, or Ethernet (frames that aren't IP, for
-  definitions: the Port field is then the EtherType, the addresses MACs).
+  definitions: the Port field is then the EtherType, or `llc` for 802.3
+  frames, `llc 0x42` for those of one DSAP; the addresses MACs).
   A rule the protocol can't use is shown in red and not kept. Load your [protocol definitions](protocol-definitions.md). A tab's
   **Files…** turns protocols on or off per capture.
 - **Text files → Profiles…:** how text files are read, one

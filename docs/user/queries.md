@@ -44,7 +44,7 @@ ignore case; values don't (except `proto`).
 | SOME/IP | `service method client session iface type rc len payload`; service discovery: `sd` (its entries, as in `payload`), `sd.reboot` |
 | syslog | `facility host app pid msgid stamp payload` |
 | A protocol definition | its own ([Protocol definitions](protocol-definitions.md)) |
-| Captures | `proto` (the protocol's name; `==` ignores case), and where a datagram or TCP segment came from: `net.src`, `net.dst` (addresses), `net.sport`, `net.port` (ports), `net.vlan`, `net.transport` (`UDP`, `TCP`, `ETH`), `net.stream` (a TCP connection's number), `net.ethertype` (an Ethernet frame's that isn't IP) |
+| Captures | `proto` (the protocol's name; `==` ignores case), and where a datagram or TCP segment came from: `net.src`, `net.dst` (addresses), `net.sport`, `net.port` (ports), `net.vlan`, `net.transport` (`UDP`, `TCP`, `ETH`, `LLC` for 802.3), `net.stream` (a TCP connection's number), `net.ethertype` (an Ethernet frame's that isn't IP; an 802.3 frame's length), `net.sap` (an 802.3 frame's DSAP) |
 | Text and JSON | `profile`: the [profile](formats.md#profiles) the file is read with (`profile == app`, `profile == default`) |
 | JSON records | their keys (`ctx.user`, `latency`) |
 | Several files | `file` (below) |

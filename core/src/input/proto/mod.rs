@@ -362,20 +362,23 @@ impl Reads {
 /// segment or Ethernet frame came from and went to (no value for messages
 /// without one: MF4 `DLT_Frame`, or a sender past [`MAX_SENDERS`]);
 /// `net.stream` only on TCP; on an Ethernet frame that isn't IP, the MAC
-/// addresses (when known) and `net.ethertype`, no ports. Not columns, and
+/// addresses (when known) and `net.ethertype` (on an 802.3 frame its
+/// length, and `net.sap` its DSAP), no ports. Not columns, and
 /// not in `raw`.
-pub const NET_FIELDS: [FieldDef; 8] = [
+pub const NET_FIELDS: [FieldDef; 9] = [
     FieldDef::new("net.src", FieldKind::Str, false),
     FieldDef::new("net.dst", FieldKind::Str, false),
     FieldDef::new("net.sport", FieldKind::U64, false),
     FieldDef::new("net.port", FieldKind::U64, false),
     FieldDef::new("net.vlan", FieldKind::U64, false),
-    // UDP, TCP or ETH
+    // UDP, TCP, ETH, or LLC (an 802.3 frame)
     FieldDef::new("net.transport", FieldKind::Name, false),
     // a TCP connection's number, as Wireshark's `tcp.stream`
     FieldDef::new("net.stream", FieldKind::U64, false),
-    // an Ethernet frame's EtherType (not IP)
+    // an Ethernet frame's EtherType (not IP); an 802.3 frame's length
     FieldDef::new("net.ethertype", FieldKind::U64, false),
+    // an 802.3 frame's DSAP
+    FieldDef::new("net.sap", FieldKind::U64, false),
 ];
 
 /// Where a capture's messages came from, by `Framed::origin`: an id below
@@ -754,13 +757,16 @@ impl Records {
         let s = self.origins.sender(msgs.get(usize::try_from(line).ok()?)?.origin())?;
         let d = self.origins.senders.get(s)?;
         let eth = d.ethertype != 0;
+        let llc = d.is_llc();
         Some(match k {
             0 | 1 => FieldValue::Str(self.origins.texts[s][k].as_deref()?.as_bytes().into()),
             2 if !eth => FieldValue::U64(d.src_port.into()),
             3 if !eth => FieldValue::U64(d.dst_port.into()),
             4 if d.vlan[0] != 0 => FieldValue::U64(d.vlan[0].into()),
             5 => FieldValue::Str(
-                if eth {
+                if llc {
+                    b"LLC".as_slice()
+                } else if eth {
                     b"ETH".as_slice()
                 } else if d.tcp {
                     b"TCP".as_slice()
@@ -771,6 +777,7 @@ impl Records {
             ),
             6 if d.tcp => FieldValue::U64(d.stream.into()),
             7 if eth => FieldValue::U64(d.ethertype.into()),
+            8 if llc => FieldValue::U64(d.sap.into()),
             _ => return None,
         })
     }

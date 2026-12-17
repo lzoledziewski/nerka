@@ -86,6 +86,16 @@ conditions, as `key=value` pairs (the text form stays):
   text (`02:00:00:00:00:01`); `net.vlan` as now; `net.sport`,
   `net.port`, `net.stream` have no value. A sender (MACs, VLAN,
   EtherType) is kept once, as an IP sender is.
+- **802.3 frames** (a length below 0x0600 where the EtherType would be,
+  then LLC; owner: a keyword, never a length): `eth=llc`, `sap=0x42` for
+  one DSAP. The definition reads from the LLC header on, cut to the
+  length. SNAP with OUI 000000 is read as the EtherType it carries (IP
+  too). The frame keeps the value it has as its EtherType (owner: a
+  supplement, not a replacement: filtering by EtherType stays easy):
+  `net.ethertype` is the length, `net.sap` the DSAP besides,
+  `net.transport` `LLC`. `Datagram::is_llc` is an EtherType below 0x0600;
+  a rule's `eth=llc` is `route::LLC` (1, below any 802.3 frame read).
+  Unread ones are counted by DSAP. GUI: Port `llc 0x42`.
 - **Report:** frames no protocol reads are counted by EtherType in the
   capture's notes and `open --json` (the busiest three, then how many
   others), as UDP ports are.
@@ -102,8 +112,7 @@ conditions, as `key=value` pairs (the text form stays):
 - **TECMP / ASAM CMP** decapsulation (owner: with CAN): its inner
   Ethernet frames would go back through the transport, its CAN / LIN /
   FlexRay frames need the CAN design.
-- IEEE 802.3 frames with a length instead of an EtherType (LLC / SNAP),
-  and link types other than Ethernet.
+- Link types other than Ethernet.
 
 ## Tests
 

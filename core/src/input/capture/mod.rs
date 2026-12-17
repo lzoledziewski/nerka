@@ -178,7 +178,7 @@ pub struct CaptureStats {
     /// protocol, by the server's port.
     pub unrouted_tcp: HashMap<u16, u64>,
     /// Ethernet frames that aren't IP no rule sent to a protocol, by
-    /// EtherType.
+    /// EtherType; 802.3 frames by 0x0100 + their DSAP.
     pub unrouted_eth: HashMap<u16, u64>,
     /// Rules given that their protocol can't use (a saved one from
     /// before the check), left out: why, each.
@@ -283,7 +283,8 @@ impl CaptureStats {
 
 /// `40 UDP datagrams on ports no protocol reads: not read (30501: 30,
 /// 30502: 10)`: the busiest three ports, then how many others; EtherTypes
-/// (`by` "EtherTypes") in hex.
+/// (`by` "EtherTypes") in hex, 802.3 frames' DSAPs (0x0100 + DSAP) as
+/// `llc sap 0x42`.
 fn unrouted_note(what: (&str, &str), by: &str, ports: &HashMap<u16, u64>) -> Option<String> {
     let total: u64 = ports.values().sum();
     if total == 0 {
@@ -292,7 +293,11 @@ fn unrouted_note(what: (&str, &str), by: &str, ports: &HashMap<u16, u64>) -> Opt
     let mut busiest: Vec<(u16, u64)> = ports.iter().map(|(&p, &n)| (p, n)).collect();
     busiest.sort_by_key(|&(p, n)| (std::cmp::Reverse(n), p));
     let hex = by == "EtherTypes";
-    let key = |p: u16| if hex { format!("{p:#06x}") } else { p.to_string() };
+    let key = |p: u16| match p {
+        _ if !hex => p.to_string(),
+        ..0x0600 => format!("llc sap {:#04x}", p & 0xFF),
+        _ => format!("{p:#06x}"),
+    };
     let mut each: Vec<String> = busiest.iter().take(3).map(|(p, n)| format!("{}: {n}", key(*p))).collect();
     if busiest.len() > 3 {
         let rest = busiest.len() - 3;
@@ -713,7 +718,11 @@ impl<'a> Collector<'a> {
                 let (secs, usecs) = self.at;
                 self.too_far |= !self.datagram(payload, proto, channel, Some(dg), secs, usecs);
             }
-            None => *self.stats.unrouted_eth.entry(dg.ethertype).or_default() += 1,
+            // 802.3 frames by their DSAP, below any EtherType.
+            None => {
+                let key = if dg.is_llc() { 0x0100 | u16::from(dg.sap) } else { dg.ethertype };
+                *self.stats.unrouted_eth.entry(key).or_default() += 1;
+            }
         }
     }
 

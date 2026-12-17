@@ -96,10 +96,10 @@ struct Cli {
     /// Which datagrams in captures are a protocol's (repeatable): NAME:RULE,
     /// a rule being a port or range, or conditions on what matters, e.g.
     /// 'DLT:port=3490,src=10.0.0.0/8', 'MYPROTO:udp=40000,vlan=5' or
-    /// 'GPTP:eth=0x88F7' (keys port, udp, tcp, eth, sport, src, dst, vlan,
-    /// transport=udp|tcp; `*`: every datagram; on TCP, port is the
-    /// server's; eth= an Ethernet frame's EtherType, src / dst then MAC
-    /// addresses). A protocol given rules here uses only these; the most
+    /// 'GPTP:eth=0x88F7' (keys port, udp, tcp, eth, sap, sport, src, dst,
+    /// vlan, transport=udp|tcp; `*`: every datagram; on TCP, port is the
+    /// server's; eth= an Ethernet frame's EtherType, or llc for 802.3
+    /// frames, sap= their DSAP; src / dst then MAC addresses). A protocol given rules here uses only these; the most
     /// specific rule wins.
     #[arg(long, global = true, value_name = "NAME:RULE")]
     route: Vec<String>,

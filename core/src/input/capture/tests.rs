@@ -763,6 +763,82 @@ fn ethernet_frames_by_their_ethertype() {
     assert_eq!(field_named(&f, 0, "node"), Some(crate::FieldValue::U64(3)));
 }
 
+/// A protocol in 802.3 frames: read from the LLC header on.
+const LLC_DEF: &str = "
+meta: { id: sapish, endian: be }
+seq:
+  - { id: dsap, type: u1 }
+  - { id: ssap, type: u1 }
+  - { id: control, type: u1 }
+  - { id: node, type: u2 }
+  - { id: count, type: u4 }
+-nerka:
+  name: SAPISH
+  framing: datagram
+  match: [ { eth: llc, sap: 0x42 } ]
+  fields:
+    node: node
+    count: count
+  columns:
+    - { name: node, width: 6 }
+    - { name: count, width: 8 }
+";
+
+#[test]
+fn ieee_802_3_frames_by_their_sap() {
+    use crate::input::proto::{LoadedProtocol, ksy::KsyProtocol};
+    let llc = |sap: u8, body: &[u8]| {
+        let mut v = [&[sap, sap, 0x03][..], body].concat();
+        let len = v.len() as u16;
+        v.resize(46, 0xEE); // padding, cut by the length
+        eth(len, &v)
+    };
+    let snap = |ty: u16, body: &[u8]| {
+        let v = [&[0xAA, 0xAA, 0x03, 0, 0, 0][..], &ty.to_be_bytes(), body].concat();
+        eth(v.len() as u16, &v)
+    };
+    let frames = vec![
+        (1, llc(0x42, &beacon(1, 7))),
+        (2, llc(0xE0, &beacon(2, 8))),
+        // SNAP with OUI 0: the EtherType it carries, IP included.
+        (3, snap(0x88B5, &beacon(3, 9))),
+        (4, snap(0x0800, &ipv4(17, 1, 0, &udp(3490, &dlt("NAV", "in snap"))))),
+        (5, llc(0x42, &[])),
+    ];
+    let def = |text: &str| LoadedProtocol::new(Arc::new(KsyProtocol::parse(text).unwrap()));
+    let o = CaptureOptions { protocols: vec![def(LLC_DEF), def(BEACON)], ..Default::default() };
+    let (f, s) = from_bytes("t", pcap_file(1, &frames), &o).unwrap();
+    let s_ = |l, n| match field_named(&f, l, n) {
+        Some(crate::FieldValue::Str(v)) => String::from_utf8_lossy(&v).into_owned(),
+        Some(crate::FieldValue::U64(v)) => v.to_string(),
+        other => format!("{other:?}"),
+    };
+    assert_eq!(f.line_count(), 3, "{:?}", s.notes());
+    assert_eq!([s_(0, "proto"), s_(0, "node"), s_(0, "count")], ["SAPISH", "1", "7"]);
+    // The length stays the EtherType; the DSAP is a field besides.
+    assert_eq!(
+        [s_(0, "net.transport"), s_(0, "net.ethertype"), s_(0, "net.sap"), s_(0, "net.src")],
+        ["LLC", "9", "66", "02:02:02:02:02:02"]
+    );
+    assert_eq!(s_(1, "net.sap"), "None", "SNAP read as its EtherType");
+    assert_eq!(
+        [s_(1, "proto"), s_(1, "node"), s_(1, "net.transport"), s_(1, "net.ethertype")],
+        ["BEACON", "3", "ETH", "34997"]
+    );
+    assert_eq!([s_(2, "proto"), s_(2, "net.transport")], ["DLT", "UDP"]);
+    // Up to the length: the frame too short for a message is 3 bytes
+    // skipped, not its padding too.
+    assert_eq!((s.net.eth, s.msg_skipped), (4, 3));
+    assert!(
+        s.notes().contains(&"1 Ethernet frame of EtherTypes no protocol reads: not read (llc sap 0xe0: 1)".to_owned()),
+        "{:?}",
+        s.notes()
+    );
+    for q in ["net.transport == llc", "net.ethertype < 0x600", "net.sap == 0x42"] {
+        assert_eq!(run_on(&f, &Filter::Query(Query::compile(q).unwrap())), [0], "{q}");
+    }
+}
+
 #[test]
 fn a_udp_reply_from_a_known_port_is_read() {
     // DLT from port 3490 to a client's port, and SOME/IP's port winning
