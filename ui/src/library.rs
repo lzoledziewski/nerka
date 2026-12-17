@@ -1478,12 +1478,6 @@ fn signals_ui(ui: &mut egui::Ui, n: &mut Node) {
                 ui.label("@");
                 ui.add(egui::TextEdit::singleline(&mut name).hint_text("name").desired_width(80.0));
                 ui.label("=");
-                ui.add(
-                    egui::TextEdit::singleline(&mut value)
-                        .code_editor()
-                        .hint_text("value, e.g. 1")
-                        .desired_width((ui.available_width() - 45.0).max(60.0)),
-                );
                 let name_ok = nerka_core::pack::is_name(name.trim());
                 let why = if !name_ok {
                     "Give the signal's name first (letters, digits, _; not first a digit), then its value"
@@ -1492,13 +1486,23 @@ fn signals_ui(ui: &mut egui::Ui, n: &mut Node) {
                 } else {
                     ""
                 };
-                let add = ui.add_enabled(why.is_empty(), egui::Button::new("Add"));
-                if add.clicked() {
-                    set_value(&mut n.signals, &name.trim().to_ascii_lowercase(), &value);
-                    (name, value) = Default::default();
-                    changed = true;
-                }
-                add.on_disabled_hover_text(why);
+                // Right to left: Add, then the value takes what is left (a
+                // width worked out by hand overshot and grew the panel).
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let add = ui.add_enabled(why.is_empty(), egui::Button::new("Add"));
+                    if add.clicked() {
+                        set_value(&mut n.signals, &name.trim().to_ascii_lowercase(), &value);
+                        (name, value) = Default::default();
+                        changed = true;
+                    }
+                    add.on_disabled_hover_text(why);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut value)
+                            .code_editor()
+                            .hint_text("value, e.g. 1")
+                            .desired_width(ui.available_width()),
+                    );
+                });
             });
             ui.data_mut(|d| d.insert_temp(id, (name, value)));
             changed
@@ -2419,6 +2423,35 @@ mod tests {
         let q = e.node.as_query("nav_gear");
         assert_eq!((q.text.as_str(), q.signals.len()), ("raw ~ /gear (?<gear>D|P)/", 1));
         assert!(pack::format_query(&q).contains("signals: gear:enum"), "{}", pack::format_query(&q));
+    }
+
+    /// The query editor, signals and all, fits the panel it is in: the
+    /// Library panel widens to its content, and a row wider than the panel
+    /// grew it every frame (owner: it "expanded slowly").
+    #[test]
+    fn the_query_editor_keeps_its_panel_width() {
+        let mut lib = Library::new();
+        let text = "pack p\nquery q  signals: v:value($v * 2)\n    /v=(?<v>\\d+)/\n";
+        lib.add(parse_pack("p.nerka-pack", text).unwrap()).unwrap();
+        let mut view = LibraryView::default();
+        assert!(edit_query(&mut view, &lib, "p.q"));
+        let ctx = egui::Context::default();
+        let mut widths = Vec::new();
+        for f in 0..20 {
+            let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1400.0, 800.0));
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(f as f64 / 60.0), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let r = egui::Panel::right("library").resizable(true).default_size(260.0).show(ui, |ui| {
+                    library_panel(ui, &mut lib, &[], &[], &mut Picks::default(), &mut view, None);
+                });
+                widths.push(r.response.rect.width());
+            });
+            out.textures_delta.clear();
+        }
+        assert!(view.editing.is_some(), "the editor is open");
+        let last = widths[widths.len() - 1];
+        assert!(widths[5..].iter().all(|w| (w - last).abs() < 0.5), "the panel keeps its width: {widths:?}");
+        assert!(last < 400.0, "not grown: {widths:?}");
     }
 
     #[test]
