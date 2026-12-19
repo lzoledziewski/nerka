@@ -214,17 +214,12 @@ pub(crate) fn profiles(
 }
 
 /// The `--signal` definitions and `@time` for `source`, with the signals its
-/// files' profiles switch on (a `--signal` of the same name wins).
+/// files' profiles switch on (a `--signal` of the same name wins), then an
+/// agent's on these files: as in the window, an agent's signal loses to any
+/// other source's (signals.md, ai.md).
 pub(crate) fn signals_for(run: &Run, view: &Opened) -> Signals {
     let source = &*view.source;
     let mut s = run.signals.for_source(source);
-    // The signals an agent defined on these files in a window, as the
-    // window has them (one of a name the user's has no part).
-    for d in agent_signals(run, view) {
-        if s.get(d.name()).is_none() {
-            s.set(d);
-        }
-    }
     let from = run.options.profiles.signals_for(&source.info().reading);
     for c in &from.clashes {
         eprintln!("nerka: note: {c}");
@@ -237,6 +232,13 @@ pub(crate) fn signals_for(run: &Run, view: &Opened) -> Signals {
                 d.name(),
                 d.profiles().join(", ")
             ),
+        }
+    }
+    // The signals an agent defined on these files in a window, as the
+    // window has them (one of a name another source has is left out).
+    for d in agent_signals(run, view) {
+        if s.get(d.name()).is_none() {
+            s.set(d);
         }
     }
     s

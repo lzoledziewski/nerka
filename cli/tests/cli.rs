@@ -1424,7 +1424,6 @@ fn a_picked_querys_signal_is_usable_in_q() {
 /// Review 2026-12-19 (architecture): signals.md, ai.md: an agent's signal
 /// loses to any other source's, as in the window.
 #[test]
-#[ignore = "open: review 2026-12-19 R9"]
 fn a_profiles_signal_wins_over_an_agents() {
     let d = dir("agent-vs-profile");
     let f = std::path::absolute(d.join("sig.log")).unwrap();
