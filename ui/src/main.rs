@@ -3018,6 +3018,13 @@ impl App {
             {
                 tab.choices_gen += 1;
             }
+            if let Some(name) = &out.edit_query {
+                match tab.picks.open_query(&mut self.library_view, &self.library, name) {
+                    Some(true) => self.show_library = true,
+                    Some(false) => self.status = format!("{name}: opened in the Selection (not a library query)"),
+                    None => self.status = format!("{name} isn't picked any more"),
+                }
+            }
             if let Some(name) = out.save_to_pack {
                 match tab.save_options_to_pack(&mut self.library, &name) {
                     Ok(said) => {
@@ -6819,11 +6826,15 @@ query nav
         let dlt = nerka_core::DltFile::from_bytes("t.dlt", buf);
         let d = LineDetail::of(&dlt, 0).unwrap();
         let get = |d: &LineDetail, n: &str| d.fields.iter().find(|f| f.0 == n).and_then(|f| f.1.clone());
-        assert_eq!(d.fields.len(), 11);
+        assert_eq!(d.fields.len(), 12);
         assert_eq!(
             (get(&d, "ecu"), get(&d, "apid"), get(&d, "proto")),
             (Some("ECU1".into()), Some("NAV".into()), Some("DLT".into()))
         );
+        // The level as the `level` column shows it and filters read it; the
+        // `type` field is the message type.
+        assert_eq!(d.fields[0], ("level".into(), Some("WARN".into()), "level"));
+        assert_eq!((get(&d, "type"), d.names[5].as_str(), d.cells[5].as_str()), (Some("log".into()), "level", "warn"));
         assert_eq!(get(&d, "mid"), None, "a verbose message has no message id");
 
         use nerka_core::input::records::{RecordFile, RecordSplit};
@@ -6835,7 +6846,7 @@ query nav
         let d = LineDetail::of(&json, 1).unwrap();
         assert_eq!(
             d.fields.iter().map(|f| (f.0.as_str(), f.1.clone())).collect::<Vec<_>>(),
-            [("a", Some("20 (0x14)".into())), ("b.c", None)]
+            [("level", None), ("a", Some("20 (0x14)".into())), ("b.c", None)]
         );
     }
 
@@ -7220,6 +7231,61 @@ query clock  signals: t:time
         let text = std::fs::read_to_string(&pack_file).unwrap();
         assert!(text.contains("signals: gear:enum:default(N)"), "{text}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Owner: a value belongs to its query. Two library queries set one
+    /// signal with values of their own; Save to pack writes the signal's
+    /// options and keeps each query's value; a query opens in the Library.
+    #[test]
+    fn picked_queries_give_a_signal_their_own_values() {
+        let dir = std::env::temp_dir().join(format!("nerka-gui-qval-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("app.log");
+        std::fs::write(&log, "engine started\nx\nengine stopped\nengine started stopped\n").unwrap();
+        let pack_file = dir.join("p.nerka-pack");
+        std::fs::write(
+            &pack_file,
+            "pack p\nquery started  signals: active:value(1)\n    /started/\n\
+             query stopped  signals: active:value(0)\n    /stopped/\n",
+        )
+        .unwrap();
+        let mut lib = Library::new();
+        lib.load(&pack_file).unwrap();
+        assert!(lib.all_stale_signals().is_empty(), "a value needs no group");
+        let ctx = egui::Context::default();
+        let mut tab = Tab::open(&ctx, log, &SearchPrefs::default());
+        settle(&mut tab, &ctx);
+        let saved = Signals::default();
+        tab.picks.add(&lib, "p.started", Use::Signal, None);
+        tab.picks.add(&lib, "p.stopped", Use::Signal, None);
+        tab.refresh_signals(&ctx, &lib, &saved, 0);
+        let active = tab.signals.get("active").unwrap().clone();
+        assert_eq!(active.query_values(), [("started", Some("1")), ("stopped", Some("0"))]);
+        assert!(tab.option_conflicts.is_empty(), "different values aren't a conflict");
+        let file = tab.file.clone().unwrap();
+        let ev: Vec<_> = active
+            .series(&*file, &nerka_core::Progress::new())
+            .unwrap()
+            .iter()
+            .map(|(r, v)| (r, active.format(v)))
+            .collect();
+        assert_eq!(ev, [(0, "1".into()), (2, "0".into()), (3, "1".into())], "line 3: the first picked");
+        assert_eq!(active.overlaps(&*file), 1);
+
+        // The signal's options into both queries, each keeping its value.
+        tab.choose_option("active", |o| o.default = Some("0".into()));
+        tab.save_options_to_pack(&mut lib, "active").unwrap();
+        let text = std::fs::read_to_string(&pack_file).unwrap();
+        assert!(text.contains("signals: active:default(0):value(1)"), "{text}");
+        assert!(text.contains("signals: active:default(0):value(0)"), "{text}");
+
+        // A query from the signal's row opens in the Library's editor.
+        let mut view = library::LibraryView::default();
+        assert_eq!(tab.picks.open_query(&mut view, &lib, "stopped"), Some(true));
+        let e = view.editing.as_ref().unwrap();
+        assert_eq!((e.pack.as_str(), e.old.as_deref()), ("p", Some("stopped")));
+        assert_eq!(tab.picks.open_query(&mut view, &lib, "nothing"), None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

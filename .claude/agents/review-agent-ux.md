@@ -41,7 +41,7 @@ to you. Don't repeat its tasks; check what it can't see.
 - **AIX-2, AIX-3:** lines over 1,500 characters; every command in
   `CLAUDE.md` exists (the gate checks paths; try the commands that the
   gate doesn't, on small generated inputs).
-- **AIX-7:** `status.md` is the state, `history.md` the dated log, per the
+- **AIX-7:** `status.md` is the state, `history.md` what each release changed, per the
   ledger rule in CLAUDE.md.
 
 ## Metrics to report

@@ -1,14 +1,15 @@
 //! Protocols in captures, in the GUI (docs/dev/protocol-definitions.md):
 //! definitions kept in `<config>/nerka/protocols`; the Settings section that
-//! turns protocols on and off and edits, rule by rule, which UDP datagrams
-//! are theirs; and the protocols of each capture of a tab, in its Files
-//! window.
+//! turns protocols on and off and edits, rule by rule, which datagrams,
+//! TCP connections and Ethernet frames are theirs (only what each can
+//! read: [`Reads`]); and the protocols of each capture of a tab, in its
+//! Files window.
 
 use crate::prefs::SearchPrefs;
 use eframe::egui::{self, RichText};
-use nerka_core::input::capture::route::{Match, Route};
-use nerka_core::input::proto::Protocol;
+use nerka_core::input::capture::route::{Match, Route, ethertype_text};
 use nerka_core::input::proto::ksy::KsyProtocol;
+use nerka_core::input::proto::{Protocol, Reads};
 use std::path::{Path, PathBuf};
 
 /// The native protocols, as rules and the Off list name them.
@@ -77,6 +78,17 @@ fn defaults(prefs: &SearchPrefs, name: &str) -> Vec<Match> {
     }
 }
 
+/// What protocol `name` can be read from: a definition's (`def`), else a
+/// native one's.
+fn reads_of(name: &str, def: Option<&DefFile>) -> Reads {
+    if let Some(DefFile { loaded: Ok(l), .. }) = def {
+        return Reads::of(&*l.protocol);
+    }
+    let native = nerka_core::input::capture::native_protocols();
+    let p = native.iter().find(|p| p.name().eq_ignore_ascii_case(name));
+    p.map_or(Reads { tcp: false, eth: false }, |p| Reads::of(&**p))
+}
+
 /// Rules in a few words, for a collapsed row.
 fn summary(rules: &[Match]) -> String {
     if rules.is_empty() {
@@ -88,17 +100,24 @@ fn summary(rules: &[Match]) -> String {
 /// One rule as edited: a field per condition, empty for any.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct RuleRow {
-    /// Destination port, source port, source IP, destination IP, VLAN.
-    fields: [String; 5],
+    /// Port (an EtherType on Ethernet), source port, source address,
+    /// destination address, VLAN, layer.
+    fields: [String; 6],
 }
 
-const KEYS: [&str; 5] = ["port", "sport", "src", "dst", "vlan"];
-const HEADS: [(&str, &str); 5] = [
-    ("Port", "UDP destination port or range: 3490, 30000-30100"),
-    ("Source port", "UDP source port or range"),
-    ("Source IP", "An address or a network: 10.0.0.7, 10.0.0.0/8, fe80::1"),
-    ("Destination IP", "An address or a network: 10.0.0.2, 192.168.0.0/16"),
+const KEYS: [&str; 6] = ["port", "sport", "src", "dst", "vlan", "transport"];
+const LAYER: usize = 5;
+const HEADS: [(&str, &str); 6] = [
+    (
+        "Port",
+        "Port or range: 3490, 30000-30100. UDP: the destination port (else the source port: a reply); TCP: the \
+         server's port. Ethernet: the EtherType, 0x88F7; llc for 802.3 frames, llc 0x42 for those of DSAP 0x42",
+    ),
+    ("Source port", "Port or range. UDP: the source port; TCP: the client's port"),
+    ("Source", "An IP address or a network: 10.0.0.7, 10.0.0.0/8, fe80::1. Ethernet: a MAC address"),
+    ("Destination", "An IP address or a network: 10.0.0.2, 192.168.0.0/16. Ethernet: a MAC address"),
     ("VLAN", "A VLAN id the datagram is tagged with: 1 to 4094"),
+    ("Layer", "udp, tcp or eth (an Ethernet frame that isn't IP, by its EtherType or as 802.3); empty: UDP and TCP"),
 ];
 
 impl RuleRow {
@@ -106,6 +125,20 @@ impl RuleRow {
         let range = |r: Option<(u16, u16)>| {
             r.map_or(String::new(), |(a, b)| if a == b { a.to_string() } else { format!("{a}-{b}") })
         };
+        let mac = |a: Option<[u8; 6]>| a.map(|m| m.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":"));
+        if let Some(e) = m.ethertype {
+            let ty = ethertype_text(e);
+            return RuleRow {
+                fields: [
+                    m.sap.map_or(ty.clone(), |s| format!("{ty} {s:#04x}")),
+                    String::new(),
+                    mac(m.src_mac).unwrap_or_default(),
+                    mac(m.dst_mac).unwrap_or_default(),
+                    m.vlan.map_or(String::new(), |v| v.to_string()),
+                    "eth".into(),
+                ],
+            };
+        }
         RuleRow {
             fields: [
                 range(m.port),
@@ -113,6 +146,7 @@ impl RuleRow {
                 m.src.map_or(String::new(), |p| p.to_string()),
                 m.dst.map_or(String::new(), |p| p.to_string()),
                 m.vlan.map_or(String::new(), |v| v.to_string()),
+                m.tcp.map_or(String::new(), |t| if t { "tcp" } else { "udp" }.to_owned()),
             ],
         }
     }
@@ -120,11 +154,38 @@ impl RuleRow {
     /// The rule, or the first field that is wrong and why.
     fn rule(&self) -> Result<Match, (usize, String)> {
         let mut m = Match::default();
+        let eth = self.fields[LAYER].trim().eq_ignore_ascii_case("eth");
         for (i, (k, v)) in KEYS.iter().zip(&self.fields).enumerate() {
-            if !v.trim().is_empty() {
-                m.set(k, v).map_err(|e| (i, e))?;
+            if v.trim().is_empty() || (eth && i == LAYER) {
+                continue;
             }
+            // On Ethernet the Port field is the EtherType, or `llc` and a
+            // DSAP.
+            if eth && i == 0 {
+                let mut words = v.split_whitespace();
+                // Said in this cell's words: `llc` here, not `eth=llc`.
+                let here = |e: String| (i, e.replace("eth=llc)", "write llc here; llc 0x42 for one DSAP)"));
+                m.set("eth", words.next().unwrap_or_default()).map_err(here)?;
+                if let Some(sap) = words.next() {
+                    m.set("sap", sap).map_err(|e| (i, e))?;
+                }
+                continue;
+            }
+            m.set(k, v).map_err(|e| (i, e))?;
         }
+        if eth && m.ethertype.is_none() {
+            return Err((0, "an Ethernet rule needs its EtherType here (0x88F7)".into()));
+        }
+        // The field the error is about: the layer for what doesn't go with it.
+        m.check().map_err(|e| (if eth { 0 } else { 2 }, e))?;
+        Ok(m)
+    }
+
+    /// [`Self::rule`], for protocol `name` that reads `reads`: a rule it
+    /// can't use is wrong at its layer.
+    fn rule_for(&self, name: &str, reads: Reads) -> Result<Match, (usize, String)> {
+        let m = self.rule()?;
+        reads.check(name, &m).map_err(|e| (LAYER, e))?;
         Ok(m)
     }
 }
@@ -148,14 +209,63 @@ pub struct Change {
     pub reload: bool,
 }
 
+/// A rule's layer as a choice of what its protocol reads: any (UDP and
+/// TCP, as far as it reads them), UDP, TCP, Ethernet. A layer it can't
+/// read (a rule saved before) still shows, wrong (`bad`).
+fn layer_choice(
+    ui: &mut egui::Ui,
+    field: &mut String,
+    reads: Reads,
+    id: (&str, usize),
+    width: f32,
+    bad: bool,
+) -> egui::Response {
+    let mut choices = vec![("", "any"), ("udp", "UDP")];
+    if reads.tcp {
+        choices.push(("tcp", "TCP"));
+    }
+    if reads.eth {
+        choices.push(("eth", "Ethernet"));
+    }
+    let now = field.trim().to_ascii_lowercase();
+    let shown = match now.as_str() {
+        "" => "any".to_owned(),
+        "udp" => "UDP".to_owned(),
+        "tcp" => "TCP".to_owned(),
+        "eth" => "Ethernet".to_owned(),
+        other => other.to_owned(),
+    };
+    let text = if bad { RichText::new(shown).color(ui.visuals().error_fg_color) } else { RichText::new(shown) };
+    let before = field.clone();
+    let mut r = egui::ComboBox::from_id_salt(("layer", id.0, id.1))
+        .selected_text(text)
+        .width(width)
+        .show_ui(ui, |ui| {
+            for (value, label) in &choices {
+                if ui.selectable_label(now == *value, *label).clicked() {
+                    *field = (*value).to_owned();
+                }
+            }
+        })
+        .response;
+    if *field != before {
+        r.mark_changed();
+    }
+    r
+}
+
 /// The Protocols section of the Settings window.
 pub fn settings_section(ui: &mut egui::Ui, edit: &mut Edit, prefs: &SearchPrefs, defs: &[DefFile]) -> Change {
     let mut change = Change::default();
     ui.label(RichText::new("Captures: protocols").strong()).on_hover_text(
-        "Which protocols are read in captures (pcap, pcapng, MF4), and which UDP datagrams are each one's. \
-         Used for captures opened from now on; a tab's Files… window turns protocols off per capture.",
+        "Which protocols are read in captures (pcap, pcapng, MF4), and which UDP datagrams, TCP connections and \
+         Ethernet frames are each one's. Used for captures opened from now on; a tab's Files… window turns \
+         protocols off per capture.",
     );
-    ui.weak("Ticked protocols are read. Rules ▸ shows which datagrams are a protocol's: by port, source, destination, VLAN.");
+    ui.weak(
+        "Ticked protocols are read. Rules ▸ shows which traffic is a protocol's: by layer (UDP, TCP or Ethernet, \
+         as far as it reads them), port or EtherType, source, destination, VLAN.",
+    );
     let mut rows: Vec<(String, Option<&DefFile>)> = NATIVE.iter().map(|n| (n.to_string(), None)).collect();
     for d in defs {
         let name = match &d.loaded {
@@ -178,6 +288,7 @@ pub fn settings_section(ui: &mut egui::Ui, edit: &mut Edit, prefs: &SearchPrefs,
             continue;
         }
         let (now, own) = rules_of(prefs, name);
+        let reads = reads_of(name, *def);
         let slot = edit.open.iter().position(|(n, _)| n == name);
         ui.horizontal(|ui| {
             let off = prefs.disabled_protocols.iter().any(|d| d.eq_ignore_ascii_case(name));
@@ -189,6 +300,8 @@ pub fn settings_section(ui: &mut egui::Ui, edit: &mut Edit, prefs: &SearchPrefs,
             if let Some(d) = def {
                 label.on_hover_text(d.path.display().to_string());
             }
+            ui.add_sized([110.0, 18.0], egui::Label::new(RichText::new(reads.names()).small().weak()))
+                .on_hover_text("What this protocol is read from: its rules can name only these");
             let shown = slot.is_some();
             if ui
                 .selectable_label(shown, if shown { "Rules ▾" } else { "Rules ▸" })
@@ -218,7 +331,7 @@ pub fn settings_section(ui: &mut egui::Ui, edit: &mut Edit, prefs: &SearchPrefs,
         ui.indent(("rules", name), |ui| {
             let mut changed = false;
             let mut problem = None;
-            egui::Grid::new(("rules-grid", name)).num_columns(6).spacing([6.0, 4.0]).show(ui, |ui| {
+            egui::Grid::new(("rules-grid", name)).num_columns(7).spacing([6.0, 4.0]).show(ui, |ui| {
                 for (head, tip) in HEADS {
                     ui.label(RichText::new(head).small()).on_hover_text(tip);
                 }
@@ -226,11 +339,18 @@ pub fn settings_section(ui: &mut egui::Ui, edit: &mut Edit, prefs: &SearchPrefs,
                 ui.end_row();
                 let mut removed = None;
                 for (r, row) in rows.iter_mut().enumerate() {
-                    let wrong = row.rule().err();
+                    let wrong = row.rule_for(name, reads).err();
+                    let eth = row.fields[LAYER].trim().eq_ignore_ascii_case("eth");
                     for (i, (field, (_, tip))) in row.fields.iter_mut().zip(HEADS).enumerate() {
                         let width = if (2..=3).contains(&i) { 130.0 } else { 80.0 };
                         let bad = wrong.as_ref().is_some_and(|(at, _)| *at == i);
-                        let mut te = egui::TextEdit::singleline(field).hint_text("any").desired_width(width);
+                        if i == LAYER {
+                            changed |=
+                                layer_choice(ui, field, reads, (name, r), width, bad).on_hover_text(tip).changed();
+                            continue;
+                        }
+                        let hint = if eth && i == 0 { "EtherType" } else { "any" };
+                        let mut te = egui::TextEdit::singleline(field).hint_text(hint).desired_width(width);
                         if bad {
                             te = te.text_color(ui.visuals().error_fg_color);
                         }
@@ -281,7 +401,7 @@ pub fn settings_section(ui: &mut egui::Ui, edit: &mut Edit, prefs: &SearchPrefs,
             if changed
                 && problem.is_none()
                 && !(rows.is_empty() && def.is_none())
-                && let Ok(rules) = rows.iter().map(RuleRow::rule).collect::<Result<Vec<_>, _>>()
+                && let Ok(rules) = rows.iter().map(|r| r.rule_for(name, reads)).collect::<Result<Vec<_>, _>>()
             {
                 change.rules.push((name.clone(), rules));
             }
@@ -442,14 +562,42 @@ mod tests {
 
     #[test]
     fn a_rule_row_per_condition() {
-        let m: Match = "port=30000-30100,src=10.0.0.0/8,vlan=5".parse().unwrap();
+        let m: Match = "port=30000-30100,src=10.0.0.0/8,vlan=5,transport=tcp".parse().unwrap();
         let row = RuleRow::of(&m);
-        assert_eq!(row.fields, ["30000-30100", "", "10.0.0.0/8", "", "5"].map(str::to_owned));
+        assert_eq!(row.fields, ["30000-30100", "", "10.0.0.0/8", "", "5", "tcp"].map(str::to_owned));
         assert_eq!(row.rule(), Ok(m));
         let mut bad = row.clone();
         bad.fields[3] = "10.0.0.300".into();
         assert_eq!(bad.rule(), Err((3, "`10.0.0.300` isn't an IP address".into())));
         assert_eq!(RuleRow::default().rule().map(|m| m.to_string()), Ok("*".into()), "all empty: every datagram");
+        // Ethernet: the Port field is the EtherType, the addresses MACs.
+        let m: Match = "eth=0x88F7,src=02:00:00:00:00:01,vlan=5".parse().unwrap();
+        let row = RuleRow::of(&m);
+        assert_eq!(row.fields, ["0x88f7", "", "02:00:00:00:00:01", "", "5", "eth"].map(str::to_owned));
+        assert_eq!(row.rule(), Ok(m));
+        let mut bad = row.clone();
+        bad.fields[0].clear();
+        assert_eq!(bad.rule(), Err((0, "an Ethernet rule needs its EtherType here (0x88F7)".into())));
+        bad.fields[0] = "0x88F7".into();
+        bad.fields[1] = "50000".into();
+        assert_eq!(bad.rule(), Err((0, "an Ethernet rule (eth=) can't have a source port: it isn't IP".into())));
+        // 802.3: `llc` and the DSAP in the Port field.
+        let m: Match = "eth=llc,sap=0x42".parse().unwrap();
+        let row = RuleRow::of(&m);
+        assert_eq!(row.fields[0], "llc 0x42");
+        assert_eq!(row.rule(), Ok(m));
+        let mut bad = row.clone();
+        bad.fields[0] = "llc 0x420".into();
+        assert_eq!(bad.rule(), Err((0, "`0x420` isn't a SAP (0x00 to 0xff)".into())));
+        // A length where the EtherType goes: told what to write in this cell.
+        bad.fields[0] = "0x500".into();
+        let e = "`0x500` isn't an EtherType (0x0600 and up; below is an 802.3 frame's length: write llc here; llc \
+                 0x42 for one DSAP)";
+        assert_eq!(bad.rule(), Err((0, e.into())));
+        let mut mac = RuleRow::default();
+        mac.fields[2] = "02:00:00:00:00:01".into();
+        let e = "a MAC address is matched on Ethernet frames only: give eth=ETHERTYPE";
+        assert_eq!(mac.rule(), Err((2, e.into())));
     }
 
     #[test]
@@ -487,5 +635,30 @@ mod tests {
             out.textures_delta.clear();
         }
         assert_eq!(edit.open.len(), 1);
+        // A rule its protocol can't use (one saved before) draws, wrong.
+        edit.open.push(("syslog".into(), vec![RuleRow::of(&"tcp=514".parse().unwrap())]));
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let c = settings_section(ui, &mut edit, &prefs, &defs);
+            assert!(c.rules.is_empty());
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn rules_fit_their_protocol() {
+        let (dlt, syslog) = (reads_of("DLT", None), reads_of("syslog", None));
+        assert_eq!((dlt.names(), syslog.names()), ("UDP, TCP".into(), "UDP".into()));
+        let row = |r: &str| RuleRow::of(&r.parse().unwrap());
+        assert!(row("tcp=3490").rule_for("DLT", dlt).is_ok());
+        assert!(row("3490").rule_for("syslog", syslog).is_ok(), "no transport: whichever it reads");
+        let e = "syslog reads UDP only: `tcp=514` can't match (TCP needs messages that say their length)";
+        assert_eq!(row("tcp=514").rule_for("syslog", syslog), Err((LAYER, e.into())));
+        let e = "DLT reads UDP, TCP: `eth=0x88f7` can't match (Ethernet frames that aren't IP are read by protocol \
+                 definitions)";
+        assert_eq!(row("eth=0x88F7").rule_for("DLT", dlt), Err((LAYER, e.into())));
+        // A definition reads Ethernet frames; TCP as far as its framing does.
+        let prefs = prefs_with_dltk();
+        let def = DefFile { path: "dltk.ksy".into(), loaded: Ok(prefs.protocols[0].clone()) };
+        assert_eq!(reads_of("DLTK", Some(&def)).names(), "UDP, TCP, Ethernet");
     }
 }

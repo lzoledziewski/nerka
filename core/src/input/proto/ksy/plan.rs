@@ -52,6 +52,7 @@ pub enum Fast {
     Length(Box<Fast>),
     Index(Box<Fast>, Box<Fast>),
     ToInt(Box<Fast>),
+    ToEnum(Box<Fast>, usize),
     Unary(UnOp, Box<Fast>),
     Binary(BinOp, Box<Fast>, Box<Fast>),
     Cond(Box<Fast>, Box<Fast>, Box<Fast>),
@@ -361,6 +362,7 @@ impl Compiler<'_> {
             CExpr::Unary(op, a) => Fast::Unary(*op, rec(self, a)?),
             CExpr::Binary(op, a, b) => Fast::Binary(*op, rec(self, a)?, rec(self, b)?),
             CExpr::Cond(c, a, b) => Fast::Cond(rec(self, c)?, rec(self, a)?, rec(self, b)?),
+            CExpr::ToEnum(a, e) => Fast::ToEnum(rec(self, a)?, *e),
             CExpr::In(..) | CExpr::Underscore | CExpr::Rest => return None,
         })
     }

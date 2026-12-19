@@ -51,6 +51,7 @@ regression over 15 %; **S3** debt that makes the next change harder;
 | CODE-7 | Integer casts on untrusted lengths (`as usize`, `as u32`) are checked or saturating | grep in `input/` |
 | CODE-8 | No `unwrap` / `expect` on data from files or the user outside tests | grep non-test code; each needs an invariant comment |
 | CODE-9 | A file changing while mapped (truncated, rotated) doesn't crash the process | known limitation (status.md); track until follow mode |
+| CODE-10 | A query run outside the engine's filter (a signal's events, a check, a lifecycle) is prepared first, so windows and `first()` keep lines there too; a filter that reads a lifecycle or signal runs again when it changes | a signal, check and lifecycle per new query form; `Session::set_signals` tests |
 
 ## PERF — performance (gate for regressions)
 
@@ -85,7 +86,7 @@ regression over 15 %; **S3** debt that makes the next change harder;
 | AIX-4 | CLI results are machine-readable where scripts use them: `--json` (or TSV with a header) for `filter`, `search`, `open`, `marks`, not only `check` / `lifecycles` | run them |
 | AIX-5 | Exit status tells "no match" from "error" (grep: 0 / 1 / 2) where a script needs it | `nerka filter … ; echo $?` |
 | AIX-6 | A file's fields can be discovered without the GUI | `nerka open FILE` lists `fields:`; kinds too? |
-| AIX-7 | Status and decisions are split: current state (short) vs history (append-only) | `docs/dev/status.md` structure |
+| AIX-7 | Status and decisions are split: current state (short) vs history (what each release changed) | `docs/dev/status.md` structure |
 | AIX-8 | Each file an agent must read fits one read (under 20k tokens), with what must not be missed (pending decisions) near the top | the gate measures `status.md`, `gui-decisions.md`, `features.md`, `history.md` |
 | AIX-9 | What the user saved in the GUI counts on the command line as in a window (checks, signals, lifecycles, how captures and files are read), `nerka open` and `help agent` list it, and `--no-saved` leaves it out; a gap is a recorded decision | seed a scratch config folder with one of each (`APPDATA` / `XDG_CONFIG_HOME`), run the CLI on a generated file; `cli/tests/cli.rs` `what_the_user_saved_is_used` and the tests after it |
 
@@ -93,7 +94,7 @@ regression over 15 %; **S3** debt that makes the next change harder;
 
 | ID | Check | How |
 |---|---|---|
-| SEC-1 | Untrusted files: no unbounded allocation from a length field; regexes from packs have size limits | read readers; `RegexBuilder::size_limit` |
+| SEC-1 | Untrusted files: no unbounded allocation from a length field; regexes from packs have size limits; no recursion or per-item rescan whose depth or cost grows with the input (nesting in queries and value expressions, held segments, fragments, a graph of signals): a bound with an error, or a loop | read readers and parsers; a crafted input of 10⁵ items or levels |
 | SEC-2 | The single-instance listener: loopback only, token compared in constant time, bounded request (each line), no command but `open` / `preset` and, after the token, an agent's calls (`agent`: one JSON call a line, the window's tools only; JSON depth bounded) | `ui/src/instance.rs`, `ui/src/agent.rs` |
 | SEC-3 | Unpack cache: names derived by hashing, written to a temp name, never outside the cache folder | `core/src/input/capture/unpack.rs` |
 | SEC-4 | No secrets, real logs or captures committed | `git log -p` for new binaries; `.gitignore` |

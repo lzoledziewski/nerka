@@ -28,6 +28,8 @@ cargo run -p nerka-cli -- filter --before 30s --after 2s 'payload ~ /watchdog/' 
 cargo run -p nerka-cli -- --fibex ecu1.xml filter 'apid == NAV' trace.dlt        # DLT non-verbose via FIBEX
 cargo run -p nerka-cli -- --someip-port 30501 filter 'proto == SOMEIP AND type == ERROR' trace.pcap   # protocols by UDP port
 cargo run -p nerka-cli -- --protocol examples/protocols/dlt.ksy --protocol-port DLTK=3491 filter 'proto == DLTK AND apid == NAV' trace.pcap   # a protocol definition (.ksy, docs/dev/protocol-definitions.md)
+cargo run -p nerka-core --example gen_doip -- doip.pcap   # a DoIP / UDS session (core/tests/doip_ksy.rs checks examples/protocols/doip.ksy on it)
+cargo run -p nerka-cli -- --protocol examples/protocols/doip.ksy filter 'answered == none OR rt > 1000' doip.pcap   # requests paired with answers (-nerka: pair:)
 cargo run -p nerka-cli -- --records 'start=/\d{4}-\d\d-\d\d/' filter 'level >= ERROR' app.log   # multi-line records
 cargo run -p nerka-cli -- --merge filter 'apid == NAV' ecu1.dlt ecu2.dlt bus.pcap   # several files as one view (by time with --merge)
 cargo run -p nerka-cli -- --lifecycle 'ecu1: lines ecu == ECU1; reset uptime; planned payload ~ /shutdown/' lifecycles trace.dlt   # ECU1's boots
@@ -72,11 +74,11 @@ CI (`.github/workflows/ci.yml`) runs fmt, clippy and tests on Linux and Windows 
 builds Linux/Windows/macOS (Apple Silicon, non-voting) archives and publishes a release on a `v*` tag (a pre-release with a `-`).
 
 `docs/dev/status.md` records the current state, the decisions pending with the owner
-and the next steps; read it first, and update it (with a dated line at the top of
+and the next steps; read it first, and update it (with a line under the next release in
 `docs/dev/history.md`) when the state changes. `docs/dev/gui-decisions.md` holds the owner's
 GUI decisions: read it before changing the UI, and record new ones there.
 `docs/dev/features.md` describes each built feature and the owner's decisions about it;
-`docs/dev/history.md` is the dated log (read on demand).
+`docs/dev/history.md` is what each release changed (read on demand).
 
 ## Documentation: the guide and the ledger
 - `docs/user/` (home `docs/index.md`) is the **user guide**: how nerka works
@@ -86,11 +88,11 @@ GUI decisions: read it before changing the UI, and record new ones there.
   `<!-- {% endraw %} -->`). A user-visible change updates its page in the
   same change.
 - `docs/dev/` is the **ledger** for working on nerka: status, history,
-  decisions, designs, reviews. **What gets an entry** (owner, 2026-11-11):
+  decisions, designs, reviews. **What gets an entry**:
   a decision of the owner's that constrains later work (in the feature's
   design doc, or `gui-decisions.md`), a state change (a release, a feature
-  built, an open question added or closed: `status.md` plus a dated line in
-  `history.md`) and review findings. Fixes, refactors, tests, docs and small
+  built, an open question added or closed: `status.md` plus a line under
+  the next release in `history.md`) and review findings. Fixes, refactors, tests, docs and small
   tweaks get none: the commit message is the record. A request that says
   `no-ledger` gets no entry; `record this` gets one.
 - Keep the ledger current, not cumulative: when a decision is settled or

@@ -253,12 +253,9 @@ enums:
     - { name: ecu, width: 4 }
     - { name: apid, width: 4 }
     - { name: ctid, width: 4 }
-    - name: type                 # the level of a log message, else the type
-      width: 9
+    - name: level                # a log message's level; empty on other types
+      width: 7
       if: has_ext and body.ext.mstp == 0
       from: body.ext.mtin
       map: { 1: fatal, 2: error, 3: warn, 4: info, 5: debug, 6: verbose }
-      else:
-        from: body.ext.mstp
-        map: { 0: log, 1: app_trace, 2: nw_trace, 3: control }
     - payload

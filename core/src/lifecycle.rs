@@ -669,7 +669,8 @@ impl LifecycleDef {
     /// a `time` signal for sources without their own time. A fresh cache
     /// when they changed.
     pub fn linked(&self, signals: &Signals) -> LifecycleDef {
-        let defined = |d: &&Arc<SignalDef>| !d.is_builtin();
+        // Not a signal with a value: it may read this lifecycle.
+        let defined = |d: &&Arc<SignalDef>| !d.is_builtin() && !d.has_value();
         let reset_sig = match self.reset.as_ref().map(|r| &r.value) {
             Some(ResetValue::Signal(s)) => signals.get(s).filter(defined).cloned(),
             _ => None,
@@ -728,8 +729,13 @@ impl LifecycleDef {
             Some(q) if q.uses_bookmarks() => Err(crate::Error::Format(NO_BOOKMARKS.into())),
             Some(q) => {
                 let q = q.clone().bind(source.schema())?;
-                // Windows (`before(30s, …)`) are found before the scan.
-                let f = if q.uses_windows() { Filter::Query(q).prepare(source, progress)? } else { Filter::Query(q) };
+                // Windows (`before(30s, …)`) and `first(…)` are found
+                // before the scan.
+                let f = if q.uses_windows() || q.uses_firsts() {
+                    Filter::Query(q).prepare(source, progress)?
+                } else {
+                    Filter::Query(q)
+                };
                 scan(source, &f, progress)
             }
             None => Ok(Vec::new()),

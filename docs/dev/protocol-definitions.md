@@ -1,6 +1,6 @@
 # Protocol definitions — design
 
-_Status: built (2026-11-08, in 0.2.0-alpha.1): the language subset with lists, switch-on types, floats, enums, text templates and partial decoding; the `-nerka:` section; rules over ports, addresses and VLANs saying which datagrams are whose, for every protocol; CLI `--protocol`, `--route`, `--disable-protocol`; GUI Settings → Captures: protocols, and per capture in a tab's Files window. DLT as a definition (`examples/protocols/dlt.ksy`), payload included, gives the same results as the native reader on every test; numbers below. Not yet: packs and bundles carrying definitions, containers (binary log files). Current state: `status.md` → "Protocol definitions"._
+_Status: built (in 0.2.0-alpha.1): the language subset with lists, switch-on types, floats, enums, text templates and partial decoding; the `-nerka:` section; rules over ports, addresses and VLANs saying which datagrams are whose, for every protocol; CLI `--protocol`, `--route`, `--disable-protocol`; GUI Settings → Captures: protocols, and per capture in a tab's Files window. DLT as a definition (`examples/protocols/dlt.ksy`), payload included, gives the same results as the native reader on every test; numbers below. Not yet: packs and bundles carrying definitions, containers (binary log files). Current state: `status.md` → "Protocol definitions"._
 
 ## Goal
 
@@ -16,7 +16,7 @@ DLT itself, headers and verbose payloads, compared with the native reader
 message by message, field by field, and benchmarked against it. Speed is best
 effort: as close to native as is reasonable, not a requirement.
 
-## Decisions (owner, 2026-11-08)
+## Decisions (owner)
 
 | Topic | Decision |
 |---|---|
@@ -29,7 +29,7 @@ effort: as close to native as is reasonable, not a requirement.
 | Execution | **Compiled at load time into an intermediate form**, not into Rust code (definitions arrive at runtime, from files, later packs and bundles). |
 | Comparison with native | **Not a feature of the released core.** An integration test in `core/tests/` and a benchmark run of the normal CLI; no comparison mode, flag or API. |
 | Dependencies | None. Nerka reads the YAML subset `.ksy` files use itself (as it reads JSON). |
-| Booleans and numbers (2026-11-17) | **An error when the definition loads**, as in Kaitai's compiler, not booleans read as 0 / 1: a boolean is compared (`==`, `valid`, `switch-on` cases, `map` keys) and combined (`&` `\|` `^`) only with a boolean, and takes no arithmetic. `and` / `or` / `not` still take numbers by their truth. (`flag != 0` had been always true.) |
+| Booleans and numbers | **An error when the definition loads**, as in Kaitai's compiler, not booleans read as 0 / 1: a boolean is compared (`==`, `valid`, `switch-on` cases, `map` keys) and combined (`&` `\|` `^`) only with a boolean, and takes no arithmetic. `and` / `or` / `not` still take numbers by their truth. (`flag != 0` had been always true.) |
 
 ## For users
 

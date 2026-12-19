@@ -86,7 +86,7 @@ pub(super) fn vlan(ty: u16, data: &[u8]) -> Vec<u8> {
 }
 
 /// A classic pcap file (µs, little endian, link type `link`).
-fn pcap_file(link: u32, frames: &[(u32, Vec<u8>)]) -> Vec<u8> {
+pub(super) fn pcap_file(link: u32, frames: &[(u32, Vec<u8>)]) -> Vec<u8> {
     let mut v = Vec::new();
     v.extend_from_slice(&0xA1B2_C3D4u32.to_le_bytes());
     v.extend_from_slice(&2u16.to_le_bytes());
@@ -172,7 +172,10 @@ fn dlt_over_udp_is_read_in_place() {
     assert!(f.line_text(2).unwrap().starts_with("1970-01-01 00:01:41.250000\t"), "{:?}", f.line_text(2));
     assert_eq!(f.field(0, 0), Some(crate::FieldValue::Str(b"ECU1".as_slice().into())));
     assert_eq!((s.datagrams, s.messages, s.msg_skipped), (3, 4, 5));
-    assert_eq!((s.net.frames, s.net.udp, s.net.other, s.file_skipped), (6, 5, 1, 0));
+    assert_eq!((s.net.frames, s.net.udp, s.net.other, s.file_skipped), (6, 5, 0, 0));
+    // ARP: an Ethernet frame no protocol reads, counted by its EtherType.
+    assert_eq!((s.net.eth, s.unrouted_eth.get(&0x0806)), (1, Some(&1)));
+    assert!(s.notes().contains(&"1 Ethernet frame of EtherTypes no protocol reads: not read (0x0806: 1)".to_owned()));
     // Nothing was copied: every message is in the file.
     assert_eq!((f.line_count(), f.side_bytes()), (4, 0));
 
@@ -180,6 +183,47 @@ fn dlt_over_udp_is_read_in_place() {
     let o = CaptureOptions { dlt_udp_ports: vec![3491, 3489], ..Default::default() };
     let got = lines(&from_bytes("t", pcap_file(1, &frames), &o).unwrap().0);
     assert_eq!(got, pairs(&[("XXX", "other port"), ("ALT", "another port")]));
+}
+
+/// A TCP segment (no options) with `payload`.
+fn tcp(dport: u16, payload: &[u8]) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend_from_slice(&50000u16.to_be_bytes());
+    v.extend_from_slice(&dport.to_be_bytes());
+    v.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 1, 5 << 4, 0x18, 0xff, 0xff, 0, 0, 0, 0]);
+    v.extend_from_slice(payload);
+    v
+}
+
+/// What isn't read is said: TCP segments with a payload (not pure ACKs),
+/// and UDP datagrams on ports no protocol reads, by port.
+#[test]
+fn frames_not_read_are_noted() {
+    let mut v6_tcp = ipv6_udp(&tcp(3490, &dlt("V6T", "over tcp")), None);
+    v6_tcp[6] = 6;
+    let mut frames = vec![
+        (1, eth(0x0800, &ipv4(6, 1, 0, &tcp(3490, &dlt("TCP", "over tcp"))))),
+        (2, eth(0x0800, &ipv4(6, 2, 0, &tcp(3490, &[])))),
+        (3, eth(0x86DD, &v6_tcp)),
+        (4, eth(0x0800, &ipv4(17, 3, 0, &udp(3490, &dlt("UDP", "read"))))),
+    ];
+    for (i, port) in [30501, 30501, 30501, 13400, 13400, 40000, 40001].into_iter().enumerate() {
+        frames.push((5 + i as u32, eth(0x0800, &ipv4(17, 10 + i as u16, 0, &udp(port, b"x")))));
+    }
+    let (f, s) = from_bytes("t.pcap", pcap_file(1, &frames), &CaptureOptions::default()).unwrap();
+    // TCP to 3490 is DLT too (a rule names no transport).
+    assert_eq!(lines(&f), pairs(&[("TCP", "over tcp"), ("V6T", "over tcp"), ("UDP", "read")]));
+    let bytes = (dlt("TCP", "over tcp").len() + dlt("V6T", "over tcp").len()) as u64;
+    assert_eq!((s.net.tcp, s.net.tcp_bytes), (2, bytes));
+    assert_eq!(
+        s.notes(),
+        ["7 UDP datagrams on ports no protocol reads: not read (30501: 3, 13400: 2, 40000: 1, 1 other port)"]
+    );
+    // A port given to a protocol is read, and no longer noted.
+    let o = CaptureOptions { someip_udp_ports: vec![30501, 13400, 40000, 40001], ..Default::default() };
+    let (_, s) = from_bytes("t.pcap", pcap_file(1, &frames), &o).unwrap();
+    assert!(s.unrouted.is_empty());
+    assert_eq!(s.notes().len(), 1, "{:?}", s.notes()); // the junk that isn't SOME/IP
 }
 
 #[test]
@@ -299,7 +343,9 @@ fn truncated_files_and_detection() {
 #[test]
 fn several_protocols_share_one_view() {
     use crate::input::proto::{MIXED_COLUMNS, someip};
-    let sd = someip::encode(0xFFFF, 0x8100, 0, 1, 0x02, 0, &[0xc0, 0, 0, 0]);
+    let entry = someip::sd_entry(0x01, 0x1234, 1, 1, 3, 0, (0, 1));
+    let opt = someip::sd_ipv4(0x04, [10, 0, 0, 5], 0x11, 30501);
+    let sd = someip::encode(0xFFFF, 0x8100, 0, 1, 0x02, 0, &someip::sd(0xc0, &[entry], &[opt]));
     let two =
         [someip::encode(0x1234, 0x8001, 0, 7, 0x02, 0, &[1, 2]), someip::encode(0x1234, 1, 0x10, 8, 0x81, 3, &[])]
             .concat();
@@ -322,7 +368,8 @@ fn several_protocols_share_one_view() {
     assert_eq!(names, MIXED_COLUMNS.iter().map(|c| c.name.as_ref()).collect::<Vec<_>>());
     let cells = |l| f.line_text(l).unwrap().split('\t').skip(1).map(str::to_owned).collect::<Vec<_>>();
     assert_eq!(cells(0), ["DLT", "0.0000 ECU1 NAV CTX info", "position ok"]);
-    assert_eq!(cells(1), ["SOMEIP", "0xffff 0x8100 0x0000 0x0001 NOTIFICATION E_OK", "SD [4] c0 00 00 00"]);
+    let offer = "SD reboot unicast: OfferService 0x1234.0x0001 v1.0 ttl 3 udp 10.0.0.5:30501";
+    assert_eq!(cells(1), ["SOMEIP", "0xffff 0x8100 0x0000 0x0001 NOTIFICATION E_OK", offer]);
     assert_eq!(cells(3), ["SOMEIP", "0x1234 0x0001 0x0010 0x0008 ERROR E_UNKNOWN_METHOD", "[0]"]);
     assert_eq!(cells(4), ["syslog", "user err gw nav 42", "disk failed"]);
     assert_eq!(cells(5), ["syslog", "daemon info gw sshd 7", "login ok"]);
@@ -336,7 +383,8 @@ fn several_protocols_share_one_view() {
     assert_eq!(q("host == gw AND app ~ /ssh/"), [5]);
     assert_eq!(q("ecu == ECU1 OR (proto == SOMEIP AND rc != E_OK)"), [0, 3]);
     assert_eq!(q("payload ~ /failed|SD/"), [1, 4]);
-    assert_eq!(q("proto != DLT AND /0x1234/"), [2, 3]);
+    assert_eq!(q("proto != DLT AND /0x1234/"), [1, 2, 3]);
+    assert_eq!(q("sd ~ /OfferService 0x1234/ AND sd.reboot == 1"), [1]);
     // Protocol names compare without case.
     for p in ["syslog", "SYSLOG", "Syslog"] {
         assert_eq!(q(&format!("proto == {p}")), [4, 5], "{p}");
@@ -344,6 +392,84 @@ fn several_protocols_share_one_view() {
     assert_eq!(q("proto != dlt AND proto != someip"), [4, 5]);
     // Other protocols' fields have no value on a line: only != holds.
     assert_eq!(q("apid != NAV"), [1, 2, 3, 4, 5]);
+}
+
+/// SOME/IP-TP: a message's segments, in any order, repeated, between
+/// other messages, from two senders with the same ids, make one row each,
+/// at the time of the segment that completed it; one that never completes
+/// is noted and listed.
+#[test]
+fn someip_tp_segments_make_one_message() {
+    use crate::input::proto::someip;
+    let big: Vec<u8> = (0..3000u32).map(|i| (i % 251) as u8).collect();
+    let a = someip::tp_segments(0x1234, 0x8005, 0, 1, 0x02, &big, 1392);
+    let b = someip::tp_segments(0x1234, 0x8005, 0, 1, 0x02, &big[..2000], 1392);
+    let lost = someip::tp_segments(0x1234, 0x8006, 0, 2, 0x02, &big, 1392);
+    let small = someip::encode(0x1234, 0x8001, 0, 3, 0x02, 0, &[1, 2]);
+    let at = |sport: u16, data: &[u8]| eth(0x0800, &ipv4(17, 1, 0, &udp_from(sport, 30501, data)));
+    let frames = vec![
+        (100, at(40000, &a[2])),
+        (101, at(40001, &b[1])),
+        (102, at(40000, &a[0])),
+        (103, at(40000, &[small.clone(), a[0].clone()].concat())),
+        (104, at(40000, &lost[0])),
+        (105, at(40001, &b[0])),
+        (106, at(40000, &a[1])),
+        (107, at(40000, &lost[2])),
+    ];
+    let o = CaptureOptions { someip_udp_ports: vec![30501], ..Default::default() };
+    let (f, s) = from_bytes("t.pcap", pcap_file(1, &frames), &o).unwrap();
+    assert_eq!((s.messages, s.segments_lost, s.msg_skipped), (3, 1, 0));
+    let cells = |l| f.line_text(l).unwrap().split('\t').skip(1).map(str::to_owned).collect::<Vec<_>>();
+    assert_eq!(cells(0)[..2], ["0x1234", "0x8001"]);
+    let q = |s: &str| run_on(&f, &Filter::Query(Query::compile(s).unwrap()));
+    assert_eq!(q("method == 0x8005 AND type == NOTIFICATION AND len == 2000"), [1]);
+    assert_eq!(q("method == 0x8005 AND type == NOTIFICATION AND len == 3000"), [2]);
+    assert_eq!(f.time(1), Some(105.25), "the segment that completed it");
+    assert_eq!(f.time(2), Some(106.25));
+    let hex: String = big.iter().map(|b| format!(" {b:02x}")).collect();
+    assert_eq!(field_named(&f, 2, "payload"), Some(crate::FieldValue::Str(format!("[3000]{hex}").into_bytes().into())));
+    assert_eq!(q("type ~ /TP/"), Vec::<LineNo>::new());
+    assert!(
+        s.notes().iter().any(|n| n == "1 message sent in segments (SOME/IP-TP) lost a segment: not read"),
+        "{:?}",
+        s.notes()
+    );
+    let info = f.info();
+    let k: Vec<_> = info.skips.iter().map(|s| (s.kind, s.frame, s.line, s.bytes)).collect();
+    assert_eq!(k, [(crate::input::SkipKind::LostFragment, Some(5), Some(1), 1392 + 216)]);
+    assert_eq!(info.skips[0].detail, "SOMEIP message sent in segments: 1608 of 3000 bytes in 2 segments");
+}
+
+/// Wireshark's someip_tp_keys: three messages with the same service,
+/// method, client and session that differ only in their type or interface
+/// version, first segments first, are three messages.
+#[test]
+fn someip_tp_segments_of_another_type_or_version_are_another_message() {
+    use crate::input::proto::someip;
+    let data: Vec<u8> = (0..40u8).collect();
+    let request = someip::tp_segments(0x1234, 0x0001, 1, 1, 0x00, &data, 32);
+    let no_return = someip::tp_segments(0x1234, 0x0001, 1, 1, 0x01, &data, 32);
+    let mut version2 = request.clone();
+    for s in &mut version2 {
+        s[13] = 2;
+    }
+    let at = |data: &[u8]| eth(0x0800, &ipv4(17, 1, 0, &udp_from(40000, 30501, data)));
+    let frames = vec![
+        (100, at(&request[0])),
+        (101, at(&no_return[0])),
+        (102, at(&version2[0])),
+        (103, at(&request[1])),
+        (104, at(&no_return[1])),
+        (105, at(&version2[1])),
+    ];
+    let o = CaptureOptions { someip_udp_ports: vec![30501], ..Default::default() };
+    let (f, s) = from_bytes("t.pcap", pcap_file(1, &frames), &o).unwrap();
+    assert_eq!((s.messages, s.segments_lost), (3, 0), "{:?}", s.notes());
+    let q = |s: &str| run_on(&f, &Filter::Query(Query::compile(s).unwrap()));
+    assert_eq!(q("type == REQUEST AND iface == 1 AND len == 40"), [0]);
+    assert_eq!(q("type == REQUEST_NO_RETURN AND iface == 1 AND len == 40"), [1]);
+    assert_eq!(q("type == REQUEST AND iface == 2 AND len == 40"), [2]);
 }
 
 /// A capture of one protocol shows that protocol's own columns.
@@ -564,4 +690,190 @@ fn pcapng_interface_statistics_tell_the_capture_drops() {
         "{}",
         s.drops_report()
     );
+}
+
+/// A made-up protocol carried right in Ethernet frames (EtherType
+/// 0x88B5): node u2, count u4.
+pub(super) const BEACON: &str = "meta: { id: beacon, endian: be }
+seq:
+  - { id: node, type: u2 }
+  - { id: count, type: u4 }
+-nerka:
+  name: BEACON
+  framing: datagram
+  match: [ { eth: 0x88B5 } ]
+  fields:
+    node: node
+    count: count
+  columns:
+    - { name: node, width: 6 }
+    - { name: count, width: 8 }
+";
+
+pub(super) fn beacon_options() -> CaptureOptions {
+    let def = Arc::new(crate::input::proto::ksy::KsyProtocol::parse(BEACON).unwrap());
+    CaptureOptions { protocols: vec![crate::input::proto::LoadedProtocol::new(def)], ..Default::default() }
+}
+
+pub(super) fn beacon(node: u16, count: u32) -> Vec<u8> {
+    [node.to_be_bytes().as_slice(), &count.to_be_bytes()].concat()
+}
+
+#[test]
+fn ethernet_frames_by_their_ethertype() {
+    // Padded to Ethernet's 46 bytes, as on the wire.
+    let mut padded = beacon(1, 7);
+    padded.resize(46, 0);
+    let frames = vec![
+        (1, eth(0x88B5, &padded)),
+        (2, vlan(0x88B5, &beacon(2, 8))),
+        (3, eth(0x88B6, &beacon(3, 9))),
+        (4, eth(0x0800, &ipv4(17, 1, 0, &udp(3490, &dlt("NAV", "ip too"))))),
+    ];
+    let (f, s) = from_bytes("t", pcap_file(1, &frames), &beacon_options()).unwrap();
+    assert_eq!(f.line_count(), 3);
+    let s_ = |l, n| match field_named(&f, l, n) {
+        Some(crate::FieldValue::Str(v)) => String::from_utf8_lossy(&v).into_owned(),
+        Some(crate::FieldValue::U64(v)) => v.to_string(),
+        other => format!("{other:?}"),
+    };
+    assert_eq!([s_(0, "proto"), s_(0, "node"), s_(0, "count")], ["BEACON", "1", "7"]);
+    assert_eq!([s_(1, "node"), s_(1, "count"), s_(2, "proto")], ["2", "8", "DLT"]);
+    // Where they came from, in the words of the rules.
+    assert_eq!(
+        [s_(0, "net.transport"), s_(0, "net.ethertype"), s_(0, "net.src"), s_(0, "net.dst")],
+        ["ETH", "34997", "02:02:02:02:02:02", "02:02:02:02:02:02"]
+    );
+    assert_eq!(
+        [s_(0, "net.port"), s_(0, "net.sport"), s_(0, "net.vlan"), s_(1, "net.vlan")],
+        ["None", "None", "None", "5"]
+    );
+    assert_eq!([s_(2, "net.transport"), s_(2, "net.ethertype")], ["UDP", "None"]);
+    let q = Filter::Query(Query::compile("net.transport == eth AND net.ethertype == 0x88b5").unwrap());
+    assert_eq!(run_on(&f, &q), [0, 1]);
+    // The padding after a message isn't counted as skipped bytes; the
+    // other EtherType is a note.
+    assert_eq!((s.net.eth, s.msg_skipped), (3, 0));
+    assert!(s.notes().contains(&"1 Ethernet frame of EtherTypes no protocol reads: not read (0x88b6: 1)".to_owned()));
+    // A rule given replaces the definition's own: by VLAN, by MAC.
+    let routes = |r: &str| CaptureOptions { routes: vec![r.parse().unwrap()], ..beacon_options() };
+    let (f, _) = from_bytes("t", pcap_file(1, &frames), &routes("BEACON:eth=0x88B5,vlan=5")).unwrap();
+    assert_eq!(f.line_count(), 2, "the tagged frame and the DLT");
+    let (f, _) = from_bytes("t", pcap_file(1, &frames), &routes("BEACON:eth=0x88B6,src=02:02:02:02:02:02")).unwrap();
+    assert_eq!(field_named(&f, 0, "node"), Some(crate::FieldValue::U64(3)));
+}
+
+/// A protocol in 802.3 frames: read from the LLC header on.
+const LLC_DEF: &str = "
+meta: { id: sapish, endian: be }
+seq:
+  - { id: dsap, type: u1 }
+  - { id: ssap, type: u1 }
+  - { id: control, type: u1 }
+  - { id: node, type: u2 }
+  - { id: count, type: u4 }
+-nerka:
+  name: SAPISH
+  framing: datagram
+  match: [ { eth: llc, sap: 0x42 } ]
+  fields:
+    node: node
+    count: count
+  columns:
+    - { name: node, width: 6 }
+    - { name: count, width: 8 }
+";
+
+#[test]
+fn ieee_802_3_frames_by_their_sap() {
+    use crate::input::proto::{LoadedProtocol, ksy::KsyProtocol};
+    let llc = |sap: u8, body: &[u8]| {
+        let mut v = [&[sap, sap, 0x03][..], body].concat();
+        let len = v.len() as u16;
+        v.resize(46, 0xEE); // padding, cut by the length
+        eth(len, &v)
+    };
+    let snap = |ty: u16, body: &[u8]| {
+        let v = [&[0xAA, 0xAA, 0x03, 0, 0, 0][..], &ty.to_be_bytes(), body].concat();
+        eth(v.len() as u16, &v)
+    };
+    let frames = vec![
+        (1, llc(0x42, &beacon(1, 7))),
+        (2, llc(0xE0, &beacon(2, 8))),
+        // SNAP with OUI 0: the EtherType it carries, IP included.
+        (3, snap(0x88B5, &beacon(3, 9))),
+        (4, snap(0x0800, &ipv4(17, 1, 0, &udp(3490, &dlt("NAV", "in snap"))))),
+        (5, llc(0x42, &[])),
+    ];
+    let def = |text: &str| LoadedProtocol::new(Arc::new(KsyProtocol::parse(text).unwrap()));
+    let o = CaptureOptions { protocols: vec![def(LLC_DEF), def(BEACON)], ..Default::default() };
+    let (f, s) = from_bytes("t", pcap_file(1, &frames), &o).unwrap();
+    let s_ = |l, n| match field_named(&f, l, n) {
+        Some(crate::FieldValue::Str(v)) => String::from_utf8_lossy(&v).into_owned(),
+        Some(crate::FieldValue::U64(v)) => v.to_string(),
+        other => format!("{other:?}"),
+    };
+    assert_eq!(f.line_count(), 3, "{:?}", s.notes());
+    assert_eq!([s_(0, "proto"), s_(0, "node"), s_(0, "count")], ["SAPISH", "1", "7"]);
+    // The length stays the EtherType; the DSAP is a field besides.
+    assert_eq!(
+        [s_(0, "net.transport"), s_(0, "net.ethertype"), s_(0, "net.sap"), s_(0, "net.src")],
+        ["LLC", "9", "66", "02:02:02:02:02:02"]
+    );
+    assert_eq!(s_(1, "net.sap"), "None", "SNAP read as its EtherType");
+    assert_eq!(
+        [s_(1, "proto"), s_(1, "node"), s_(1, "net.transport"), s_(1, "net.ethertype")],
+        ["BEACON", "3", "ETH", "34997"]
+    );
+    assert_eq!([s_(2, "proto"), s_(2, "net.transport")], ["DLT", "UDP"]);
+    // Up to the length: the frame too short for a message is 3 bytes
+    // skipped, not its padding too.
+    assert_eq!((s.net.eth, s.msg_skipped), (4, 3));
+    assert!(
+        s.notes().contains(&"1 Ethernet frame of EtherTypes no protocol reads: not read (llc sap 0xe0: 1)".to_owned()),
+        "{:?}",
+        s.notes()
+    );
+    for q in ["net.transport == llc", "net.ethertype < 0x600", "net.sap == 0x42"] {
+        assert_eq!(run_on(&f, &Filter::Query(Query::compile(q).unwrap())), [0], "{q}");
+    }
+}
+
+#[test]
+fn a_udp_reply_from_a_known_port_is_read() {
+    // DLT from port 3490 to a client's port, and SOME/IP's port winning
+    // over a source port: a destination's rule comes first.
+    let frames = vec![
+        (1, eth(0x0800, &ipv4(17, 1, 0, &udp_from(3490, 50123, &dlt("BACK", "reply"))))),
+        (2, eth(0x0800, &ipv4(17, 2, 0, &udp_from(3490, 41000, b"<13>Oct 17 10:00:01 host app: to syslog")))),
+        (3, eth(0x0800, &ipv4(17, 3, 0, &udp_from(50124, 50125, &dlt("YYY", "neither"))))),
+    ];
+    let o = CaptureOptions { syslog_udp_ports: vec![41000], ..Default::default() };
+    let (f, s) = from_bytes("t", pcap_file(1, &frames), &o).unwrap();
+    assert_eq!(field_named(&f, 0, "proto"), Some(crate::FieldValue::Str(b"DLT".as_slice().into())));
+    assert!(f.line_text(0).unwrap().contains("reply"), "{:?}", f.line_text(0));
+    assert_eq!(field_named(&f, 1, "proto"), Some(crate::FieldValue::Str(b"syslog".as_slice().into())));
+    assert_eq!(f.line_count(), 2);
+    assert_eq!(s.unrouted.get(&50125), Some(&1), "counted by its destination");
+}
+
+#[test]
+fn a_rule_its_protocol_cant_use_is_left_out() {
+    // syslog reads UDP only, DLT no Ethernet frames: such rules (saved
+    // before they were checked) are left out with a note, the others kept.
+    let routes = ["syslog:tcp=514", "DLT:eth=0x88F7", "DLT:3490"].map(|r| r.parse::<Route>().unwrap());
+    let o = CaptureOptions { routes: routes.to_vec(), ..Default::default() };
+    let frames = vec![(1, eth(0x0800, &ipv4(17, 1, 0, &udp(3490, &dlt("NAV", "kept")))))];
+    let (f, s) = from_bytes("t", pcap_file(1, &frames), &o).unwrap();
+    assert_eq!(f.line_count(), 1);
+    assert_eq!(s.unusable_rules.len(), 2);
+    assert!(s.notes().iter().any(|n| n.starts_with("a rule left out: syslog reads UDP only: `tcp=514` can't match")));
+    // The same check, for a rule given (the CLI's --route).
+    let check = |r: &str| check_route(&o, &r.parse().unwrap());
+    assert!(check("DLT:tcp=3490").is_ok() && check("syslog:514").is_ok());
+    assert!(check("DLT:eth=0x88F7").unwrap_err().starts_with("DLT reads UDP, TCP: `eth=0x88f7` can't match"));
+    assert_eq!(check("NOPE:1").unwrap_err(), "no protocol is named NOPE");
+    let def = beacon_options();
+    assert!(check_route(&def, &"BEACON:eth=0x88B6".parse().unwrap()).is_ok());
+    assert!(check_route(&def, &"BEACON:tcp=1".parse().unwrap()).is_err(), "one message per frame: no TCP");
 }

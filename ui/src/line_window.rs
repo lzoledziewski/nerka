@@ -7,14 +7,19 @@ pub(crate) struct LineDetail {
     pub(crate) cells: Vec<String>,
     /// Column names of a table source; empty for plain text.
     pub(crate) names: Vec<String>,
-    /// Every field the source supplies for the line: name, value (`None`:
-    /// the line has none), kind. Shown with the Fields checkbox.
+    /// The line's `level`, then every field the source supplies for it:
+    /// name, value (`None`: the line has none), kind. Shown with the Fields
+    /// checkbox.
     pub(crate) fields: Vec<(String, Option<String>, &'static str)>,
     pub(crate) wrap: bool,
     /// The tab's signals on this line (filled by the tab every frame:
     /// values appear once their events are collected).
     pub(crate) signals: Vec<LineSignal>,
-    /// A line the window asks to go to (an event that set a state).
+    /// The line paired with it: a request's answer, an answer's request
+    /// ([`LogSource::paired`]).
+    pub(crate) paired: Option<LineNo>,
+    /// A line the window asks to go to (an event that set a state, the
+    /// paired line).
     pub(crate) goto: Option<LineNo>,
     /// ↑ / ↓ pressed over the window: step to the next (true) or previous
     /// line of the view it follows.
@@ -165,10 +170,12 @@ fn timing_label(ui: &mut egui::Ui, s: &LineSignal) {
 /// if the line has none), kind. Numbers show in hex too where that's how
 /// they're written (SOME/IP ids).
 pub(crate) fn field_values(file: &dyn LogSource, line: LineNo) -> Vec<(String, Option<String>, &'static str)> {
-    file.schema()
-        .iter()
-        .enumerate()
-        .map(|(id, def)| {
+    // `level` first: every format has it, as the source supplies it or as
+    // read from the line (a DLT `level` column shows the same).
+    let level = nerka_core::Event::from_source(file, line).level();
+    let level = ("level".to_string(), level.map(|l| l.as_str().to_string()), "level");
+    std::iter::once(level)
+        .chain(file.schema().iter().enumerate().map(|(id, def)| {
             let value = file.field(line, id).map(|v| match v {
                 nerka_core::FieldValue::Str(b) => String::from_utf8_lossy(&b).into_owned(),
                 nerka_core::FieldValue::U64(n) if n > 9 => format!("{n} (0x{n:x})"),
@@ -182,7 +189,7 @@ pub(crate) fn field_values(file: &dyn LogSource, line: LineNo) -> Vec<(String, O
                 nerka_core::FieldKind::F64 => "number",
             };
             (def.name.to_string(), value, kind)
-        })
+        }))
         .collect()
 }
 
@@ -232,6 +239,7 @@ impl LineDetail {
             fields,
             wrap: true,
             signals: Vec::new(),
+            paired: file.paired(line),
             goto: None,
             step: None,
             in_hits: false,
@@ -300,6 +308,20 @@ impl LineDetail {
                         if ui.checkbox(&mut all, format!("Fields ({})", self.fields.len())).on_hover_text(tip).changed()
                         {
                             ctx.data_mut(|d| d.insert_temp(id, all));
+                        }
+                    }
+                    if let Some(p) = self.paired {
+                        // A request's answer is after it, an answer's request before.
+                        let (text, tip) = if p > self.line {
+                            (
+                                format!("↓ its answer, line {}", p + 1),
+                                "The last answer to this request. Click to go there.",
+                            )
+                        } else {
+                            (format!("↑ its request, line {}", p + 1), "The request this answers. Click to go there.")
+                        };
+                        if ui.link(text).on_hover_text(tip).clicked() {
+                            self.goto = Some(p);
                         }
                     }
                     let lines = msg.lines().count().max(1);

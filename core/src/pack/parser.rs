@@ -258,7 +258,8 @@ fn header(line: &str, content: &str, ln: usize) -> Result<PackQuery, (usize, Str
             }
             "signals" => {
                 let mut p = val.start;
-                for part in content[val.clone()].split(',') {
+                // A `,` inside a value (`value(if(C, A, B))`) doesn't separate.
+                for part in crate::signal::split_top(&content[val.clone()], ',') {
                     let start = p + part.len() - part.trim_start().len();
                     p += part.len() + 1;
                     let s = part.trim();
@@ -275,7 +276,8 @@ fn header(line: &str, content: &str, ln: usize) -> Result<PackQuery, (usize, Str
                             return at(
                                 start,
                                 format!(
-                                    "invalid signal '{s}' (group:options: num, enum, time, filtered, per(LIFECYCLE), default(VALUE))"
+                                    "invalid signal '{s}' (group:options: num, enum, time, filtered, per(LIFECYCLE), \
+                                     default(VALUE), value(EXPR))"
                                 ),
                             );
                         }

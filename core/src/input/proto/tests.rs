@@ -34,6 +34,72 @@ fn someip_messages_back_to_back() {
     assert_eq!(SomeIp.level(&encode(1, 2, 3, 4, 0x80, 0x06, &[]), &AT), Some(Level::Error), "E_TIMEOUT");
 }
 
+/// Service discovery: flags, entries by name (TTL 0: the stop / nack
+/// form), their options; something malformed shows as hex.
+#[test]
+fn someip_sd_entries_and_options() {
+    use super::someip::{sd, sd_entry, sd_ipv4};
+    let text = |m: &[u8], id: FieldId| match SomeIp.field(m, &AT, id) {
+        Some(FieldValue::Str(b)) => String::from_utf8_lossy(&b).into_owned(),
+        Some(FieldValue::U64(n)) => n.to_string(),
+        v => format!("{v:?}"),
+    };
+    let field = |name: &str| SomeIp.schema().iter().position(|d| d.name == name).unwrap();
+    let ep = sd_ipv4(0x04, [10, 0, 0, 5], 0x11, 30501);
+    let mc = sd_ipv4(0x14, [239, 0, 0, 1], 0x11, 30490);
+    let mut config = vec![0, 0, 0x01, 0, 3];
+    config.extend_from_slice(b"a=b");
+    config.extend_from_slice(&[1, b'c', 0]);
+    config[1] = (config.len() - 3) as u8;
+    let entries = [
+        sd_entry(0x01, 0x1234, 0x0001, 1, 3, 5, (0, 1)),
+        sd_entry(0x01, 0x1235, 0x0001, 1, 0, 0, (0, 0)),
+        sd_entry(0x06, 0x1234, 0x0001, 1, 0xff_ffff, 0x0010, (1, 2)),
+        sd_entry(0x07, 0x1234, 0x0001, 1, 0, 0x0010, (0, 0)),
+        sd_entry(0x00, 0xffff, 0xffff, 0xff, 3, 0xffff_ffff, (5, 1)),
+        sd_entry(0x42, 1, 2, 3, 4, 0, (0, 0)),
+    ];
+    let m = encode(0xffff, 0x8100, 0, 1, 0x02, 0, &sd(0xc0, &entries, &[ep, mc, config]));
+    let shown = "reboot unicast: OfferService 0x1234.0x0001 v1.5 ttl 3 udp 10.0.0.5:30501; \
+        StopOfferService 0x1235.0x0001 v1.0; \
+        SubscribeEventgroup 0x1234.0x0001 eg 0x0010 v1 ttl forever multicast udp 239.0.0.1:30490 config a=b,c; \
+        SubscribeEventgroupNack 0x1234.0x0001 eg 0x0010 v1; \
+        FindService 0xffff.0xffff v255.4294967295 ttl 3 option 5?; \
+        entry 0x42 0x0001.0x0002 eg 0x0000 v3 ttl 4";
+    assert_eq!(text(&m, field("sd")), shown);
+    assert_eq!(text(&m, field("payload")), format!("SD {shown}"));
+    assert_eq!(text(&m, field("sd.reboot")), "1");
+    let m = encode(0xffff, 0x8100, 0, 1, 0x02, 0, &sd(0x40, &[], &[]));
+    assert_eq!((text(&m, field("sd")), text(&m, field("sd.reboot"))), ("unicast:".into(), "0".into()));
+    // Not SD: no SD fields; SD cut short: its bytes, said so.
+    let other = encode(0x1234, 1, 0, 1, 0x02, 0, &[0xc0; 12]);
+    assert_eq!((SomeIp.field(&other, &AT, field("sd")), SomeIp.field(&other, &AT, field("sd.reboot"))), (None, None));
+    let cut = encode(0xffff, 0x8100, 0, 1, 0x02, 0, &[0xc0, 0, 0, 0, 0, 0, 0, 16, 1]);
+    assert_eq!(text(&cut, field("payload")), "SD malformed [9] c0 00 00 00 00 00 00 10 01");
+    assert_eq!(SomeIp.field(&cut, &AT, field("sd")), None);
+}
+
+/// SOME/IP-TP: a segment says where its data goes; the whole message has
+/// its own type and length.
+#[test]
+fn someip_tp_segments_join() {
+    use super::someip::tp_segments;
+    let payload: Vec<u8> = (0..100u8).collect();
+    let segs = tp_segments(0x1234, 0x8001, 0, 9, 0x02, &payload, 32);
+    assert_eq!(segs.len(), 4);
+    let s: Vec<SegmentOf<'_>> = segs.iter().map(|m| SomeIp.segment(m).expect("a segment")).collect();
+    assert_eq!(
+        s.iter().map(|s| (s.offset, s.more, s.data.len())).collect::<Vec<_>>(),
+        [(0, true, 32), (32, true, 32), (64, true, 32), (96, false, 4)]
+    );
+    assert!(s.iter().all(|x| x.key == s[0].key));
+    assert_ne!(SomeIp.segment(&tp_segments(0x1234, 0x8001, 0, 10, 0x02, &payload, 32)[0]).unwrap().key, s[0].key);
+    let whole = SomeIp.join(s[0].head, &payload).unwrap();
+    assert_eq!(whole, encode(0x1234, 0x8001, 0, 9, 0x02, 0, &payload));
+    assert_eq!(SomeIp.segment(&whole), None);
+    assert_eq!(SomeIp.segment(&encode(1, 2, 3, 4, 0x22, 0, &[0, 0])), None, "too short for the TP header");
+}
+
 #[test]
 fn framed_entries_keep_every_part() {
     let f = Framed::new(12345, true, 2, 77, 9, -1).unwrap();

@@ -1,6 +1,6 @@
 # Settings bundles: export, import, upgrades
 
-_Owner, 2026-11-07: an import / export of the analysis setup, so it can be
+_Owner: an import / export of the analysis setup, so it can be
 shared with a colleague or moved to another computer, and so that a later
 nerka with a breaking change in a file format adapts the data instead of
 failing on it._

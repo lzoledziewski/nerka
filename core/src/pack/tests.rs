@@ -31,13 +31,13 @@ fn stale_signals_entries_are_found() {
     let text = "pack p
 query base
     /ecu=(?<ecu>\\w+)/
-query speed  parent: base  signals: speed:num, ecu:enum, sped:num
+query speed  parent: base  signals: speed:num, ecu:enum, sped:num, moving:value(1)
     /speed=(?<speed>\\d+)/
 ";
     let mut lib = Library::new();
     lib.add(parse_pack("p.nerka-pack", text).unwrap()).unwrap();
     let (_, q) = lib.get("p.speed").unwrap();
-    assert_eq!(lib.stale_signals("p", q), ["sped"], "the parent's ecu counts");
+    assert_eq!(lib.stale_signals("p", q), ["sped"], "the parent's ecu counts; moving has a value");
     assert_eq!(lib.all_stale_signals(), [("p.speed".to_owned(), "sped".to_owned())]);
 }
 
@@ -101,6 +101,22 @@ fn signals_attribute_pins_kinds() {
     assert!(format_query(q).starts_with("query q  signals: s:enum:per(ecu1):default(not ready), t:time\n"));
     let e = parse_pack("t", "pack p\nquery q  signals: s:per(9)\n    /x/\n").unwrap_err();
     assert!(e.to_string().contains("not a lifecycle's name"), "{e}");
+    // An advanced value, spaces and all, written back the same; a wrong one
+    // said when the pack is read.
+    let text = "pack p\nquery q  signals: s:default(0):value(@s + ($v == up)), t:time\n    /v=(?<v>\\w+)/\n";
+    let q = &pack(text).queries[0];
+    assert_eq!(q.signals[0].1.value.as_deref(), Some("@s + ($v == up)"));
+    assert!(format_query(q).starts_with("query q  signals: s:default(0):value(@s + ($v == up)), t:time\n"));
+    // A `,` inside a value doesn't end the signal.
+    let text = "pack p\nquery q  signals: s:enum:value(if($v == up, on, off)), t:time\n    /v=(?<v>\\w+)/\n";
+    let q = &pack(text).queries[0];
+    assert_eq!(
+        q.signals.iter().map(|(n, o)| (n.as_str(), o.value.as_deref())).collect::<Vec<_>>(),
+        [("s", Some("if($v == up, on, off)")), ("t", None)]
+    );
+    assert!(format_query(q).starts_with("query q  signals: s:enum:value(if($v == up, on, off)), t:time\n"));
+    let e = parse_pack("t", "pack p\nquery q  signals: s:value($s = 1)\n    /x/\n").unwrap_err();
+    assert!(e.to_string().contains("write == to compare"), "{e}");
 }
 
 #[test]

@@ -164,6 +164,66 @@ fn numbers_bits_and_strings() {
     assert_eq!(p.split(&m[..7], &mut Vec::new()), 7);
 }
 
+/// A value instance's `enum` names its value (it was taken and dropped);
+/// such a value isn't memoized as a plain number.
+#[test]
+fn value_instances_with_an_enum() {
+    let text = small("  - { id: sid, type: u1 }\n  - { id: req, type: u1 }", "    x: { from: base, kind: name }\n    n: base.to_i\n    neg: neg")
+        .replace(
+            "seq:",
+            "instances:\n  base: { value: 'sid == 0x7f ? req : sid & 0xbf', enum: svc }\n  neg: { value: 'base.to_i == 0x22 and sid == 0x7f' }\nenums:\n  svc: { 0x22: read, 0x10: session }\nseq:",
+        );
+    let p = load(&text);
+    assert_eq!(field(&p, &[0x62, 0], "x").as_deref(), Some("read"));
+    assert_eq!(field(&p, &[0x7f, 0x10], "x").as_deref(), Some("session"));
+    assert_eq!(field(&p, &[0x7f, 0x10], "n").as_deref(), Some("16"));
+    assert_eq!(field(&p, &[0x7f, 0x22], "neg").as_deref(), Some("1"));
+    assert_eq!(field(&p, &[0x31, 0], "x").as_deref(), Some("49"), "no label: its number, as an attribute's");
+    let bad = text.replace("enum: svc", "enum: nope");
+    let Err(e) = KsyProtocol::parse(&bad) else { panic!("loaded") };
+    assert!(e.to_string().contains("there is no enum `nope` here"), "{e}");
+}
+
+/// `pair:` says which messages are requests and answers, and their key.
+#[test]
+fn pairing_is_read() {
+    let base = small("  - { id: kind, type: u1 }\n  - { id: id, type: u1 }", "    x: kind");
+    let with = |pair: &str| format!("{base}  pair:\n{pair}");
+    let ok = with(
+        "    request: { if: 'kind == 1', key: id }\n    answer: { if: 'kind != 1', key: id, last: 'kind != 3', outcome: { from: kind, map: { 2: good } } }\n",
+    );
+    let p = load(&ok);
+    assert!(p.pairs());
+    let at = Origin { secs: 0, usecs: 0, channel: NO_CHANNEL };
+    assert_eq!(p.pair_role(&[1, 7], &at), Some(PairRole { key: b"7".to_vec(), answer: None }));
+    let answer = |last, outcome: Option<&str>| Some(Answer { last, outcome: outcome.map(str::to_owned) });
+    assert_eq!(p.pair_role(&[2, 7], &at).map(|r| r.answer), Some(answer(true, Some("good"))));
+    assert_eq!(
+        p.pair_role(&[3, 7], &at).map(|r| r.answer),
+        Some(answer(false, None)),
+        "not in the map: none, as a field's"
+    );
+    assert!(!load(&base).pairs());
+    for (pair, says) in [
+        ("    request: { if: 'kind == 1', key: id }\n", "pair needs `answer`"),
+        ("    request: { if: 'kind == 1' }\n    answer: { if: 'true', key: id }\n", "request needs `key`"),
+        (
+            "    request: { if: 'kind == 1', key: id, by: x }\n    answer: { if: 'true', key: id }\n",
+            "`by` isn't read in request",
+        ),
+        (
+            "    request: { if: 'kind == 1', key: id }\n    answer: { if: 'true', key: id }\n    timeout: 1\n",
+            "`timeout` isn't read in pair",
+        ),
+    ] {
+        let Err(e) = KsyProtocol::parse(&with(pair)) else { panic!("{pair}: loaded") };
+        assert!(e.to_string().contains(says), "{pair}: {e}");
+    }
+    let clash = ok.replace("    x: kind\n", "    x: kind\n    rt: id\n");
+    let Err(e) = KsyProtocol::parse(&clash) else { panic!("loaded") };
+    assert!(e.to_string().contains("`rt` is a field pairing adds"), "{e}");
+}
+
 #[test]
 fn contents_valid_and_instances() {
     let text = small(
@@ -265,6 +325,53 @@ fn broken_definitions_and_messages_never_panic() {
     }
 }
 
+/// A message whose body has a size of its own (a 4-byte length) and an
+/// optional field that is there when that body is long enough.
+const SIZED_BODY: &str = "meta:\n  id: t\n  endian: be\nseq:\n  - { id: len, type: u4 }\n  - { id: body, type: body, size: len }\ntypes:\n  body:\n    seq:\n      - { id: inner, type: inner }\n      - { id: rest, size-eos: true }\n    -nerka-text: \"[{inner}][ rest {rest}]\"\n  inner:\n    seq:\n      - { id: a, type: u1 }\n      - { id: r, size: 1 }\n      - { id: b, size: 2, if: _io.size > 2 }\n      - { id: c, type: u1, if: _io.size > 4 }\n    -nerka-text: \"a {a}[ b {b}][ c {c}]\"\n-nerka:\n  name: T\n  framing: { length: 4 + len }\n  fields:\n    b: body.inner.b\n    c: body.inner.c\n    x: body\n  columns: [x]\n";
+
+#[test]
+fn an_optional_field_on_the_bodys_size_is_decided_per_message() {
+    // Read inside the body (its text), `_io.size` is the body's: it was
+    // taken as a constant, and the first message decided for all others.
+    let p = load(SIZED_BODY);
+    // Each message is followed by more of the stream, as in a capture.
+    let long = [0, 0, 0, 4, 5, 6, 7, 8, 0xee, 0xee, 0xee];
+    let short = [0, 0, 0, 2, 7, 9, 0xee, 0xee, 0xee, 0xee, 0xee];
+    for _ in 0..2 {
+        assert_eq!(render(&p, &long), "a 5 b 07 08");
+        assert_eq!(field(&p, &long, "b").as_deref(), Some("\u{7}\u{8}"));
+        assert_eq!(render(&p, &short), "a 7");
+        assert_eq!(field(&p, &short, "b"), None);
+        assert_eq!(field(&p, &short, "c"), None);
+    }
+    // The other way round, in a fresh definition.
+    let p = load(SIZED_BODY);
+    assert_eq!(render(&p, &short), "a 7");
+    assert_eq!(render(&p, &long), "a 5 b 07 08");
+    assert_eq!(field(&p, &long, "b").as_deref(), Some("\u{7}\u{8}"));
+}
+
+#[test]
+fn a_field_past_its_messages_end_has_no_value() {
+    // The UDS of a diagnostic message that has none: the bytes after the
+    // message (the next record) are not its service.
+    let text = "meta:\n  id: t\n  endian: be\nseq:\n  - { id: len, type: u4 }\n  - { id: body, type: body, size: len }\ntypes:\n  body:\n    seq:\n      - { id: sa, type: u2 }\n      - { id: ta, type: u2 }\n      - { id: uds, type: uds, size-eos: true }\n  uds:\n    seq:\n      - { id: sid, type: u1 }\n      - { id: did, type: u2 }\n-nerka:\n  name: T\n  framing: { length: 4 + len }\n  fields:\n    ta: body.ta\n    sid: body.uds.sid\n    did: body.uds.did\n    x: body.sa\n  columns: [x]\n";
+    let p = load(text);
+    let whole = [0, 0, 0, 7, 0x0e, 0x80, 0x10, 0x01, 0x22, 0xf1, 0x90, 0xee];
+    assert_eq!(field(&p, &whole, "sid").as_deref(), Some("34"));
+    assert_eq!(field(&p, &whole, "did").as_deref(), Some("61840"));
+    let no_uds = [0, 0, 0, 4, 0x0e, 0x80, 0x10, 0x01, 0x22, 0xf1, 0x90, 0xee];
+    assert_eq!(field(&p, &no_uds, "ta").as_deref(), Some("4097"));
+    assert_eq!(field(&p, &no_uds, "sid"), None);
+    assert_eq!(field(&p, &no_uds, "did"), None);
+    let half = [0, 0, 0, 6, 0x0e, 0x80, 0x10, 0x01, 0x22, 0xf1, 0x90, 0xee];
+    assert_eq!(field(&p, &half, "sid").as_deref(), Some("34"));
+    assert_eq!(field(&p, &half, "did"), None, "one byte of two");
+    let no_ta = [0, 0, 0, 3, 0x0e, 0x80, 0x10, 0x01, 0x22, 0xee];
+    assert_eq!(field(&p, &no_ta, "ta"), None);
+    assert_eq!(field(&p, &no_ta, "sid"), None);
+}
+
 #[test]
 fn a_definition_names_its_datagrams() {
     let text = small("  - { id: x, type: u1 }", "    x: x")
@@ -277,6 +384,23 @@ fn a_definition_names_its_datagrams() {
     let bad = small("  - { id: x, type: u1 }", "    x: x")
         .replace("  framing: datagram", "  framing: datagram\n  match: [ { port: 1, vlan: 0 } ]");
     assert_eq!(error(&bad).2, "VLAN id 0 isn't 1 to 4094");
+    // A transport named, an Ethernet frame by its EtherType.
+    let text = small("  - { id: x, type: u1 }", "    x: x").replace(
+        "  framing: datagram",
+        "  framing: datagram\n  match: [ { udp: 13400 }, 13401, { eth: 0x88B5, vlan: 5 } ]",
+    );
+    let rules: Vec<String> = load(&text).routes().iter().map(ToString::to_string).collect();
+    assert_eq!(rules, ["udp=13400", "13401", "eth=0x88b5,vlan=5"]);
+    // TCP only for messages that say their length.
+    let tcp = small("  - { id: x, type: u1 }", "    x: x")
+        .replace("  framing: datagram", "  framing: datagram\n  match: [ tcp=13400 ]");
+    let e = "T reads UDP, Ethernet: `tcp=13400` can't match (TCP needs messages that say their length)";
+    assert_eq!(error(&tcp).2, e);
+    let framed = tcp.replace("framing: datagram", "framing: { length: 1 }");
+    assert_eq!(load(&framed).routes()[0].to_string(), "tcp=13400");
+    let bad = small("  - { id: x, type: u1 }", "    x: x")
+        .replace("  framing: datagram", "  framing: datagram\n  match: [ { eth: 0x88B5, port: 1 } ]");
+    assert_eq!(error(&bad).2, "an Ethernet rule (eth=) can't have a port: it isn't IP");
 }
 
 #[test]

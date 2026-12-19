@@ -98,8 +98,10 @@ pub struct SpecArgs {
     #[arg(long, global = true, value_name = "FILE")]
     pub fibex: Vec<PathBuf>,
     /// Define a signal for `@name` in queries (repeatable):
-    /// `NAME[(GROUP)][:num|enum|time][:all|filtered][:per(LIFECYCLE)][:default(VALUE)]=QUERY`,
-    /// e.g. `'speed=/speed=(?<speed>\d+)/'`.
+    /// `NAME[(GROUP)][:num|enum|time][:all|filtered][:per(LIFECYCLE)][:default(VALUE)][:value(EXPR)]=QUERY`,
+    /// e.g. `'speed=/speed=(?<speed>\d+)/'`; `value(EXPR)` works the value
+    /// out on the line (`'kmh:value($v * 3.6)=/speed=(?<v>\d+)/'`, see
+    /// docs/user/signals.md).
     #[arg(long, global = true, value_name = "SPEC")]
     pub signal: Vec<String>,
     /// Define a lifecycle of one entity (repeatable): NAME: CLAUSES, e.g.

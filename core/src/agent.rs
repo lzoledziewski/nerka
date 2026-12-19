@@ -94,7 +94,9 @@ pub fn bookmark(mut place: Value, marks: &crate::Bookmarks, row: LineNo) -> Valu
 /// Row `row` of `source` as `{"file", "line", "time", "level", "raw"}`
 /// and, when asked for, `"fields": {…}`. `file` and `line` are where the
 /// row is: its own file and its line there (0-based here, from 1 in the
-/// object). `time` and `level` are null on a line without one.
+/// object). `time` and `level` are null on a line without one. A request
+/// or answer a protocol pairs has `"pair"`: the other's line, in the same
+/// file.
 pub fn line(source: &dyn LogSource, row: LineNo, file: &str, line: LineNo, fields: &Fields) -> Value {
     let mut v = Value::new_object();
     v.push("file", file).push("line", line + 1);
@@ -106,6 +108,9 @@ pub fn line(source: &dyn LogSource, row: LineNo, file: &str, line: LineNo, field
     v.push("time", source.time(row).map(time_text))
         .push("level", Event::from_source(source, row).level().map(Level::as_str))
         .push("raw", raw_text(source, row));
+    if let Some(p) = source.paired(row) {
+        v.push("pair", source.line_in_file(p) + 1);
+    }
     if !fields.0.is_empty() {
         let f =
             fields.0.iter().map(|(name, id)| (name.clone(), source.field(row, *id).map_or(Value::Null, field_value)));

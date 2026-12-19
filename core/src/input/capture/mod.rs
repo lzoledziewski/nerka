@@ -21,22 +21,26 @@ pub mod mf4;
 pub mod net;
 pub mod pcap;
 pub mod route;
+pub mod segments;
+pub mod stream;
 pub mod unpack;
 
 use super::Bytes;
 use super::dlt::Dlt;
 use super::proto::{
-    Framed, LoadedProtocol, MAX_CHANNELS, MAX_ORIGINS, MAX_PROTOCOLS, MAX_SENDERS, Origins, ProtoId, Protocol, Records,
-    someip::SomeIp, syslog::Syslog,
+    Framed, LoadedProtocol, MAX_CHANNELS, MAX_ORIGINS, MAX_PROTOCOLS, MAX_SENDERS, Origins, ProtoId, Protocol, Reads,
+    Records, someip::SomeIp, syslog::Syslog,
 };
 use super::{Skip, SkipKind, Skips};
 use crate::{Error, LineNo, Progress, Result};
-use net::{Net, NetStats, Payload};
+use net::{Net, NetStats, Packet, Payload};
 use route::{Datagram, Match, Route};
+use segments::{Added, Partial, Segments};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+use stream::{Half, Out, Piece, Streams};
 pub use unpack::{UnpackOptions, cache_usage, clear_cache};
 
 /// UDP destination ports that carry DLT by default: 3490, the port the
@@ -59,8 +63,24 @@ pub const SOMEIP: ProtoId = 1;
 pub const SYSLOG: ProtoId = 2;
 const NATIVE: usize = 3;
 
+/// The native protocols, in their [`ProtoId`] order.
+pub fn native_protocols() -> Vec<Arc<dyn Protocol>> {
+    vec![Arc::new(Dlt::default()), Arc::new(SomeIp), Arc::new(Syslog)]
+}
+
+/// Whether `route` names a protocol these options read and can match
+/// what it reads ([`Reads::check`]: no TCP rule for a protocol that reads
+/// UDP only, no Ethernet rule for a native one); if not, why.
+pub fn check_route(options: &CaptureOptions, route: &Route) -> std::result::Result<(), String> {
+    let protos = protocols(options).map_err(|e| e.to_string())?;
+    match protos.iter().find(|p| p.name().eq_ignore_ascii_case(&route.protocol)) {
+        Some(p) => Reads::of(&**p).check(p.name(), &route.rule),
+        None => Err(format!("no protocol is named {}", route.protocol)),
+    }
+}
+
 fn protocols(options: &CaptureOptions) -> Result<Vec<Arc<dyn Protocol>>> {
-    let mut all: Vec<Arc<dyn Protocol>> = vec![Arc::new(Dlt::default()), Arc::new(SomeIp), Arc::new(Syslog)];
+    let mut all = native_protocols();
     all.extend(options.protocols.iter().map(|p| p.protocol.clone()));
     if all.len() > MAX_PROTOCOLS {
         return Err(Error::Format(format!(
@@ -152,6 +172,23 @@ pub struct CaptureStats {
     /// Messages whose datagram's sender wasn't kept (more than
     /// [`MAX_SENDERS`] senders): they have no `net.*` fields.
     pub senders_not_kept: u64,
+    /// UDP datagrams no rule sent to a protocol, by destination port.
+    pub unrouted: HashMap<u16, u64>,
+    /// TCP segments (with a payload) of connections no rule sent to a
+    /// protocol, by the server's port.
+    pub unrouted_tcp: HashMap<u16, u64>,
+    /// Ethernet frames that aren't IP no rule sent to a protocol, by
+    /// EtherType; 802.3 frames by 0x0100 + their DSAP.
+    pub unrouted_eth: HashMap<u16, u64>,
+    /// Rules given that their protocol can't use (a saved one from
+    /// before the check), left out: why, each.
+    pub unusable_rules: Vec<String>,
+    /// Gaps in TCP streams: bytes the capture never saw.
+    pub stream_gaps: u64,
+    pub stream_gap_bytes: u64,
+    /// Messages sent in segments (SOME/IP-TP) whose segments didn't all
+    /// arrive.
+    pub segments_lost: u64,
     /// What a pcapng file's interface statistics say the capture dropped
     /// (none: a pcap or MF4 file, which can't say; empty: a pcapng without
     /// statistics).
@@ -205,6 +242,29 @@ impl CaptureStats {
         if self.net.incomplete > 0 {
             out.push(format!("{} datagrams lost a fragment: not read", self.net.incomplete));
         }
+        if self.segments_lost > 0 {
+            out.push(format!(
+                "{} sent in segments (SOME/IP-TP) lost a segment: not read",
+                counted(self.segments_lost, "message", "messages")
+            ));
+        }
+        if self.stream_gaps > 0 {
+            out.push(format!(
+                "{} in TCP streams: {} bytes the capture never saw",
+                counted(self.stream_gaps, "gap", "gaps"),
+                self.stream_gap_bytes
+            ));
+        }
+        if let Some(note) = unrouted_note(("UDP datagram", "UDP datagrams"), "ports", &self.unrouted) {
+            out.push(note);
+        }
+        if let Some(note) = unrouted_note(("TCP segment", "TCP segments"), "ports", &self.unrouted_tcp) {
+            out.push(note);
+        }
+        if let Some(note) = unrouted_note(("Ethernet frame", "Ethernet frames"), "EtherTypes", &self.unrouted_eth) {
+            out.push(note);
+        }
+        out.extend(self.unusable_rules.iter().map(|why| format!("a rule left out: {why}")));
         let dropped: u64 = self.drops.iter().flatten().map(pcap::Drops::total).sum();
         if dropped > 0 {
             out.push(format!(
@@ -219,6 +279,38 @@ impl CaptureStats {
         }
         out
     }
+}
+
+/// `40 UDP datagrams on ports no protocol reads: not read (30501: 30,
+/// 30502: 10)`: the busiest three ports, then how many others; EtherTypes
+/// (`by` "EtherTypes") in hex, 802.3 frames' DSAPs (0x0100 + DSAP) as
+/// `llc sap 0x42`.
+fn unrouted_note(what: (&str, &str), by: &str, ports: &HashMap<u16, u64>) -> Option<String> {
+    let total: u64 = ports.values().sum();
+    if total == 0 {
+        return None;
+    }
+    let mut busiest: Vec<(u16, u64)> = ports.iter().map(|(&p, &n)| (p, n)).collect();
+    busiest.sort_by_key(|&(p, n)| (std::cmp::Reverse(n), p));
+    let hex = by == "EtherTypes";
+    let key = |p: u16| match p {
+        _ if !hex => p.to_string(),
+        ..0x0600 => format!("llc sap {:#04x}", p & 0xFF),
+        _ => format!("{p:#06x}"),
+    };
+    let mut each: Vec<String> = busiest.iter().take(3).map(|(p, n)| format!("{}: {n}", key(*p))).collect();
+    if busiest.len() > 3 {
+        let rest = busiest.len() - 3;
+        let one = &by[..by.len() - 1];
+        each.push(format!("{rest} other {}", if rest == 1 { one } else { by }));
+    }
+    let on = if hex { "of" } else { "on" };
+    Some(format!("{} {on} {by} no protocol reads: not read ({})", counted(total, what.0, what.1), each.join(", ")))
+}
+
+/// `1 gap`, `2 gaps`.
+fn counted(n: u64, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// Does `head` (the first bytes of a file) look like a capture this module
@@ -276,12 +368,18 @@ fn read(
     };
     super::prefault(bytes, progress);
     let protos = protocols(options)?;
-    let rules = rules(options, &protos);
+    let (rules, unusable_rules) = rules(options, &protos);
+    // The rules TCP connections are matched by: of protocols that read
+    // byte streams.
+    let stream_rules: Vec<StreamRule> =
+        rules.iter().filter(|(p, _)| protos[*p].streams()).map(|(p, m)| (*p, m.clone(), protos[*p].clone())).collect();
     let mut sink = Sink {
         net: Net::with_skips(skips.share()),
         c: Collector {
             base: bytes,
             delimited: protos.iter().map(|p| p.delimited()).collect(),
+            segmented: protos.iter().map(|p| p.segmented()).collect(),
+            segments: Segments::default(),
             protos,
             msgs: Vec::new(),
             side: Vec::new(),
@@ -293,9 +391,13 @@ fn read(
             frame: None,
             cut: None,
             file_offsets: unpacked.is_none(),
+            too_far: false,
+            at: (0, 0),
         },
+        streams: Streams::default(),
         options,
         rules: &rules,
+        stream_rules: &stream_rules,
         channel_ecus: Vec::new(),
         too_far: false,
     };
@@ -314,14 +416,17 @@ fn read(
         sink.c.stats.drops = read.drops;
         read.skipped
     };
-    if sink.too_far {
+    sink.net.finish();
+    sink.finish_streams();
+    sink.c.finish_segments();
+    if sink.too_far || sink.c.too_far {
         return Err(Error::Format("capture too large to index (offsets over 1 TiB)".into()));
     }
-    sink.net.finish();
     let Sink { net, c, channel_ecus, .. } = sink;
     let protos = c.protos;
     let mut stats = c.stats;
     stats.net = net.stats;
+    stats.unusable_rules = unusable_rules;
     stats.file_skipped = file_skipped;
     skips.append(c.skips);
     skips.append(net.skips);
@@ -364,8 +469,10 @@ fn read(
 pub(crate) struct Sink<'a, 'o> {
     net: Net,
     c: Collector<'a>,
+    streams: Streams,
     options: &'o CaptureOptions,
     rules: &'o [(ProtoId, Match)],
+    stream_rules: &'o [StreamRule],
     /// ECU id per channel, for messages that don't carry one.
     channel_ecus: Vec<[u8; 4]>,
     too_far: bool,
@@ -375,32 +482,47 @@ impl<'a> Sink<'a, '_> {
     /// A link-layer frame (pcap): transport, then the router.
     fn link_frame(&mut self, link: u32, data: &'a [u8], secs: u32, usecs: i32, channel: usize) {
         self.net.at = (self.c.frame, self.c.msgs.len() as LineNo);
-        let (c, rules, too_far) = (&mut self.c, self.rules, &mut self.too_far);
-        self.net.frame(link, data, secs, &mut |dg, payload| {
-            if let Some(proto) = route(rules, dg) {
-                *too_far |= !c.datagram(&payload, proto, channel, Some(dg), secs, usecs);
-            }
+        self.c.at = (secs, usecs);
+        let (c, streams, rules, stream_rules) = (&mut self.c, &mut self.streams, self.rules, self.stream_rules);
+        self.net.frame(link, data, secs, &mut |packet| match packet {
+            Packet::Udp(dg, payload) => c.udp(rules, &dg, &payload, channel),
+            Packet::Tcp(s) => c.tcp(streams, stream_rules, s.meta, s.seq, s.flags, Cow::Borrowed(s.payload), channel),
+            Packet::Eth(dg, payload) => c.eth(rules, &dg, &Payload::InFrame(payload), channel),
         });
     }
 
     /// An Ethernet frame's payload with its EtherType (MF4 `ETH_Frame`).
     fn ether(&mut self, ethertype: u16, data: Cow<'a, [u8]>, secs: u32, usecs: i32, channel: usize) {
         self.net.at = (None, self.c.msgs.len() as LineNo);
-        let (c, rules, too_far) = (&mut self.c, self.rules, &mut self.too_far);
+        self.c.at = (secs, usecs);
+        let (c, streams, rules, stream_rules) = (&mut self.c, &mut self.streams, self.rules, self.stream_rules);
         match data {
-            Cow::Borrowed(d) => self.net.ether_frame(ethertype, d, secs, &mut |dg, payload| {
-                if let Some(proto) = route(rules, dg) {
-                    *too_far |= !c.datagram(&payload, proto, channel, Some(dg), secs, usecs);
+            Cow::Borrowed(d) => self.net.ether_frame(ethertype, d, secs, &mut |packet| match packet {
+                Packet::Udp(dg, payload) => c.udp(rules, &dg, &payload, channel),
+                Packet::Tcp(s) => {
+                    c.tcp(streams, stream_rules, s.meta, s.seq, s.flags, Cow::Borrowed(s.payload), channel)
                 }
+                Packet::Eth(dg, payload) => c.eth(rules, &dg, &Payload::InFrame(payload), channel),
             }),
             // Not in the file: whatever comes out of it is copied.
-            Cow::Owned(v) => self.net.ether_frame(ethertype, &v, secs, &mut |dg, payload| {
-                if let Some(proto) = route(rules, dg) {
+            Cow::Owned(v) => self.net.ether_frame(ethertype, &v, secs, &mut |packet| match packet {
+                Packet::Udp(dg, payload) => {
                     let p = Payload::Assembled(payload.bytes().to_vec());
-                    *too_far |= !c.datagram(&p, proto, channel, Some(dg), secs, usecs);
+                    c.udp(rules, &dg, &p, channel);
                 }
+                Packet::Tcp(s) => {
+                    let payload = Cow::Owned(s.payload.to_vec());
+                    c.tcp(streams, stream_rules, s.meta, s.seq, s.flags, payload, channel);
+                }
+                Packet::Eth(dg, payload) => c.eth(rules, &dg, &Payload::Assembled(payload.to_vec()), channel),
             }),
         }
+    }
+
+    /// The end of the capture: what TCP streams still hold.
+    fn finish_streams(&mut self) {
+        let c = &mut self.c;
+        self.streams.finish(&mut |h, piece| c.deliver(h, piece, 0));
     }
 
     /// DLT messages carried directly (MF4 `DLT_Frame`).
@@ -427,16 +549,28 @@ impl<'a> Sink<'a, '_> {
 
 /// Every enabled protocol's rules, most specific first (ties: the
 /// protocol listed first). A protocol's rules are the ones
-/// [`CaptureOptions::routes`] gives it, else its defaults.
-fn rules(options: &CaptureOptions, protos: &[Arc<dyn Protocol>]) -> Vec<(ProtoId, Match)> {
+/// [`CaptureOptions::routes`] gives it, else its defaults. A rule its
+/// protocol can't use is left out, and said why (second).
+fn rules(options: &CaptureOptions, protos: &[Arc<dyn Protocol>]) -> (Vec<(ProtoId, Match)>, Vec<String>) {
     let mut out = Vec::new();
+    let mut unusable = Vec::new();
     for (id, p) in protos.iter().enumerate() {
         let name = p.name();
         if options.disabled.iter().any(|d| d.eq_ignore_ascii_case(name)) {
             continue;
         }
-        let user: Vec<Match> =
-            options.routes.iter().filter(|r| r.protocol.eq_ignore_ascii_case(name)).map(|r| r.rule.clone()).collect();
+        let reads = Reads::of(&**p);
+        let user: Vec<Match> = (options.routes.iter())
+            .filter(|r| r.protocol.eq_ignore_ascii_case(name))
+            .filter(|r| match reads.check(name, &r.rule) {
+                Ok(()) => true,
+                Err(why) => {
+                    unusable.push(why);
+                    false
+                }
+            })
+            .map(|r| r.rule.clone())
+            .collect();
         let given = !user.is_empty();
         let rules = if given {
             user
@@ -454,13 +588,24 @@ fn rules(options: &CaptureOptions, protos: &[Arc<dyn Protocol>]) -> Vec<(ProtoId
     // defaults (a rule someone wrote never loses silently to a default
     // one), then the protocols' order (the sort is stable).
     out.sort_by_key(|(spec, given, _, _)| std::cmp::Reverse((*spec, *given)));
-    out.into_iter().map(|(_, _, id, r)| (id, r)).collect()
+    (out.into_iter().map(|(_, _, id, r)| (id, r)).collect(), unusable)
 }
 
-/// The protocol of a UDP datagram: the first rule that matches it.
+/// The protocol of a UDP datagram or an Ethernet frame: the first rule
+/// that matches it.
 fn route(rules: &[(ProtoId, Match)], dg: &Datagram) -> Option<ProtoId> {
     rules.iter().find(|(_, r)| r.matches(dg)).map(|(p, _)| *p)
 }
+
+/// The protocol of a UDP datagram: by the rules, else as if it were sent
+/// the other way (owner: a reply from a known port, as a DoIP vehicle
+/// identification response from port 13400 to the tester's, is read).
+fn route_udp(rules: &[(ProtoId, Match)], dg: &Datagram) -> Option<ProtoId> {
+    route(rules, dg).or_else(|| route(rules, &dg.reversed()))
+}
+
+/// A rule for TCP connections: its protocol and that protocol's reader.
+type StreamRule = (ProtoId, Match, Arc<dyn Protocol>);
 
 /// The protocols' side: indexes the messages of each routed datagram.
 struct Collector<'a> {
@@ -472,6 +617,10 @@ struct Collector<'a> {
     stats: CaptureStats,
     /// Per protocol, whether its messages say where they end.
     delimited: Vec<bool>,
+    /// Per protocol, whether some of its messages are segments.
+    segmented: Vec<bool>,
+    /// Messages being gathered from their segments.
+    segments: Segments,
     /// Where `split` found the messages of the datagram at hand: one list
     /// for all datagrams (an MF4 log has one per message).
     found: Vec<usize>,
@@ -486,6 +635,10 @@ struct Collector<'a> {
     cut: Option<(u64, u64)>,
     /// `base` is the file (not unpacked MF4 data): its offsets are the file's.
     file_offsets: bool,
+    /// An offset didn't fit the index.
+    too_far: bool,
+    /// The capture time of the frame at hand.
+    at: (u32, i32),
 }
 
 /// Builds a capture's [`Origins`]: each sender and each (channel, sender)
@@ -545,7 +698,123 @@ impl OriginTable {
     }
 }
 
-impl Collector<'_> {
+impl<'a> Collector<'a> {
+    /// A UDP datagram: to its protocol, or counted.
+    fn udp(&mut self, rules: &[(ProtoId, Match)], dg: &Datagram, payload: &Payload<'_>, channel: usize) {
+        match route_udp(rules, dg) {
+            Some(proto) => {
+                let (secs, usecs) = self.at;
+                self.too_far |= !self.datagram(payload, proto, channel, Some(dg), secs, usecs);
+            }
+            None => *self.stats.unrouted.entry(dg.dst_port).or_default() += 1,
+        }
+    }
+
+    /// An Ethernet frame that isn't IP: to the protocol of its EtherType,
+    /// or counted.
+    fn eth(&mut self, rules: &[(ProtoId, Match)], dg: &Datagram, payload: &Payload<'_>, channel: usize) {
+        match route(rules, dg) {
+            Some(proto) => {
+                let (secs, usecs) = self.at;
+                self.too_far |= !self.datagram(payload, proto, channel, Some(dg), secs, usecs);
+            }
+            // 802.3 frames by their DSAP, below any EtherType.
+            None => {
+                let key = if dg.is_llc() { 0x0100 | u16::from(dg.sap) } else { dg.ethertype };
+                *self.stats.unrouted_eth.entry(key).or_default() += 1;
+            }
+        }
+    }
+
+    /// A TCP segment: into its half-stream, if a rule names a protocol for
+    /// its connection, else counted.
+    #[allow(clippy::too_many_arguments)]
+    fn tcp(
+        &mut self,
+        streams: &mut Streams,
+        rules: &[StreamRule],
+        meta: Datagram,
+        seq: u32,
+        flags: u8,
+        payload: Cow<'a, [u8]>,
+        channel: usize,
+    ) {
+        streams.advance(self.at.0, &mut |h, piece| self.deliver(h, piece, channel));
+        let (stream, server) = streams.connection(&meta, flags, !payload.is_empty());
+        let sender = Datagram { stream, ..meta };
+        let data = !payload.is_empty();
+        let mut unrouted = false;
+        let mut route = || {
+            // The connection's rule: by the server's port and the client's.
+            let client = if meta.dst_port == server { meta.src_port } else { meta.dst_port };
+            let by_role = Datagram { dst_port: server, src_port: client, ..sender };
+            let found = rules.iter().find(|(_, r, _)| r.matches(&by_role)).map(|(p, _, reader)| (*p, reader.clone()));
+            unrouted = found.is_none() && data;
+            found
+        };
+        streams.segment(sender, seq, flags, payload, &mut route, &mut |h, piece| self.deliver(h, piece, channel));
+        if unrouted {
+            *self.stats.unrouted_tcp.entry(server).or_default() += 1;
+        }
+    }
+
+    /// What a half-stream yields, into messages and skips.
+    fn deliver(&mut self, h: &mut Half, piece: Piece<'a>, channel: usize) {
+        stream::feed(h, piece, &mut |h, out| self.stream_out(h, out, channel));
+    }
+
+    fn stream_out(&mut self, h: &Half, out: Out<'_>, channel: usize) -> usize {
+        let (secs, usecs) = self.at;
+        match out {
+            Out::Message(b) => {
+                let before = self.stats.msg_skipped;
+                self.too_far |= !self.datagram(&Payload::InFrame(b), h.proto, channel, Some(&h.sender), secs, usecs);
+                (self.stats.msg_skipped - before) as usize
+            }
+            Out::Found(b, found) => {
+                self.stats.datagrams += 1;
+                self.too_far |=
+                    !self.place(&Payload::InFrame(b), h.proto, channel, Some(&h.sender), secs, usecs, found, b.len());
+                0
+            }
+            Out::NotMessages(b, why) => {
+                self.stats.msg_skipped += b.len() as u64;
+                let offset = self.offset_of(b);
+                self.stream_skip(h, SkipKind::NotMessages, b.len() as u64, Skip::head_of(b), offset, why);
+                0
+            }
+            Out::Gap(n) => {
+                self.stats.stream_gaps += 1;
+                self.stats.stream_gap_bytes += n;
+                self.stream_skip(h, SkipKind::StreamGap, n, Vec::new(), None, "bytes the capture never saw");
+                0
+            }
+        }
+    }
+
+    /// Where `b` is in the file, if it is there (not copied out of it).
+    fn offset_of(&self, b: &[u8]) -> Option<u64> {
+        let base = self.base.as_ptr() as usize;
+        let at = b.as_ptr() as usize;
+        (self.file_offsets && at >= base && at + b.len() <= base + self.base.len()).then(|| (at - base) as u64)
+    }
+
+    fn stream_skip(&mut self, h: &Half, kind: SkipKind, bytes: u64, head: Vec<u8>, offset: Option<u64>, why: &str) {
+        let (secs, usecs) = self.at;
+        self.skips.push(Skip {
+            kind,
+            line: Some(self.msgs.len() as LineNo),
+            time: Some(f64::from(secs) + f64::from(usecs) / 1e6),
+            frame: self.frame,
+            offset,
+            bytes,
+            detail: format!("{} {}: {why}", self.protos[h.proto].name(), h.sender.describe()),
+            file: String::new(),
+            head,
+            cut: None,
+        });
+    }
+
     /// The last `skipped` bytes of `bytes`, a datagram of `proto` whose
     /// `messages` messages before them were read: one skip, with why.
     #[allow(clippy::too_many_arguments)]
@@ -566,7 +835,11 @@ impl Collector<'_> {
             Some(d) => format!("{name} {}", d.describe()),
             None => name.to_owned(),
         };
-        detail.push_str(&format!(", datagram of {} bytes, {messages} messages read before", bytes.len()));
+        if sender.is_some_and(|d| d.tcp) {
+            detail.push_str(&format!(", {} bytes of the stream, {messages} messages read before", bytes.len()));
+        } else {
+            detail.push_str(&format!(", datagram of {} bytes, {messages} messages read before", bytes.len()));
+        }
         if proto == DLT {
             detail.push_str(&format!("; {}", crate::input::dlt::why_not_message(rest)));
         }
@@ -628,8 +901,29 @@ impl Collector<'_> {
         if skipped > 0 {
             self.skip(bytes, skipped, proto, sender, found.len(), secs, usecs);
         }
+        self.place(payload, proto, channel, sender, secs, usecs, found, bytes.len() - skipped)
+    }
+
+    /// Index the messages `split` found in `payload` (the last one ends at
+    /// `end`). Returns false if an offset doesn't fit the index.
+    #[allow(clippy::too_many_arguments)]
+    fn place(
+        &mut self,
+        payload: &Payload<'_>,
+        proto: ProtoId,
+        channel: usize,
+        sender: Option<&Datagram>,
+        secs: u32,
+        usecs: i32,
+        found: &[usize],
+        end: usize,
+    ) -> bool {
+        let bytes = payload.bytes();
         if found.is_empty() {
             return true;
+        }
+        if self.segmented[proto] && found.iter().any(|&at| self.protos[proto].segment(&bytes[at..]).is_some()) {
+            return self.place_segments(payload, proto, channel, sender, secs, usecs, found, end);
         }
         // Only datagrams that hold messages get an origin of their own.
         let channel = channel.min(MAX_CHANNELS - 1);
@@ -639,7 +933,7 @@ impl Collector<'_> {
         }
         if !self.delimited[proto] {
             // Each message behind its length, in the side buffer.
-            let ends: Vec<usize> = found.iter().skip(1).copied().chain([bytes.len() - skipped]).collect();
+            let ends: Vec<usize> = found.iter().skip(1).copied().chain([end]).collect();
             for (&at, end) in found.iter().zip(ends) {
                 let Some(f) = Framed::new(self.side.len() as u64, true, proto, origin, secs, usecs) else {
                     return false;
@@ -685,6 +979,83 @@ impl Collector<'_> {
             self.stats.messages += 1;
         }
         true
+    }
+
+    /// [`Self::place`] for messages some of which are segments: those go
+    /// to [`Segments`], and a message they complete is placed after the
+    /// others, at this time.
+    #[allow(clippy::too_many_arguments)]
+    fn place_segments(
+        &mut self,
+        payload: &Payload<'_>,
+        proto: ProtoId,
+        channel: usize,
+        sender: Option<&Datagram>,
+        secs: u32,
+        usecs: i32,
+        found: &[usize],
+        end: usize,
+    ) -> bool {
+        let bytes = payload.bytes();
+        let origin = self.origins.get(channel.min(MAX_CHANNELS - 1), sender);
+        let reader = self.protos[proto].clone();
+        let mut keep = Vec::with_capacity(found.len());
+        let mut whole = Vec::new();
+        let mut lost = Vec::new();
+        for &at in found {
+            let Some(s) = reader.segment(&bytes[at..]) else {
+                keep.push(at);
+                continue;
+            };
+            let line = self.msgs.len() as LineNo;
+            match self.segments.add(proto, origin, &s, (self.frame, line, secs, usecs), &mut |p| lost.push(p)) {
+                Added::Waiting => {}
+                Added::Whole(head, data) => whole.extend(reader.join(&head, &data)),
+            }
+        }
+        lost.into_iter().for_each(|p| self.segments_lost(p));
+        if !self.place(payload, proto, channel, sender, secs, usecs, &keep, end) {
+            return false;
+        }
+        for m in whole {
+            let len = m.len();
+            if !self.place(&Payload::Assembled(m), proto, channel, sender, secs, usecs, &[0], len) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The messages still waiting for segments (end of capture).
+    fn finish_segments(&mut self) {
+        for p in self.segments.finish() {
+            self.segments_lost(p);
+        }
+    }
+
+    /// A message whose segments didn't all arrive: counted, and listed.
+    fn segments_lost(&mut self, p: Partial) {
+        self.stats.segments_lost += 1;
+        let (frame, line, secs, usecs) = p.first;
+        let total = p.total.map_or_else(|| "?".into(), |t| t.to_string());
+        let head = p.parts.get(&0).map_or_else(Vec::new, |b| Skip::head_of(b));
+        self.skips.push(Skip {
+            kind: SkipKind::LostFragment,
+            line: Some(line),
+            time: Some(f64::from(secs) + f64::from(usecs) / 1e6),
+            frame,
+            offset: None,
+            bytes: p.got() as u64,
+            detail: format!(
+                "{} message sent in segments: {} of {total} bytes in {} segments",
+                self.protos[p.proto].name(),
+                p.got(),
+                p.parts.len()
+            ),
+            file: String::new(),
+            head,
+            cut: None,
+        });
     }
 }
 

@@ -1,0 +1,37 @@
+# Diagnostics over DoIP: queries for examples/protocols/doip.ksy's fields.
+# Load with `--pack examples/packs/ --protocol examples/protocols/doip.ksy`;
+# a sample session: `cargo run -p nerka-core --example gen_doip -- doip.pcap`.
+pack uds
+
+## Negative responses, not counting "pending" (0x78).
+query negative  labels: diagnostics  color: red
+    proto == DOIP AND resp == negative AND nrc != requestCorrectlyReceivedResponsePending
+
+## Pending responses (0x78): the ECU needs more time.
+query pending  labels: diagnostics  color: orange
+    proto == DOIP AND nrc == requestCorrectlyReceivedResponsePending
+
+## Security access refused: a wrong key, too many tries, a delay not over.
+query security_denied  parent: negative  labels: diagnostics/security  color: red
+    service == SecurityAccess
+
+## Requests no answer ever came to.
+query unanswered  labels: diagnostics  color: violet
+    proto == DOIP AND answered == none
+
+## Answers slower than MS milliseconds after their request.
+query slow(ms)  labels: diagnostics/timing  color: orange
+    proto == DOIP AND rt > $ms
+
+## The diagnostic session each answer to session control switched to.
+query session  labels: diagnostics/session  color: teal  signals: session:enum:default(default)
+    proto == DOIP AND service == DiagnosticSessionControl AND resp == positive
+    AND session ~ /(?<session>\w+)/
+
+## DoIP refusals: negative acknowledgements and routing activations refused.
+query doip_refused  labels: diagnostics/doip  color: red
+    proto == DOIP AND (ptype == generic_nack OR ptype == diag_nack OR (ptype == routing_resp AND code != success))
+
+## Everything to and from one ECU, by its logical address (0x1001).
+query ecu(address)  labels: diagnostics
+    proto == DOIP AND (sa == $address OR ta == $address)

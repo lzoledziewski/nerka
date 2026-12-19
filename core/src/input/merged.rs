@@ -220,6 +220,11 @@ impl LogSource for Merged {
         self.inner.file_line(self.line(line)?)
     }
 
+    fn paired(&self, row: LineNo) -> Option<LineNo> {
+        let line = self.inner.paired(self.line(row)?)?;
+        self.row_of.get(line as usize).copied()
+    }
+
     fn data_id(&self) -> usize {
         self.data_id
     }

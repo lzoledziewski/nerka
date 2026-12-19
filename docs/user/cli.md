@@ -120,7 +120,9 @@ whose lines' times go backward.
 | `filter --before DUR`, `--after DUR` | also every line within that time before / after each match (`30s`, `500ms`, `2m`), the matches marked `>`, `--` between windows apart: what led to an error, for a person or an agent ([around a condition](queries.md#around-a-condition-by-time)) |
 
 Instead of a pattern, `search` and `expand` take **pack picks**, and
-`search` then prints which query matched each line:
+`search` then prints which query matched each line. The picked queries'
+named groups and `signals:` values are signals in `-q`, as in a tab
+(`--pick eng.started --pick eng.stopped -q '@active == 1'`):
 
 | Option | |
 |---|---|
@@ -432,10 +434,10 @@ These apply to every command:
 | `--profile NAME` | read every text file with this [profile](formats.md#profiles) (a saved one, or `default`) |
 | `--profile 'NAME: CLAUSES'` | define a profile for the run, chosen by its rules before the saved ones (repeatable); one with neither `name` nor `first` is forced on every text file, as `--profile NAME` would |
 | `--offset FILE=OFFSET` | move a file's times (`trace.dlt=+3h`, `app.log=-0.250s`; the file as given or its name; repeatable) |
-| `--dlt-port PORT`, `--someip-port PORT`, `--syslog-port PORT` | UDP ports of these protocols in captures (repeatable; defaults 3490, 30490, 514) |
+| `--dlt-port PORT`, `--someip-port PORT`, `--syslog-port PORT` | ports of these protocols in captures: UDP destination and TCP server ports (repeatable; defaults 3490, 30490, 514; syslog: UDP only) |
 | `--protocol FILE` | a [protocol definition](protocol-definitions.md) (`.ksy`) |
-| `--protocol-port NAME=PORT` | a protocol's UDP port (short for `--route NAME:PORT`) |
-| `--route NAME:RULE` | which datagrams are a protocol's: a port or range, or conditions (`DLT:port=3490,src=10.0.0.0/8`; keys `port`, `sport`, `src`, `dst`, `vlan`) |
+| `--protocol-port NAME=PORT` | a protocol's port (short for `--route NAME:PORT`) |
+| `--route NAME:RULE` | which datagrams are a protocol's: a port or range, or conditions (`DLT:port=3490,src=10.0.0.0/8`, `DOIP:tcp=13400`, `GPTP:eth=0x88F7`; `LLCP:eth=llc,sap=0x42`; keys `port`, `udp`, `tcp`, `eth`, `sap`, `sport`, `src`, `dst`, `vlan`, `transport`) |
 | `--disable-protocol NAME` | don't read this protocol in captures |
 | `--fibex FILE` | FIBEX file for DLT non-verbose messages |
 | `--unpack-dir DIR` | where compressed MF4 data is unpacked (default: the per-user cache) |

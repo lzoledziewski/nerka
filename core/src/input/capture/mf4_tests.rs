@@ -246,6 +246,37 @@ fn ethernet_frames_in_vlsd_groups() {
     assert_eq!((f.line_count(), f.side_bytes()), (2, 0));
 }
 
+/// Frames that aren't IP, by their EtherType, as in a pcap: the MF4
+/// record gives no MAC addresses here, so `net.src` has none.
+#[test]
+fn ethernet_frames_of_other_ethertypes() {
+    use super::super::tests::{beacon, beacon_options};
+    let mut tagged = vec![0, 5, 0x88, 0xB5];
+    tagged.extend_from_slice(&beacon(2, 8));
+    let frames = vec![
+        (1_000_000, 1, 0x88B5, beacon(1, 7)),
+        (2_000_000, 1, 0x8100, tagged),
+        (3_000_000, 1, 0x0800, ip_dlt(1, "NAV", "ip too")),
+    ];
+    let (f, s) = from_bytes("t.mf4", x2e(true, &frames, false, usize::MAX), &beacon_options()).unwrap();
+    assert_eq!(f.line_count(), 3);
+    let field = |l, n: &str| {
+        let id = f.schema().iter().position(|d| d.name == n).unwrap();
+        f.field(l, id).map(|v| match v {
+            crate::FieldValue::Str(b) => String::from_utf8_lossy(&b).into_owned(),
+            crate::FieldValue::U64(n) => n.to_string(),
+            crate::FieldValue::F64(x) => x.to_string(),
+        })
+    };
+    assert_eq!(
+        [field(0, "node"), field(0, "net.transport"), field(0, "net.src")],
+        [Some("1".into()), Some("ETH".into()), None]
+    );
+    assert_eq!([field(1, "node"), field(1, "net.vlan")], [Some("2".into()), Some("5".into())]);
+    assert_eq!(field(2, "proto").as_deref(), Some("DLT"));
+    assert_eq!(s.net.eth, 2);
+}
+
 /// A sorted data group of DLT frames whose bytes are in an SD block (the
 /// record holds the offset), with the ECU id in the record.
 #[test]
@@ -409,11 +440,12 @@ fn compressed_files_are_unpacked_into_the_cache_once() {
     bytes[at..at + 6].copy_from_slice(b"SECOND");
     std::fs::write(&cached, bytes).unwrap();
     assert_eq!(text(&o), ["first", "SECOND"]);
-    // A changed file is unpacked again; over the limit, the older file goes.
+    // A changed file is unpacked again; over the limit (room for one), the
+    // older file goes.
     let f = std::fs::File::options().write(true).open(&log).unwrap();
     f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
     drop(f);
-    o.capture.unpack.limit = 1;
+    o.capture.unpack.limit = std::fs::metadata(&cached).unwrap().len();
     assert_eq!(text(&o), ["first", "second"]);
     let files: Vec<_> = std::fs::read_dir(&cache).unwrap().flatten().map(|e| e.path()).collect();
     assert_eq!(files.len(), 1, "{files:?}");

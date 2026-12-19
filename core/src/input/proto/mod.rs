@@ -95,6 +95,123 @@ pub trait Protocol: Send + Sync {
     fn uptime(&self, _msg: &[u8], _at: &Origin<'_>) -> Option<f64> {
         None
     }
+
+    /// Whether its messages can be read from a byte stream (TCP): their
+    /// header says how long they are ([`Self::frame_len`]).
+    fn streams(&self) -> bool {
+        false
+    }
+
+    /// Whether some of its messages are segments of larger ones
+    /// ([`Self::segment`]; SOME/IP-TP).
+    fn segmented(&self) -> bool {
+        false
+    }
+
+    /// Whether it can be read from Ethernet frames that aren't IP (by
+    /// their EtherType): definitions can; the native protocols are what a
+    /// UDP datagram or TCP stream carries.
+    fn frames(&self) -> bool {
+        false
+    }
+
+    /// The message at `msg[0]` as a segment of a larger one, if it is one.
+    fn segment<'m>(&self, _msg: &'m [u8]) -> Option<SegmentOf<'m>> {
+        None
+    }
+
+    /// The whole message from a segment's header ([`SegmentOf::head`])
+    /// and all the data, in order.
+    fn join(&self, _head: &[u8], _data: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// Whether its requests and their answers are paired
+    /// ([`Self::pair_role`]; docs/dev/tcp-and-diagnostics.md, pairing).
+    fn pairs(&self) -> bool {
+        false
+    }
+
+    /// The message's part in a request and its answers: none, or a
+    /// request or an answer, with the key a request and its answers share.
+    fn pair_role(&self, _msg: &[u8], _at: &Origin<'_>) -> Option<PairRole> {
+        None
+    }
+
+    /// In a byte stream: how long the message starting at `head[0]` is,
+    /// from as much of it as `head` holds (its header is enough). Whether
+    /// it is a message is [`Self::split`]'s to say, once it is whole.
+    fn frame_len(&self, _head: &[u8]) -> FrameLen {
+        FrameLen::NotMessage
+    }
+}
+
+/// A message's part in a request and its answers ([`Protocol::pair_role`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairRole {
+    /// What a request and its answers share (an ECU's address and the
+    /// service, say).
+    pub key: Vec<u8>,
+    /// None: a request.
+    pub answer: Option<Answer>,
+}
+
+/// An answer to a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    /// It ends the request (false: one of those before it, a pending one).
+    pub last: bool,
+    /// What it says of the request (`positive`, `negative`); none: the
+    /// request reads `answered`.
+    pub outcome: Option<String>,
+}
+
+/// The fields pairing adds to a source whose protocols pair
+/// ([`Protocol::pairs`]): on an answer, `rt` (ms since its request) and
+/// `pending` (on the last one: the answers before it); on a request,
+/// `answered` (its last answer's outcome, or `none`); `pair` on both: the
+/// other's line in its file, from 1.
+pub const PAIR_FIELDS: [FieldDef; 4] = [
+    FieldDef::new("rt", FieldKind::F64, false),
+    FieldDef::new("pending", FieldKind::U64, false),
+    FieldDef::new("answered", FieldKind::Name, false),
+    FieldDef::new("pair", FieldKind::U64, false),
+];
+
+/// What pairing found for one message.
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Paired {
+    /// The request's line (an answer), or its last answer's (a request).
+    partner: Option<LineNo>,
+    rt: Option<f64>,
+    pending: Option<u32>,
+    answered: Option<String>,
+}
+
+/// A segment of a message split over several ([`Protocol::segment`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegmentOf<'m> {
+    /// What the segments of one message share (from one sender).
+    pub key: u128,
+    /// Where its data goes in the message, in bytes.
+    pub offset: usize,
+    /// More segments follow.
+    pub more: bool,
+    pub data: &'m [u8],
+    /// The header the whole message is made with.
+    pub head: &'m [u8],
+}
+
+/// What [`Protocol::frame_len`] makes of the start of a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameLen {
+    /// The message is this many bytes long (it may go past `head`).
+    Len(usize),
+    /// More bytes are needed to tell: at least this many (more than
+    /// `head` holds).
+    Need(usize),
+    /// No message starts here.
+    NotMessage,
 }
 
 /// A protocol given at runtime (a definition, [`ksy`]) and its default
@@ -198,15 +315,70 @@ impl Framed {
     }
 }
 
-/// The fields a capture adds: where each message's UDP datagram came from
-/// and went to (no value for messages without one: MF4 `DLT_Frame`, or a
-/// sender past [`MAX_SENDERS`]). Not columns, and not in `raw`.
-pub const NET_FIELDS: [FieldDef; 5] = [
+/// What a protocol can be read from, for its rules: UDP datagrams always,
+/// TCP streams when its messages say their length ([`Protocol::streams`]),
+/// Ethernet frames that aren't IP for definitions ([`Protocol::frames`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reads {
+    pub tcp: bool,
+    pub eth: bool,
+}
+
+impl Reads {
+    pub fn of(p: &dyn Protocol) -> Reads {
+        Reads { tcp: p.streams(), eth: p.frames() }
+    }
+
+    /// `UDP, TCP, Ethernet`: what it reads.
+    pub fn names(&self) -> String {
+        let mut out = vec!["UDP"];
+        if self.tcp {
+            out.push("TCP");
+        }
+        if self.eth {
+            out.push("Ethernet");
+        }
+        out.join(", ")
+    }
+
+    /// Whether `rule` can match anything protocol `name` reads; if not,
+    /// why. A rule without a transport matches whichever it reads.
+    pub fn check(&self, name: &str, rule: &crate::input::capture::route::Match) -> Result<(), String> {
+        let only = if self.tcp || self.eth { String::new() } else { " only".to_owned() };
+        let reads = format!("{name} reads {}{only}", self.names());
+        if rule.ethertype.is_some() && !self.eth {
+            return Err(format!(
+                "{reads}: `{rule}` can't match (Ethernet frames that aren't IP are read by protocol definitions)"
+            ));
+        }
+        if rule.tcp == Some(true) && !self.tcp {
+            return Err(format!("{reads}: `{rule}` can't match (TCP needs messages that say their length)"));
+        }
+        Ok(())
+    }
+}
+
+/// The fields a capture adds: where each message's UDP datagram, TCP
+/// segment or Ethernet frame came from and went to (no value for messages
+/// without one: MF4 `DLT_Frame`, or a sender past [`MAX_SENDERS`]);
+/// `net.stream` only on TCP; on an Ethernet frame that isn't IP, the MAC
+/// addresses (when known) and `net.ethertype` (on an 802.3 frame its
+/// length, and `net.sap` its DSAP), no ports. Not columns, and
+/// not in `raw`.
+pub const NET_FIELDS: [FieldDef; 9] = [
     FieldDef::new("net.src", FieldKind::Str, false),
     FieldDef::new("net.dst", FieldKind::Str, false),
     FieldDef::new("net.sport", FieldKind::U64, false),
     FieldDef::new("net.port", FieldKind::U64, false),
     FieldDef::new("net.vlan", FieldKind::U64, false),
+    // UDP, TCP, ETH, or LLC (an 802.3 frame)
+    FieldDef::new("net.transport", FieldKind::Name, false),
+    // a TCP connection's number, as Wireshark's `tcp.stream`
+    FieldDef::new("net.stream", FieldKind::U64, false),
+    // an Ethernet frame's EtherType (not IP); an 802.3 frame's length
+    FieldDef::new("net.ethertype", FieldKind::U64, false),
+    // an 802.3 frame's DSAP
+    FieldDef::new("net.sap", FieldKind::U64, false),
 ];
 
 /// Where a capture's messages came from, by `Framed::origin`: an id below
@@ -220,8 +392,9 @@ pub struct Origins {
     /// Origins from `MAX_CHANNELS` on: a channel and an index into `senders`.
     pairs: Vec<(u16, u32)>,
     senders: Vec<crate::input::capture::route::Datagram>,
-    /// Each sender's source and destination address as text.
-    texts: Vec<[String; 2]>,
+    /// Each sender's source and destination address as text (a MAC
+    /// address not known: none).
+    texts: Vec<[Option<String>; 2]>,
 }
 
 impl Origins {
@@ -230,7 +403,11 @@ impl Origins {
         pairs: Vec<(u16, u32)>,
         senders: Vec<crate::input::capture::route::Datagram>,
     ) -> Origins {
-        let texts = senders.iter().map(|d| [addr_text(&d.src, d.v6), addr_text(&d.dst, d.v6)]).collect();
+        use crate::input::capture::route::mac_text;
+        let text = |d: &crate::input::capture::route::Datagram, a: &[u8; 16]| {
+            if d.ethertype != 0 { mac_text(a) } else { Some(addr_text(a, d.v6)) }
+        };
+        let texts = senders.iter().map(|d| [text(d, &d.src), text(d, &d.dst)]).collect();
         Origins { channels, pairs, senders, texts }
     }
 
@@ -253,7 +430,7 @@ impl Origins {
         self.channels.capacity() * 4
             + self.pairs.capacity() * 8
             + self.senders.capacity() * size_of::<crate::input::capture::route::Datagram>()
-            + self.texts.iter().map(|t| t[0].capacity() + t[1].capacity() + 48).sum::<usize>()
+            + self.texts.iter().flatten().map(|t| t.as_ref().map_or(0, String::capacity) + 24).sum::<usize>()
     }
 }
 
@@ -291,6 +468,8 @@ struct View {
     proto_field: FieldId,
     /// The id of the first of [`NET_FIELDS`], when the source has them.
     net: Option<FieldId>,
+    /// The id of the first of [`PAIR_FIELDS`], when a protocol pairs.
+    pair: Option<FieldId>,
     /// Per protocol, per field of the source: the protocol's own field id.
     fields: Vec<Vec<Option<FieldId>>>,
 }
@@ -317,6 +496,10 @@ impl View {
         if net {
             tail.extend(NET_FIELDS);
         }
+        let pairs = present.iter().any(|&p| protos[p].pairs());
+        if pairs {
+            tail.extend(PAIR_FIELDS);
+        }
         let parts: Vec<(String, &[FieldDef])> =
             present.iter().map(|&p| (qualifier(protos[p].name()), protos[p].schema())).collect();
         let map = SchemaMap::new(&lead, &parts, &tail);
@@ -329,7 +512,8 @@ impl View {
             std::iter::once(TIME).chain(protos[present[0]].columns().iter().cloned()).collect()
         };
         let proto_field = schema.iter().position(|d| d.name == PROTO_FIELD.name).expect("added above");
-        View { mixed, columns, schema, proto_field, net, fields }
+        let pair = pairs.then(|| schema.iter().position(|d| d.name == PAIR_FIELDS[0].name).expect("in the tail"));
+        View { mixed, columns, schema, proto_field, net, pair, fields }
     }
 }
 
@@ -357,6 +541,9 @@ pub struct Records {
     /// The protocols its messages are of, found once when it is read.
     present: Vec<ProtoId>,
     data_id: usize,
+    /// Requests and their answers, by line: found the first time a field
+    /// of [`PAIR_FIELDS`] is asked for.
+    pairs: std::sync::OnceLock<std::collections::HashMap<LineNo, Paired>>,
 }
 
 impl Records {
@@ -389,6 +576,7 @@ impl Records {
             about: Vec::new(),
             present: vec![0],
             data_id: new_data_id(),
+            pairs: std::sync::OnceLock::new(),
         }
     }
 
@@ -431,6 +619,7 @@ impl Records {
             about: Vec::new(),
             present,
             data_id,
+            pairs: std::sync::OnceLock::new(),
         }
     }
 
@@ -440,6 +629,7 @@ impl Records {
         if let Some(p) = self.protos.get_mut(id) {
             *p = proto;
         }
+        self.pairs = std::sync::OnceLock::new();
         self
     }
 
@@ -498,17 +688,96 @@ impl Records {
         self.present.iter().map(|&p| self.protos[p].name()).collect()
     }
 
+    /// Field `k` of [`PAIR_FIELDS`] for message `line`.
+    fn pair_field(&self, line: LineNo, k: usize) -> Option<FieldValue<'_>> {
+        let p = self.pairs.get_or_init(|| self.find_pairs()).get(&line)?;
+        Some(match k {
+            0 => FieldValue::F64(p.rt?),
+            1 => FieldValue::U64(p.pending?.into()),
+            2 => FieldValue::Str(p.answered.as_ref()?.as_bytes().into()),
+            _ => FieldValue::U64(p.partner? + 1),
+        })
+    }
+
+    /// Requests and their answers, in the order of the lines: a request
+    /// waits for answers with its key until its last one; another request
+    /// with the same key before then replaces it (the first reads
+    /// `answered == none`).
+    fn find_pairs(&self) -> std::collections::HashMap<LineNo, Paired> {
+        use std::collections::HashMap;
+        let mut out: HashMap<LineNo, Paired> = HashMap::new();
+        if !self.present.iter().any(|&p| self.protos[p].pairs()) {
+            return out;
+        }
+        // (protocol, key) → (the request's line, its time in µs, answers so far)
+        let mut open: HashMap<(ProtoId, Vec<u8>), (LineNo, i64, u32)> = HashMap::new();
+        for line in 0..self.line_count() {
+            let Some((p, msg, at)) = self.msg(line) else { continue };
+            let proto = &self.protos[p];
+            if !proto.pairs() {
+                continue;
+            }
+            let Some(role) = proto.pair_role(msg, &at) else { continue };
+            // In µs: seconds since 1970 as an f64 blur the milliseconds.
+            let t = i64::from(at.secs) * 1_000_000 + i64::from(at.usecs);
+            match role.answer {
+                None => {
+                    if let Some((old, ..)) = open.insert((p, role.key), (line, t, 0)) {
+                        out.entry(old).or_default().answered = Some("none".into());
+                    }
+                }
+                Some(a) => {
+                    let key = (p, role.key);
+                    let Some(o) = open.get_mut(&key) else { continue };
+                    let (request, asked, before) = *o;
+                    let e = out.entry(line).or_default();
+                    e.partner = Some(request);
+                    e.rt = Some((t - asked) as f64 / 1000.0);
+                    if a.last {
+                        e.pending = Some(before);
+                        open.remove(&key);
+                        let r = out.entry(request).or_default();
+                        r.partner = Some(line);
+                        r.answered = Some(a.outcome.unwrap_or_else(|| "answered".into()));
+                    } else {
+                        o.2 += 1;
+                    }
+                }
+            }
+        }
+        for (line, ..) in open.into_values() {
+            out.entry(line).or_default().answered = Some("none".into());
+        }
+        out
+    }
+
     /// Field `k` of [`NET_FIELDS`] for message `line`.
     fn net_field(&self, line: LineNo, k: usize) -> Option<FieldValue<'_>> {
         let Index::Framed { msgs, .. } = &self.index else { return None };
         let s = self.origins.sender(msgs.get(usize::try_from(line).ok()?)?.origin())?;
         let d = self.origins.senders.get(s)?;
+        let eth = d.ethertype != 0;
+        let llc = d.is_llc();
         Some(match k {
-            0 => FieldValue::Str(self.origins.texts[s][0].as_bytes().into()),
-            1 => FieldValue::Str(self.origins.texts[s][1].as_bytes().into()),
-            2 => FieldValue::U64(d.src_port.into()),
-            3 => FieldValue::U64(d.dst_port.into()),
-            _ if d.vlan[0] != 0 => FieldValue::U64(d.vlan[0].into()),
+            0 | 1 => FieldValue::Str(self.origins.texts[s][k].as_deref()?.as_bytes().into()),
+            2 if !eth => FieldValue::U64(d.src_port.into()),
+            3 if !eth => FieldValue::U64(d.dst_port.into()),
+            4 if d.vlan[0] != 0 => FieldValue::U64(d.vlan[0].into()),
+            5 => FieldValue::Str(
+                if llc {
+                    b"LLC".as_slice()
+                } else if eth {
+                    b"ETH".as_slice()
+                } else if d.tcp {
+                    b"TCP".as_slice()
+                } else {
+                    b"UDP".as_slice()
+                }
+                .into(),
+            ),
+            6 if d.tcp => FieldValue::U64(d.stream.into()),
+            7 if eth => FieldValue::U64(d.ethertype.into()),
+            8 if llc => FieldValue::U64(d.sap.into()),
             _ => return None,
         })
     }
@@ -698,6 +967,11 @@ impl LogSource for Records {
         {
             return self.net_field(line, id - first);
         }
+        if let Some(first) = self.view.pair
+            && (first..first + PAIR_FIELDS.len()).contains(&id)
+        {
+            return self.pair_field(line, id - first);
+        }
         let own = (*self.view.fields.get(p)?.get(id)?)?;
         proto.field(msg, &at, own)
     }
@@ -705,6 +979,11 @@ impl LogSource for Records {
     fn supplied_level(&self, line: LineNo) -> Option<Option<Level>> {
         let (p, msg, at) = self.msg(line)?;
         Some(self.protos[p].level(msg, &at))
+    }
+
+    fn paired(&self, line: LineNo) -> Option<LineNo> {
+        self.view.pair?;
+        self.pairs.get_or_init(|| self.find_pairs()).get(&line)?.partner
     }
 
     fn time(&self, line: LineNo) -> Option<f64> {

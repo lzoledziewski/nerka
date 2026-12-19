@@ -56,6 +56,8 @@ mkdir -p "$DIR"
 [ -f "$DIR/big.log" ] || "$EX/gen_log" "$DIR/big.log" "$MIB" >&2
 [ -f "$DIR/big.dlt" ] || "$EX/gen_dlt" "$DIR/big.dlt" "$MIB" >&2
 [ -f "$DIR/big.pcap" ] || "$EX/dlt_to_pcap" "$DIR/big.dlt" "$DIR/big.pcap" >&2
+# The same DLT as a daemon's TCP stream (1460-byte segments).
+[ -f "$DIR/big_tcp.pcap" ] || "$EX/dlt_to_pcap" "$DIR/big.dlt" "$DIR/big_tcp.pcap" --tcp >&2
 
 # file<TAB>kind<TAB>pattern-or-query
 CASES=$(cat <<'EOF'
@@ -69,6 +71,7 @@ big.dlt	filter	ecu == ECU1
 big.dlt	filter	level >= ERROR AND raw ~ /timeout/
 big.dlt	filter	raw ~ /timeout/
 big.pcap	filter	apid == NAV AND level >= WARN
+big_tcp.pcap	filter	apid == NAV AND level >= WARN
 EOF
 )
 

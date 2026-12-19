@@ -51,6 +51,9 @@ struct Draft {
     name: String,
     kind: SignalKind,
     group: String,
+    /// An advanced value in place of the group's capture (`value(EXPR)`).
+    advanced: bool,
+    value: String,
     query: String,
     /// The lifecycle it resets with (empty: none) and its default.
     per: String,
@@ -178,6 +181,8 @@ impl Default for Draft {
             name: String::new(),
             kind: SignalKind::Num,
             group: String::new(),
+            advanced: false,
+            value: String::new(),
             query: String::new(),
             per: String::new(),
             default: String::new(),
@@ -197,7 +202,9 @@ impl Draft {
             name: d.name().to_owned(),
             kind: d.kind(),
             group: if d.group() == d.name() { String::new() } else { d.group().to_owned() },
-            query: d.query().source().to_owned(),
+            advanced: d.value_source().is_some(),
+            value: d.value_source().unwrap_or_default().to_owned(),
+            query: d.query_text().to_owned(),
             per: d.per().unwrap_or_default().to_owned(),
             default: d.default_value().map(|v| v.to_string()).unwrap_or_default(),
             ..Draft::default()
@@ -212,9 +219,12 @@ impl Draft {
         let group = (!self.group.trim().is_empty()).then_some(self.group.as_str());
         let per = (!self.per.trim().is_empty()).then_some(self.per.as_str());
         let default = (!self.default.trim().is_empty()).then_some(self.default.as_str());
-        SignalDef::new(&self.name, self.kind, &self.query, group)
-            .and_then(|d| d.with_per(per).with_default(default))
-            .map_err(|e| e.to_string())
+        let def = if self.advanced {
+            SignalDef::computed(&self.name, Some(self.kind), &self.query, &self.value)
+        } else {
+            SignalDef::new(&self.name, self.kind, &self.query, group)
+        };
+        def.and_then(|d| d.with_per(per).with_default(default)).map_err(|e| e.to_string())
     }
 }
 
@@ -243,6 +253,9 @@ pub struct Output {
     pub default: Option<(String, String)>,
     /// Write this query signal's options into its packs ("Save to pack").
     pub save_to_pack: Option<String>,
+    /// Open this picked query (as shown) for editing: one that feeds a
+    /// signal its value (the Library's editor for a library query).
+    pub edit_query: Option<String>,
     /// Drop the options this tab chose for a signal: the pack's again.
     pub reset_options: Option<String>,
     /// An agent's signal the user keeps: saved, theirs from now on.
@@ -442,7 +455,16 @@ pub fn signals_panel(ui: &mut egui::Ui, st: &mut SignalsUi, input: Input<'_>) ->
                     } else if let Some(c) = d.check_name() {
                         check_hover(c, d)
                     } else {
-                        let mut h = format!("group: {}\n{}", d.group(), d.query().source());
+                        let mut h = match d.value_source() {
+                            Some(v) if d.query_text().is_empty() => {
+                                format!("value: {v}\nOn every event of a signal it reads; a filter can't use it")
+                            }
+                            Some(v) => format!("value: {v}\n{}", d.query_text()),
+                            None => format!("group: {}\n{}", d.group(), d.query().source()),
+                        };
+                        if let Some(why) = d.value_error() {
+                            h += &format!("\n{why}");
+                        }
                         if let Some(p) = d.per() {
                             h += &format!("\nResets at each new lifecycle '{p}'");
                             if !d.is_linked() {
@@ -651,11 +673,38 @@ pub fn signals_panel(ui: &mut egui::Ui, st: &mut SignalsUi, input: Input<'_>) ->
                                 1 => "query".to_owned(),
                                 k => format!("query ← {k}"),
                             };
-                            ui.weak(from).on_hover_text(format!(
-                                "From the named group (?<{}>…) of: {}\nIt goes away with the query. {in_pack}",
-                                d.group(),
-                                d.queries().join(", "),
-                            ));
+                            let values = d.query_values();
+                            if values.is_empty() {
+                                ui.weak(from).on_hover_text(format!(
+                                    "From the named group (?<{}>…) of: {}\nIt goes away with the query. {in_pack}",
+                                    d.group(),
+                                    d.queries().join(", "),
+                                ));
+                            } else {
+                                // Each query's value, edited in the Library (owner).
+                                ui.menu_button(RichText::new(format!("{from} ƒ")).weak(), |ui| {
+                                    ui.weak("Each query gives its value; edit it in the Library:");
+                                    for (q, v) in &values {
+                                        let v = v.map_or("its capture".to_owned(), |v| format!("value({v})"));
+                                        if ui.button(format!("{q}: {v}")).clicked() {
+                                            out.edit_query = Some((*q).to_owned());
+                                            ui.close();
+                                        }
+                                    }
+                                    ui.weak(format!(
+                                        "A line several match takes the first one's. Kind, lifecycle, default: \
+                                         the signal's (⚙). {in_pack}"
+                                    ));
+                                });
+                            }
+                            let several = d.overlaps(file);
+                            if several > 0 {
+                                ui.colored_label(ui.visuals().warn_fg_color, "⚠").on_hover_text(format!(
+                                    "{several} lines match more than one of its queries: the first one's value \
+                                     counts there ({})",
+                                    d.queries().join(" before ")
+                                ));
+                            }
                             options_menu(ui, st, d, &lifecycles, &mut out);
                             if let Some(list) = conflicts.get(d.name()) {
                                 let lines: Vec<String> =
@@ -810,13 +859,34 @@ pub fn signals_panel(ui: &mut egui::Ui, st: &mut SignalsUi, input: Input<'_>) ->
                 );
                             });
                             ui.end_row();
-                            ui.label("Group");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut d.group)
-                                    .hint_text("same as the name")
-                                    .desired_width(f32::INFINITY),
-                            )
-                            .on_hover_text("The named regex group (?<group>…) the value is taken from");
+                            ui.label("");
+                            ui.checkbox(&mut d.advanced, "Advanced: a value worked out on the line").on_hover_text(
+                                "In place of a group's capture: a constant, the line's groups ($g), other signals' \
+                                 states (@x) and their arithmetic and comparisons (1 or 0)",
+                            );
+                            ui.end_row();
+                            if d.advanced {
+                                ui.label("Value");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut d.value)
+                                        .code_editor()
+                                        .hint_text("$s == started")
+                                        .desired_width(f32::INFINITY),
+                                )
+                                .on_hover_text(
+                                    "Numbers, 'text' or a word, $group, @signal (its state on the line; this \
+                                     signal's own: before the line, @n + 1 counts), @x.elapsed, + - * /, == != < \
+                                     <= > >=, and or not (1 or 0), has($group)",
+                                );
+                            } else {
+                                ui.label("Group");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut d.group)
+                                        .hint_text("same as the name")
+                                        .desired_width(f32::INFINITY),
+                                )
+                                .on_hover_text("The named regex group (?<group>…) the value is taken from");
+                            }
                             ui.end_row();
                             ui.label("Per");
                             let shown = if d.per.is_empty() { "(no lifecycle)".to_owned() } else { d.per.clone() };
@@ -858,7 +928,12 @@ pub fn signals_panel(ui: &mut egui::Ui, st: &mut SignalsUi, input: Input<'_>) ->
                             );
                             ui.end_row();
                         });
-                        ui.label("Query (NFD); a row carries the value when it matches:");
+                        ui.label(if d.advanced {
+                            "Query (NFD); the value is worked out on each row it matches. Empty: on every event \
+                             of a signal the value reads (a filter can't use it then):"
+                        } else {
+                            "Query (NFD); a row carries the value when it matches:"
+                        });
                         ui.add(
                             egui::TextEdit::multiline(&mut d.query)
                                 .code_editor()
@@ -1752,6 +1827,9 @@ mod tests {
             "lifecycle up: reset @up tolerance 500ms",
             r"ota(s):enum:per(ecu1):default(idle)=/OTA state=(?<s>\w+)/",
             r"n:num:default(0)=/n=(?<n>\d+)/",
+            r"starts:num:per(ecu1):default(0):value(@starts + 1)=/engine started/",
+            r"active:num:value($s == started)=/engine (?<s>started|stopped)/",
+            r"gap:num:value(@t_rx - @t_tx)=",
         ] {
             let d = SignalDef::parse_spec(spec).unwrap();
             assert_eq!(Draft::of(&d).build().unwrap().spec(), d.spec(), "{spec}");

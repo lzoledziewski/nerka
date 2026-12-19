@@ -2,6 +2,9 @@ expr    := or
 or      := and ( ("OR" | "||") and )*
 and     := unary ( ("AND" | "&&") unary )*
 unary   := ("NOT" | "!") unary | primary
+                                      -- nested at most 128 deep
+                                         (parentheses, NOT, first,
+                                         windows)
 primary := "(" expr ")"
          | REGEX                      -- shorthand for  raw ~ REGEX
          | STRING                     -- shorthand for  raw contains STRING
@@ -12,11 +15,22 @@ primary := "(" expr ")"
          | "outside"                  -- a row outside every record (records
                                          with start= / end=: NOT outside)
          | WINDOW "(" DUR "," [ DUR "," ] expr ")"
+         | first "(" expr [ "," LIFECYCLE ] ")"
+                                      -- the first line expr keeps in each
+                                         file of the view, or in each run
+                                         of LIFECYCLE (its name, or @name;
+                                         lines before its first run are in
+                                         none): first(/SW version/, ecu1)
 WINDOW  := before | after | around    -- around takes two DURs: before
-                                         and after the line, either one
+         | window                        and after the line, either one
                                          negative for a window apart from
                                          it (around(10s, -5s, X): 10 s to
-                                         5 s before)
+                                         5 s before); window takes two
+                                         offsets from the line, from and
+                                         to, before it negative
+                                         (window(-10s, -5s, X): 10 s to
+                                         5 s before; window(-30s, 0, X) is
+                                         before(30s, X))
 DUR     := NUMBER [ ms | s | m | h ]  -- default seconds
 FIELD   := raw | level | WORD         -- WORD: a field the source supplies
 SIGNAL  := "@" NAME [ "." VIEW ]      -- a signal the tab defines

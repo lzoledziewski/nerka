@@ -69,16 +69,18 @@ struct Cli {
     /// counts.
     #[arg(long = "no-saved", global = true)]
     no_saved: bool,
-    /// UDP destination port that carries DLT in captures (pcap, pcapng,
-    /// MF4; repeatable). Default: as saved in nerka-gui's Settings, else 3490.
+    /// Port that carries DLT in captures (pcap, pcapng, MF4; repeatable): a
+    /// UDP destination port, a TCP server port. Default: as saved in
+    /// nerka-gui's Settings, else 3490.
     #[arg(long = "dlt-port", global = true, value_name = "PORT")]
     dlt_port: Vec<u16>,
-    /// UDP destination port that carries SOME/IP in captures (repeatable).
+    /// Port that carries SOME/IP in captures, UDP or TCP (repeatable).
     /// Default: as saved, else 30490 (service discovery); services use ports
     /// of their own.
     #[arg(long = "someip-port", global = true, value_name = "PORT")]
     someip_port: Vec<u16>,
-    /// UDP destination port that carries syslog in captures (repeatable).
+    /// UDP destination port that carries syslog in captures (repeatable;
+    /// syslog isn't read from TCP).
     /// Default: as saved, else 514.
     #[arg(long = "syslog-port", global = true, value_name = "PORT")]
     syslog_port: Vec<u16>,
@@ -87,15 +89,18 @@ struct Cli {
     /// ports with --protocol-port. See docs/user/protocol-definitions.md.
     #[arg(long, global = true, value_name = "FILE")]
     protocol: Vec<PathBuf>,
-    /// UDP destination port of a protocol, by its name (repeatable):
+    /// Port of a protocol, UDP or TCP, by its name (repeatable):
     /// NAME=PORT, e.g. 'MYPROTO=40000'; short for --route NAME:PORT.
     #[arg(long = "protocol-port", global = true, value_name = "NAME=PORT")]
     protocol_port: Vec<String>,
     /// Which datagrams in captures are a protocol's (repeatable): NAME:RULE,
     /// a rule being a port or range, or conditions on what matters, e.g.
-    /// 'DLT:port=3490,src=10.0.0.0/8' or 'MYPROTO:port=40000,vlan=5' (keys
-    /// port, sport, src, dst, vlan; `*`: every datagram). A protocol given
-    /// rules here uses only these; the most specific rule wins.
+    /// 'DLT:port=3490,src=10.0.0.0/8', 'MYPROTO:udp=40000,vlan=5' or
+    /// 'GPTP:eth=0x88F7' (keys port, udp, tcp, eth, sap, sport, src, dst,
+    /// vlan, transport=udp|tcp; `*`: every datagram; on TCP, port is the
+    /// server's; eth= an Ethernet frame's EtherType, or llc for 802.3
+    /// frames, sap= their DSAP; src / dst then MAC addresses). A protocol given rules here uses only these; the most
+    /// specific rule wins.
     #[arg(long, global = true, value_name = "NAME:RULE")]
     route: Vec<String>,
     /// Don't read this protocol in captures (repeatable): DLT, SOMEIP,
@@ -685,6 +690,9 @@ struct Run {
     given: Vec<String>,
     /// The `--check` specs.
     checks: Vec<String>,
+    /// The library queries a command picked (`search --pick`): their named
+    /// groups and `signals:` values are signals, as in a tab.
+    picked: std::cell::RefCell<Vec<open::Picked>>,
 }
 
 fn run() -> Result<()> {

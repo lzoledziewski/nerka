@@ -4,7 +4,7 @@ Companion to `nerka_architecture_implementation_spec_v_0.md`. This records
 what the scaffold implements, the decisions taken on the spec's open
 questions, where it deliberately deviates, and what comes next.
 
-Date: 2026-10-17 (layout and roadmap updated 2026-10-22)
+Date: 2026-10-17 (layout and roadmap updated)
 
 ---
 
@@ -23,7 +23,7 @@ From the README and spec, ranked by what shapes the architecture:
 
 ## 2. UI framework
 
-**egui / eframe** (owner, 2026-11-11: settled, the frontend stays egui).
+**egui / eframe** (owner: settled, the frontend stays egui).
 It paints only the visible rows, straight from the memory map, with no IPC
 or serialization in between; it is one native binary, and it compiles to
 WebAssembly for a later browser UI. The spec's rules still hold: the UI does
@@ -90,7 +90,7 @@ query references them. `level` comes from a hand-rolled scanner that looks
 for upper-case level tokens in the first 160 bytes. It replaced a regex and
 made level-only queries 5× faster.
 
-Since 2026-10-18 sources can supply **typed fields** and levels themselves
+Sources can supply **typed fields** and levels themselves
 (`LogSource::schema` / `field` / `supplied_level`; DLT supplies `ecu`,
 `apid`, `ctid`, … and the header level). The parser accepts any field name;
 `Query::bind` resolves it against the source's schema and reports unknown
@@ -172,18 +172,18 @@ nerka/
 **Phase 1 — MVP (spec §7), done in this scaffold:** open file, line
 indexing, regex and DSL filtering, highlighting, bookmarks with notes, CLI.
 
-**Phase 1.5 — klogg parity** (owner is happy with the base as of 2026-10-18; remaining items are on hold)
+**Phase 1.5 — klogg parity** (the base is accepted by the owner; remaining items are on hold)
 - Follow/tail mode: remap on growth and extend the index incrementally.
 - Highlight rules and saved filters: **done differently** — query packs with colours, line colours per selected query, and presets (`search-manager.md`), instead of klogg's lists.
 - Encoding detection (UTF-16, Latin-1).
 - Block-compressed index (§3).
 - Selection and copy of ranges; search history: **done**.
-- Rotated logs (`app.log`, `app.log.1`, …) presented as one source: several files can be opened as one view, one after another (2026-10-20); recognising rotation by name isn't done.
+- Rotated logs (`app.log`, `app.log.1`, …) presented as one source: several files can be opened as one view, one after another; recognising rotation by name isn't done.
 
 **Phase 2 — formats, normalization & signals** (design: `sources-and-signals.md`)
-- DLT from `.dlt` files: **done** (2026-10-18), shown as a table.
-- DLT from pcap / pcapng and MF4: **done** (2026-10-20, own readers).
-- Signals: **done** (2026-10-24): per-tab signals from explicit regex captures, events and states (`@x`, `@x.event`, `@x.changed`) in NFD (`core/src/signal.rs`), time as a signal (`core/src/time.rs`, DLT `@time`), the plot (`ui/src/plot.rs`). FIBEX for DLT non-verbose messages: **done** (2026-10-24, `core/src/input/dlt/fibex.rs`). Next: hits on the plot, typed FIBEX arguments as signals, the `nerka-db` format.
+- DLT from `.dlt` files: **done**, shown as a table.
+- DLT from pcap / pcapng and MF4: **done** (own readers).
+- Signals: **done**: per-tab signals from explicit regex captures, events and states (`@x`, `@x.event`, `@x.changed`) in NFD (`core/src/signal.rs`), time as a signal (`core/src/time.rs`, DLT `@time`), the plot (`ui/src/plot.rs`). FIBEX for DLT non-verbose messages: **done** (`core/src/input/dlt/fibex.rs`). Next: hits on the plot, typed FIBEX arguments as signals, the `nerka-db` format.
 - `timestamp` / `service` fields, with time-range filters (`timestamp >= 10:42:00`).
 - stdin source (`tail -f x | nerka-gui -`).
 

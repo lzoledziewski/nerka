@@ -453,6 +453,11 @@ impl LogSource for Concat {
         self.parts[k].file_line(l)
     }
 
+    fn paired(&self, line: LineNo) -> Option<LineNo> {
+        let (k, l) = self.locate(line)?;
+        Some(self.starts[k] + self.parts[k].paired(l)?)
+    }
+
     fn line_in_file(&self, line: LineNo) -> LineNo {
         match self.locate(line) {
             Some((k, l)) => self.parts[k].line_in_file(l),
@@ -588,6 +593,10 @@ impl LogSource for View<'_> {
 
     fn file_line(&self, line: LineNo) -> Option<LineNo> {
         self.whole.parts[self.k].file_line(line)
+    }
+
+    fn paired(&self, line: LineNo) -> Option<LineNo> {
+        self.whole.parts[self.k].paired(line)
     }
 
     fn line_in_file(&self, line: LineNo) -> LineNo {

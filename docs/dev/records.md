@@ -1,6 +1,6 @@
 # Records: where they end, lines outside them, numbers, matches
 
-Status: **built** (2026-11-25, all five questions answered below), for 0.3.0. Re-evaluated
+Status: **built** (all five questions answered below), for 0.3.0. Re-evaluated
 from the user's and the agents' side after the evaluation rounds
 (`ai-evaluation.md`); the owner: "I liked the original version for one
 use case … it might be my bias … spend more time on this point".
@@ -86,7 +86,7 @@ start=/RE/ outside=rows         what to do with lines outside every record (belo
   explicitly.
 - Each row gets the field **`outside`** (true for a row outside every
   record), so `NOT outside` hides them, reversibly: counts, search and
-  bookmarks still see them (owner, 2026-11-25: the field only, no
+  bookmarks still see them (owner: the field only, no
   `outside=drop`).
 - `nerka open` / `summary` say what a split did: records, rows outside
   them, and for `one`: "the first record (lines 1–412) starts before the
@@ -112,7 +112,7 @@ start=/RE/ outside=rows         what to do with lines outside every record (belo
 - JSON gives `"match_line"`: the file line of the first matching line, so
   an agent bookmarks the line that matters, not the header.
 
-### Later, if a log needs it (owner, 2026-11-25: `cont=` later)
+### Later, if a log needs it (owner: `cont=` later)
 
 - `cont=/RE/`: only lines matching join the record above (Filebeat's
   multiline). It mirrors `start=` (`cont=/^\s/` is `start=/^\S/`, the
@@ -129,7 +129,7 @@ start=/RE/ outside=rows         what to do with lines outside every record (belo
 - **Core:** `input/records.rs`: `RecordSplit::Start { start, end,
   outside }` (and `End`), the split's walk (start, end, outside runs);
   the `outside` field beside a JSON record's keys; `LogSource` rows
-  numbered by file line for display (`line_in_file`, built 2026-11-25, is
+  numbered by file line for display (`line_in_file`, built, is
   the mapping); `agent.rs` line objects (`line` = file line, `lines`,
   `match_line`; `first_line` gone).
 - **Window:** Records…: *starts at*, *ends at (optional)*, *lines
@@ -152,13 +152,13 @@ start=/RE/ outside=rows         what to do with lines outside every record (belo
 
 ## Questions for the owner
 
-1. ~~The head default~~ **Answered (owner, 2026-11-25): yes**, one record
+1. ~~The head default~~ **Answered (owner): yes**, one record
    for `start=` alone, rows with `end=`.
-2. ~~`drop`~~ **Answered (owner, 2026-11-25): the field only**: no
+2. ~~`drop`~~ **Answered (owner): the field only**: no
    `outside=drop`; `NOT outside` hides those lines, reversibly.
-3. ~~Numbering by file line~~ **Answered (owner, 2026-11-25): in 0.3.0**
+3. ~~Numbering by file line~~ **Answered (owner): in 0.3.0**
    (the agents' `line` is a contract once released).
-4. ~~The matching line~~ **Answered (owner, 2026-11-25): the first match
+4. ~~The matching line~~ **Answered (owner): the first match
    and the count of the others** (`(+2 more matches)`; unfolding or the
    search pane lists them all); JSON `match_line` and `matches`.
-5. ~~`cont=`~~ **Answered (owner, 2026-11-25): later.** Added when a real log needs a negation `start=` can't say.
+5. ~~`cont=`~~ **Answered (owner): later.** Added when a real log needs a negation `start=` can't say.

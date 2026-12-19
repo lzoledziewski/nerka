@@ -1,15 +1,15 @@
 # Patterns in the GUI (design; core configuration and α1 built)
 
-Status: **settled** with the owner (2026-11-23). Built: the engine and the
+Status: **settled** with the owner. Built: the engine and the
 CLI (`core/src/pattern.rs`, `nerka patterns`, `nerka compare`); round 1
-below, the core configuration (2026-11-24: `core/src/pattern/config.rs`,
+below, the core configuration (`core/src/pattern/config.rs`,
 the `patterns` file and bundle kind, `--pattern-config` / `--set` /
 `--rule`; user guide `docs/user/cli.md#the-pattern-configuration`); and
-α1, the Patterns window (2026-11-24: `ui/src/patterns.rs`; user guide
+α1, the Patterns window (`ui/src/patterns.rs`; user guide
 `docs/user/gui.md#patterns`). Not built: α2 (Compare, tuning pane) and
 α3.
 
-## What the owner asked for (2026-11-23)
+## What the owner asked for
 
 - Patterns in the GUI, with **comparing lifecycles**.
 - A **development pane** to tune the algorithm **without a rebuild**: it
@@ -18,11 +18,11 @@ the `patterns` file and bundle kind, `--pattern-config` / `--set` /
 - **Rules**, simple and scoped by `ecu` / `apid` / `ctid` or a wildcard:
   e.g. a keyword that must never become a slot, the most slots a pattern
   may have, and whatever else can be tuned.
-- **Not on by itself (owner, 2026-11-23):** patterns are not enabled or
+- **Not on by itself (owner):** patterns are not enabled or
   computed automatically for now; they run only when asked (▶ Run).
-- **Compare chooses its content (owner, 2026-11-23):** the lines compared
+- **Compare chooses its content (owner):** the lines compared
   can be narrowed to what matters, and unwanted content ignored.
-- **A message's only word is never a slot, tunable (owner, 2026-11-25):**
+- **A message's only word is never a slot, tunable (owner):**
   from the AI evaluation: in a daemon's own log, function traces
   (`[ <*>]~DLT~ <*>~INFO ~dlt_message_init()`, ~20 functions) were one
   pattern of a third of the log. The setting `lone-word` (on by default;
@@ -40,7 +40,7 @@ the `patterns` file and bundle kind, `--pattern-config` / `--set` /
   `LOG: radar: OK` / `LOG: imu: OFFLINE` is now two patterns, not one of
   two slots. 1 GiB: patterns identical, time unchanged (text ~620 →
   ~635 ms, noise; DLT payloads have no level check).
-- **Compare shows what it compared (owner, 2026-11-25):** besides new,
+- **Compare shows what it compared (owner):** besides new,
   gone and changed, what is in both and didn't change (**Same**: scoring
   under the minimum), to confirm the same behaviour on both sides; and
   patterns without their values, or values only. Built: `Listed` /
@@ -60,7 +60,7 @@ put in a bug report.
 
 ## The configuration
 
-One global file (owner, 2026-11-23; not per pack), a saved kind like
+One global file (owner; not per pack), a saved kind like
 checks and signals: spec lines in
 `%APPDATA%\nerka\patterns` (Linux `~/.config/nerka/patterns`), one setting
 or rule a line, `#` comments, unknown keys an error with their line. A new
@@ -88,7 +88,7 @@ ctid == TCP: no-merge                  # stage 1 only here
 *: header INFO: WARN: ERROR:               # known header words, not detected
 ```
 
-**Scope (owner, 2026-11-23: what the engine groups by, and persistent):**
+**Scope (owner: what the engine groups by, and persistent):**
 the fields the engine keeps lines apart by, its context: for DLT `ecu`,
 `apid`, `ctid`, `type` and `mode` (the short text fields; not the payload
 or the numbers), for a text file with a profile its text fields; `==` with
@@ -101,7 +101,7 @@ configuration (a rule made in the pane too), never only for the session.
 
 | Action | Effect |
 |---|---|
-| `keep WORD…` | strict (owner, 2026-11-23): the word is never in a slot, neither `<*>` nor a state's value: a line differing there starts its own template, and a merge putting it in a slot is refused (`keep undervoltage`: `undervoltage <*> mV` a pattern of its own, not a value of `{voltage=\|undervoltage} <*> mV`) |
+| `keep WORD…` | strict (owner): the word is never in a slot, neither `<*>` nor a state's value: a line differing there starts its own template, and a merge putting it in a slot is refused (`keep undervoltage`: `undervoltage <*> mV` a pattern of its own, not a value of `{voltage=\|undervoltage} <*> mV`) |
 | `value /REGEX/` | tokens matching it are values (`<*>`), like those holding a digit |
 | `literal /REGEX/` | tokens matching it are never values, though they hold a digit (`ECU1`, `v2`) |
 | `max-slots N` | a pattern there has N slots at most; a merge making more is refused |
@@ -110,20 +110,20 @@ configuration (a rule made in the pane too), never only for the session.
 | `no-merge` | stage 2 doesn't merge templates there |
 | `ignore` | lines there are left out of patterns and compares (`apid == GPS: ignore`; `*: ignore /heartbeat/` for messages matching) |
 | `set KEY VALUE` | a setting for that scope only (`ctid == TCP: set similarity 0.7`) |
-| `prefix /REGEX/` | (owner, 2026-11-26) what it matches at a message's start isn't the message (a time and a UART before each text line); its named groups are fields of the line, as `apid`: a tuning rule for any source, not a profile's fields (profiles stay without fields, 2026-11-11) |
+| `prefix /REGEX/` | (owner) what it matches at a message's start isn't the message (a time and a UART before each text line); its named groups are fields of the line, as `apid`: a tuning rule for any source, not a profile's fields (profiles stay without fields) |
 
 Rules are read top to bottom. Of those setting one thing (`max-slots`,
 `no-merge`, `prefix`, each setting of `set`) the first that applies counts;
 the others add up (two `keep` rules keep both words).
 
-`prefix` as built (2026-11-26): the source's fields choose the rule; the
+`prefix` as built: the source's fields choose the rule; the
 matched text is cut before tokenising, its groups and the rule that cut
 (a hidden field) join the context, so cut and uncut lines never share a
 pattern, and later rules can be scoped by a group (`ignore` sees the cut
 message). A pattern's query puts the regex back, anchored, each group of
 one value pinned to it (groups aren't NFD fields).
 
-As built (2026-11-24): `keep` and `apart` words never become or join a
+As built: `keep` and `apart` words never become or join a
 wildcard in stage 1 (a token holding one), and stage 2 refuses a merge
 putting a `keep` word in a slot or two items of an `apart` in one;
 `max-slots` holds in both stages. `value` and `literal` act where a token
@@ -136,7 +136,7 @@ apart by two new slots, a long side, or a rule.
 ## The Patterns pane
 
 **🧩 Patterns** in the top bar (as ✔ Checks) opens, per tab, a **window of
-its own** (owner, 2026-11-23: for now), titled like the plot window
+its own** (owner: for now), titled like the plot window
 (`<window name> · Patterns · <file> — nerka`). Docking may come later.
 
 ```
@@ -153,7 +153,7 @@ its own** (owner, 2026-11-23: for now), titled like the plot window
 └───────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Off until asked (owner, 2026-11-23):** nothing is computed when a file
+- **Off until asked (owner):** nothing is computed when a file
   opens or the pane is shown; only **▶ Run** runs it (no Auto, unlike
   checks), as a cancellable job with progress. The result stays until the
   next run, marked "out of date" when the file, the lines chosen or the
@@ -187,7 +187,7 @@ A: [Lifecycle ecu1 #2 (planned) ▾]   B: [Lifecycle ecu1 #3 (crash) ▾]   [▶
 
 - **A and B:** a lifecycle, the filter result, a typed filter, or another
   open tab (two files).
-- **Content (owner, 2026-11-23):** two filters apply to both sides before
+- **Content (owner):** two filters apply to both sides before
   anything is grouped: **Only** (e.g. `ecu == ECU1 AND level >= WARN`, or
   library picks) and **Ignore** (e.g. `apid == GPS OR payload ~ /heartbeat/`:
   periodic or noisy messages that differ every boot and say nothing). Both
@@ -199,7 +199,7 @@ A: [Lifecycle ecu1 #2 (planned) ▾]   B: [Lifecycle ecu1 #3 (crash) ▾]   [▶
   so the next compare leaves it out too.
 - Rows as in `nerka compare`: counts, ratio, score, the first line on the
   side that has it (click: go there; in another tab, switch to it).
-- **Groups of lifecycles (owner, 2026-11-23: in the first round, it is
+- **Groups of lifecycles (owner: in the first round, it is
   cheap):** A and B can each be several lifecycles: by outcome (every
   `crash` against every `planned`), or picked (#2, #5 against #7). Each
   side is the union of its lifecycles' lines, so counts are compared as
@@ -207,7 +207,7 @@ A: [Lifecycle ecu1 #2 (planned) ▾]   B: [Lifecycle ecu1 #3 (crash) ▾]   [▶
   side's lifecycles a pattern or value appears (`3/3` against `0/5`),
   which tells a constant symptom from a one-off.
 
-As built (2026-11-24, α2; `ui/src/compare.rs`): **⚖ Compare** is a mode of
+As built (α2; `ui/src/compare.rs`): **⚖ Compare** is a mode of
 the Patterns window (beside 🧩 Patterns), not a window of its own. A side
 is all lines, the filter result, a typed filter, lifecycles of `@name` by
 number (`2`, `2, 5-7`) or every one of an outcome, or another tab (all its
@@ -257,7 +257,7 @@ releases is gone).
 - Save / Load / Export: the configuration file, so a tester sends theirs
   with a bug report and it is loaded as it was.
 
-As built (2026-11-24, α2; `ui/src/tuning.rs`): **🛠 Tuning** is the third
+As built (α2; `ui/src/tuning.rs`): **🛠 Tuning** is the third
 mode of the Patterns window. The pane loads the saved configuration once and
 from then on the window's runs use the pane's (saved or not); a change
 runs again after 0.6 s on the same lines. **Change** follows each line
@@ -272,11 +272,11 @@ rules (`PatternConfig::to_text`).
 
 ## Order of work (alpha rounds)
 
-1. **Core (built 2026-11-24):** `PatternConfig` (settings now constants become fields), rules
+1. **Core (built):** `PatternConfig` (settings now constants become fields), rules
    with scopes, the `patterns` file and bundle kind, the CLI flags, and the
    verdict counts. Tests per rule. The LogHub benchmark takes a config too,
    so a setting's effect on GA / FGA / WGA is measured.
-2. **α1 (built 2026-11-24):** the Patterns pane, off until ▶ Run: list,
+2. **α1 (built):** the Patterns pane, off until ▶ Run: list,
    unfold, go to line, Filter / Search / Lines, on all lines, the filter
    result or one lifecycle. As built: an immediate viewport per tab (its
    own window; the plot's is deferred, this one is light enough to share
@@ -290,7 +290,7 @@ rules (`PatternConfig::to_text`).
    (settings, rules, re-run, change since the last run, why apart).
 4. **α3, from the owner's use:** ➕ To library with state signals, pooling
    the header sample per context (rare contexts), `nerka anonymize` if real
-   traces are needed for tuning. Built 2026-11-24: ➕ To library
+   traces are needed for tuning. Built: ➕ To library
    (`Patterns::library_query`: the query with each state slot a named group,
    `Pattern::state_names` from the word before it; the Library editor opens
    on it in pack `patterns`, its groups as `enum` signals) and the pooled
@@ -299,12 +299,12 @@ rules (`PatternConfig::to_text`).
    of their header, then grouped in a drain of their own; past 256 K such
    lines, each chunk's alone as before; the demo drive, the 1 GiB DLT and
    text files and LogHub group exactly as before, timings unchanged).
-   `nerka anonymize` (`core/src/anonymize.rs`) built 2026-11-24: words made
+   `nerka anonymize` (`core/src/anonymize.rs`) built: words made
    up consistently and never two the same (structure and patterns kept,
    tested: the same pattern counts), digit runs made up per run, DLT
    written as DLT with its times, levels and IDs.
 
-## Settled with the owner (2026-11-23)
+## Settled with the owner
 
 All the plan's questions are answered: the Patterns pane is a window of its
 own (for now); rule scopes are the engine's context fields, and rules are
@@ -313,16 +313,15 @@ WORD` is strict; after the alphas the tuning pane is behind a Settings
 switch, off by default; the configuration is one global file, moved and
 shared with settings bundles (not per pack).
 
-## Reviewed by the owner (2026-11-24)
+## Reviewed by the owner
 
-The assumptions taken while building unattended, as the owner answered
-them:
+The assumptions taken while building, as the owner answered them:
 
 - **Kept:** Lines… of a pattern in the Patterns window, not the bottom
   pane; Compare a mode of the window; ⚖ on a lifecycle row in the Signals
   panel (a button, runs at once; "like it"); Tuning a mode of the window,
   its configuration (even unsaved) what the window runs with until Revert;
-  the tuning pane in every build (2026-11-25); `nerka
+  the tuning pane in every build; `nerka
   anonymize` CLI only, DLT IDs kept unless `--ids`, a random key unless
   `--seed`.
 - **For now:** ignoring a row in Compare hides it, Save as ignore rule
@@ -333,18 +332,18 @@ them:
   that applies, list rules adding up, as built. The owner: the file in a
   rule's scope makes no sense, and the file can't group patterns at all
   (a tab of several files compares lifecycles from different files).
-  **The file is no context field** (2026-11-24): files read together are
+  **The file is no context field**: files read together are
   one set of lines, patterns never told apart by file.
 - **Later:** `state-values` (2–16) to be tuned; ⋮ "At most N slots"
   proposing one less; "Why" explaining stage 2 only; pooling rare contexts
   up to 256 K lines.
-- **Chunks of 256 K lines** (owner, 2026-11-26): stage 1 runs per chunk,
+- **Chunks of 256 K lines** (owner): stage 1 runs per chunk,
   and its templates depend on a chunk's lines, so a message could be cut
   differently on each side of a chunk's end. Measured: `big.dlt`,
   `big.log`, HDFS the same results and time; LogHub OpenStack's leftover
   Compare row (727, a pattern split at line 65 553) gone; BGL (one context, 1 100 templates)
   3.8 → 5.3 s; 1 M chunks too slow (BGL 21.5 s). Default 256 K.
-- **Planned: a `chunk` setting** (owner, 2026-11-26): `chunk 256K` in the
+- **Planned: a `chunk` setting** (owner): `chunk 256K` in the
   configuration, `--set chunk=64K` for a run, a field in 🛠 Tuning
   ("larger: a file splits less; a log of many kinds of messages in one
   context gets slower"). Global only: the file is cut into chunks before
@@ -354,7 +353,7 @@ them:
   there; the default writes nothing. Test: the setting parsed and
   refused in a rule; patterns at 64 K and 256 K the same on a file under
   64 K lines.
-- **Non-verbose DLT by message id** (owner, 2026-11-26): without a FIBEX
+- **Non-verbose DLT by message id** (owner): without a FIBEX
   a non-verbose message is `[id] bytes`; the id was masked and each byte
   without a digit a word, so nearly every message was a template, and
   stage 2 spent its time aligning byte strings (`nv.dlt` below).
@@ -368,13 +367,13 @@ them:
   ascending bytes (`00 01 02`, no letter: numbers): 701 → 65 547
   patterns, 1.2 → 2.7 s. A leading zero as a sign of bytes was tried
   and dropped: `01 02 03` in text logs are numbers.
-- **A lifecycle side** (2026-11-24): every line during it by default, *its
+- **A lifecycle side**: every line during it by default, *its
   lines only* a checkbox (its lines rule), in Compare and the Patterns
   window; ▾ during in the Signals panel.
 - **Open:** presence (`A 3/3 · B 0/5` on a Compare row) was unclear to the
-  owner; explained 2026-11-24, to be confirmed.
+  owner; explained, to be confirmed.
 
-### Findings of the first use (owner, 2026-11-24)
+### Findings of the first use (owner)
 
 - Some lines seemed to be in several patterns, a pattern's ▾ Filter showed
   more lines than the view it was run on, and some patterns seemed generic,
@@ -394,7 +393,7 @@ them:
   template's cut of its messages, which two templates could cut apart
   differently (LogHub OpenStack: a "value" changed at line 65 536, a chunk's
   end, and ranked first in Compare): such slots are now read from their
-  lines (2026-11-26). Which pattern a line joins can still depend on the
+  lines. Which pattern a line joins can still depend on the
   order lines come in (Drain).
 - Compare's Only / Ignore wanted in Patterns too, on top of its Lines
   selector: built.

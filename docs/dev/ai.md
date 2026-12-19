@@ -1,18 +1,17 @@
 # AI preparation (design settled; A1, A2, B1–B3 built and reviewed)
 
-Status: **settled** with the owner (2026-11-24, "Settled" below). Built:
-step A1 (2026-11-24, branch `claude/ai-prep`: `core/src/json.rs`,
+Status: **settled** with the owner. Built:
+step A1 (`core/src/json.rs`,
 `core/src/agent.rs`, the CLI; user guide `docs/user/cli.md#for-scripts-and-agents`)
-and step A2 (2026-11-24: `cli/src/agent_guide.md` as `help agent` / `help
+and step A2 (`cli/src/agent_guide.md` as `help agent` / `help
 skill`, `marks --add` with an author, `Bookmarks::merge` in the window;
-user guide `docs/user/agents.md`), and steps B1–B3 (2026-11-25, built
-unattended, "Assumptions to review" below: `cli/src/mcp.rs`,
+user guide `docs/user/agents.md`), and steps B1–B3 ("Reviewed by the owner" below: `cli/src/mcp.rs`,
 `core/src/link.rs`, `ui/src/instance.rs` (the agent channel),
 `ui/src/agent.rs` (the tools, 🤖 Agent, undo), `ui/src/terminal.rs`
 (🤖 AI); user guide `docs/user/agents.md#with-you-on-your-window-mcp`).
 Evaluated on real bug reports: `ai-evaluation.md`.
 
-## What the owner asked for (2026-11-24)
+## What the owner asked for
 
 - An **MCP server**.
 - **Ease of use over the CLI** and **structured output**.
@@ -20,7 +19,7 @@ Evaluated on real bug reports: `ai-evaluation.md`.
   session** as the user: the AI draws conclusions from what is open,
   **bookmarks and annotates** its findings, and can **use the plot** to show
   the problem.
-- **Two workflows** (owner, 2026-11-24): **(A)** the AI uses the `nerka`
+- **Two workflows** (owner): **(A)** the AI uses the `nerka`
   CLI to do an analysis; **(B)** assisted analysis, where MCP comes in.
 
 Spec §1.3 still holds: human first, the AI assists. Everything the AI does in
@@ -58,7 +57,7 @@ a window is visible there, and the user can undo it.
 
 ## Workflow A: the AI does the analysis with the CLI
 
-Review R10 (2026-11-09) holds the details, taken over with the changes
+Review R10 holds the details, taken over with the changes
 below (bounded output: one version of each, with what 0.3.0-alpha.2
 already has):
 
@@ -68,7 +67,7 @@ already has):
   (already on `check`, `lifecycles`): JSON Lines, one object per line
   (`line` 1-based for display, `file`, `time`, `level`, `raw`; with
   `--fields a,b` those fields, typed).
-- **Bounded output** (owner, 2026-11-24: where nerka has it already, that
+- **Bounded output** (owner: where nerka has it already, that
   one version, no second):
   - **Counts first:** `-c` (exists, `OutputArgs`), so an AI checks a
     query's size before reading its lines.
@@ -87,7 +86,7 @@ already has):
   source so it can't drift) plus examples per source kind; `nerka help
   fields FILE` = the fields of `open --json`.
 - stdin (`-`) for text.
-- **Exit status: grep's** (owner, 2026-11-24), the default: 0 lines
+- **Exit status: grep's** (owner), the default: 0 lines
   matched, 1 none, 2 an error. A breaking change while at 0.x: the user
   guide's CLI page and the release notes say so;
   `cli/tests/cli.rs::no_match_is_success_with_no_output` becomes a test of
@@ -141,13 +140,13 @@ Each answer has `structuredContent` plus a short text form.
 | `lines` | A line range, or lines around one (the user's selected line by default) |
 | `patterns` / `compare` | As the CLI's, on a tab or two lifecycles |
 | `lifecycles` | As the CLI's, with the tab's lifecycles (an agent defines one with `add_signal`, `lifecycle NAME: …`); runs in pages (`max`, default 50; `skip`), issues and summary whole; one that can't be read on the tab says why in its place |
-| `checks` | (owner, 2026-11-26: "add access to checks") The user's checks and their results on the tab, read from the window, never run: which are on, a row per check and scope (`agent::check_rows`, also `check --json`'s) with evidence places, errors, and the state (current, running, out of date, not run) |
+| `checks` | (owner: "add access to checks") The user's checks and their results on the tab, read from the window, never run: which are on, a row per check and scope (`agent::check_rows`, also `check --json`'s) with evidence places, errors, and the state (current, running, out of date, not run) |
 | `signal` | A signal's values in a range: count, min, max, changes, a thinned series |
 | `show` | Go to a line in the window (scrolls and selects it) |
 | `set_filter` / `set_search` | Put NFD in the tab's boxes, as if typed |
 | `bookmark` | Add or edit a bookmark with a note, the AI as author |
-| `add_signal` | Define a signal on a tab, `--signal`'s spec (owner's request, 2026-11-26: an agent plots a signal it defines). Not among the user's saved signals: remembered per file (`<config>/nerka/agent-signals`, `spec<TAB>path`, a file of its own so `records` keeps its format), back on every open, split or move; shown 🤖 in the Signals panel, where the user keeps it (saved, theirs; the agent's undo then gone) or drops it; a name taken is refused, and later loses to any other source's |
-| `remove_signal` | Remove a signal the agent defined and the user hasn't kept (owner, 2026-11-26: "delete them by AI after clarification from the user"): the description tells it to ask first, `destructiveHint: true` lets a client ask (the other changes say `false`: undoable, additive); the user's own are refused; undoable |
+| `add_signal` | Define a signal on a tab, `--signal`'s spec (owner: an agent plots a signal it defines). Not among the user's saved signals: remembered per file (`<config>/nerka/agent-signals`, `spec<TAB>path`, a file of its own so `records` keeps its format), back on every open, split or move; shown 🤖 in the Signals panel, where the user keeps it (saved, theirs; the agent's undo then gone) or drops it; a name taken is refused, and later loses to any other source's |
+| `remove_signal` | Remove a signal the agent defined and the user hasn't kept (owner: "delete them by AI after clarification from the user"): the description tells it to ask first, `destructiveHint: true` lets a client ask (the other changes say `false`: undoable, additive); the user's own are refused; undoable |
 | `plot` | Open the plot with signals, a time range, markers and cursors |
 | `screenshot` | The window or the plot as a PNG, returned as an MCP image |
 
@@ -161,14 +160,14 @@ captures the window and the plot).
 A tool that would go over the budget says so instead of cutting silently
 (review 2026-11-09's theme: no silence).
 
-**Visible and undoable** (owner, 2026-11-24): the AI's changes are applied
+**Visible and undoable** (owner): the AI's changes are applied
 at once, not proposed for confirmation. Each one is listed in the window (a
 status line and an activity list), bookmarks it made are marked as the
 AI's, and the user can undo them.
 
 ### The AI terminal
 
-**Settled (owner, 2026-11-24): an external terminal.** A toolbar entry
+**Settled (owner): an external terminal.** A toolbar entry
 **🤖 AI terminal** opens the user's own terminal (Windows Terminal or `cmd`
 on Windows, `$TERMINAL` / the desktop's terminal on Linux, Terminal on
 macOS) running the AI command the user chose in Settings (`claude`,
@@ -198,11 +197,10 @@ Each step is a pre-release on its own branch. A1 closes R10; B1 gets the
 window's handlers a module of their own (`ui/src/agent.rs`), not more lines
 in `ui/src/main.rs` (6,218 non-test lines).
 
-## Reviewed by the owner (2026-11-25)
+## Reviewed by the owner
 
-Workflow B was built unattended on assumptions; the owner reviewed them
-the next morning. **Kept as built:** the 18 tools (a `check` tool when
-agents ask: `checks`, built 2026-11-26 when the owner asked; `filter` with `raw ~` instead of a regex `search`); a tab by
+Workflow B was built on assumptions, which the owner reviewed. **Kept as built:** the 18 tools (a `check` tool when
+agents ask: `checks`; `filter` with `raw ~` instead of a regex `search`); a tab by
 number or title, lines from 1 in their own file; reading on a thread,
 changes on the window's thread, never the focus; `set_filter` /
 `set_search` in NFD, undone with the box's mode and text; `bookmark` as an
@@ -243,7 +241,7 @@ Records were re-evaluated after (`records.md`). **An idea, not now:** a
 diff inside one line (`compare` compares templates and slot values, not
 order inside a line).
 
-## Settled (owner, 2026-11-24)
+## Settled (owner)
 
 - **Two workflows:** the CLI for an analysis the AI does (A), MCP for
   assisted analysis on the user's window (B).
@@ -276,5 +274,5 @@ order inside a line).
   so old sidecars read as before and no migration step is needed; an older
   nerka reading one keeps the bookmark without its anchor and saves it as
   the user's. The window shows such a bookmark as an **annotation** (🤖,
-  violet; owner, 2026-11-24) until the user accepts it (✔: then theirs);
+  violet; owner) until the user accepts it (✔: then theirs);
   `gui-decisions.md`.

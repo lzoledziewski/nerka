@@ -28,6 +28,7 @@ defaults to the signal's name. Parts:
 | `all` (default), `filtered` | where events come from: every line, or only the lines the filter keeps (the panel and plot; a filter can't use such a signal) |
 | `per(LIFECYCLE)` | reset at each start of a [lifecycle](lifecycles.md) instead of each file's start |
 | `default(VALUE)` | the value before the first event (per lifecycle with `per`) |
+| `value(EXPR)` | an [advanced value](#advanced-values) in place of the group's capture |
 
 `off ` in front keeps a saved signal but doesn't compute it.
 
@@ -55,12 +56,73 @@ defaults to the signal's name. Parts:
 - [lifecycles](lifecycles.md) (`@ecu1`, the lifecycle's number) and
   [checks](checks.md) (`@storm`, a count of what the check found).
 
+## Advanced values
+
+`value(EXPR)` works out a line's value instead of taking a group's
+capture: the line carries a value where the query matches, as before.
+In the Signals panel's form: **Advanced**, then **Value** in place of
+**Group**.
+
+```
+active:value($s == started)=/engine (?<s>started|stopped)/
+kmh:value($v * 3.6)=/speed=(?<v>\d+)/
+starts:default(0):value(@starts + 1)=/engine started/
+state:value(if($c == 1, on, off))=/state=(?<c>\d)/
+ticks:default(0):value(if($m == reset, 0, @ticks + 1))=/(?<m>tick|reset)/
+speed_at_reset:value(@speed)=/ECU reset/
+gap:value(@t_rx - @t_tx)=
+```
+
+- `EXPR`: numbers, text (`'…'`, or a word: `$s == started`), `$g` (a
+  named group of the query's regexes), `has($g)` (1 if the group matched),
+  `@x` (another signal's state on the line, as a filter reads it: an
+  event on this line counts), `@x.elapsed`, `@x.remaining`, `+ - * /`,
+  `== != < <= > >=` and `and or not` (giving 1 or 0), parentheses, and
+  `if(CONDITION, THEN, ELSE)`: THEN where the condition holds (a number
+  not 0, a text not empty), else ELSE, only that side worked out; nested
+  for more than two (`if($c == 1, on, if($c == 2, standby, off))`). Two
+  values that read as numbers compare as numbers, else as text. At most
+  1,024 characters, nested at most 64 deep.
+- The signal's **own** `@name` is its state before the line: `@starts +
+  1` counts (from its `default`, again at each file, once in a view
+  sorted by time, or at each lifecycle with `per`). It needs the
+  `default`: without one there is no state to start from, and the signal
+  says so (⚠).
+- A value that needs what isn't there (a group that didn't match, a
+  signal without a state, a division by zero, text where a number is
+  needed) is none: the line carries no value.
+- Its kind: given (`:num`, `:enum`, `:time`), else `enum` when the value
+  is a text (`value(idle)`, or an `if` with a text on both sides), else
+  `num`.
+- The query still can't use signals; only the value reads them.
+- **Without a query** (`gap:value(@t_rx - @t_tx)=`) the value is worked
+  out again on every event of a signal it reads. A filter can't use such a
+  signal (nor one whose value reads it); the panel, the plot and the line
+  window show it.
+- **In the Library**, a value belongs to its query: each picked query
+  that gives a signal can give it a value of its own (the query editor's
+  **Signals**, saved in its `signals:` line), so `engine started` sets
+  `@active` to 1 and `engine stopped` to 0 ([The Library](library.md)).
+  A line several of them match takes the first picked one's (⚠ on the
+  signal's row); the signal's row (**query ← 2 ƒ**) lists each query's
+  value and opens the query in the Library.
+- Signals whose values read each other in a circle are an error naming
+  it; so is reading a `filtered` signal. Lifecycles don't reset on or
+  take their time from a signal with a value.
+
 ## Events and states
 
 A line that carries a value is an **event**; the **state** is the value the
 signal holds from one event until the next (already the new value on the
-event's line). In a view of several files, a state doesn't carry over into
-the next file (unless the signal is `per` a lifecycle).
+event's line). In a view of several files one after another, a state
+doesn't carry over into the next file (unless the signal is `per` a
+lifecycle). In a view **sorted by time** (a tab's **Sort by time**, `nerka
+--merge`) the files are one timeline: a state set by one file's line
+holds on the other files' rows until the signal's next event, from
+whichever file, so a value can combine two files' signals
+(`@t_rx - @t_tx`, one ECU's log against another's). A signal whose lines
+come from several ECUs or files keeps them apart in its query
+(`ecu == ECU1 AND /gear=(?<gear>\w)/`), or by lifecycle with `per`.
 
 ```
 @speed > 100            # state
@@ -150,7 +212,8 @@ plot itself is shown or hidden for the whole window (📈 Plot), so it stays
 open when you switch tabs. A number is a step line, an enum
 coloured bands, and an **events** box ticks where values arrived. The
 current line is a cursor. A lane shows the state as the panel does: before
-a signal's first event in each file (or lifecycle, with `per`), its
+a signal's first event in each file (the view's, sorted by time; or each
+lifecycle, with `per`), its
 default dashed (a pale band for an enum), or nothing if it has none.
 
 An enum's state too short to see at the zoom is never left out: a state

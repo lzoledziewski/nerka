@@ -289,6 +289,8 @@ pub enum SkipKind {
     LostFragment,
     /// Bytes of the file that couldn't be read as records.
     Unreadable,
+    /// Bytes of a TCP stream the capture never saw.
+    StreamGap,
 }
 
 impl SkipKind {
@@ -297,6 +299,7 @@ impl SkipKind {
             SkipKind::NotMessages => "not whole messages",
             SkipKind::LostFragment => "lost a fragment",
             SkipKind::Unreadable => "unreadable",
+            SkipKind::StreamGap => "missing from a stream",
         }
     }
 }
@@ -669,6 +672,13 @@ pub trait LogSource: Send + Sync {
     /// file's line of that number (`docs/dev/ai.md`: an agent bookmarks the
     /// file's line, not the record's number).
     fn file_line(&self, _line: LineNo) -> Option<LineNo> {
+        None
+    }
+
+    /// The line paired with `line`: a request's last answer, or an
+    /// answer's request (a protocol definition's `pair:`;
+    /// [`crate::input::proto::PAIR_FIELDS`]).
+    fn paired(&self, _line: LineNo) -> Option<LineNo> {
         None
     }
 

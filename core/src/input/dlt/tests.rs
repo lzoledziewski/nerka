@@ -129,7 +129,8 @@ fn control_messages() {
     assert_eq!(payload(&f, 0), "[get_software_version ok] 1.2.3");
     assert_eq!(payload(&f, 1), "[get_log_info] 09");
     assert_eq!(payload(&f, 2), "[service 0x99]");
-    assert!(line(&f, 0).contains("\tcontrol\t"));
+    // No level, so an empty `level` column; the `type` field names it.
+    assert!(line(&f, 0).contains("\tDC1\t\t[get_software_version"), "{}", line(&f, 0));
     assert_eq!(f.supplied_level(0), Some(None));
     assert_eq!(f.field(0, TYPE), Some(FieldValue::Str(b"control"[..].into())));
     assert_eq!(f.field(0, MID), None);

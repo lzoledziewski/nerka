@@ -393,6 +393,74 @@ fn pcap_of(datagrams: &[Udp]) -> Vec<u8> {
     out
 }
 
+/// A pcap of Ethernet / IPv4 / TCP frames, each `(server port, sequence
+/// number, payload)` from 10.0.0.2:port to 10.0.0.1:50000, after a SYN-ACK
+/// per port.
+fn tcp_pcap(segments: &[(u16, u32, Vec<u8>)], ports: &[u16]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&0xa1b2_c3d4u32.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&4u16.to_le_bytes());
+    for x in [0u32, 0, 262_144, 1] {
+        out.extend_from_slice(&x.to_le_bytes());
+    }
+    let opens = ports.iter().map(|&p| (p, 0u32, 0x12u8, Vec::new()));
+    let data = segments.iter().map(|(p, seq, d)| (*p, *seq, 0x18u8, d.clone()));
+    for (i, (port, seq, flags, payload)) in opens.chain(data).enumerate() {
+        let mut f = vec![2; 12];
+        f.extend_from_slice(&[0x08, 0x00, 0x45, 0]);
+        f.extend_from_slice(&((20 + 20 + payload.len()) as u16).to_be_bytes());
+        f.extend_from_slice(&[0, 0, 0, 0, 64, 6, 0, 0, 10, 0, 0, 2, 10, 0, 0, 1]);
+        f.extend_from_slice(&port.to_be_bytes());
+        f.extend_from_slice(&50000u16.to_be_bytes());
+        f.extend_from_slice(&seq.to_be_bytes());
+        f.extend_from_slice(&1u32.to_be_bytes());
+        f.extend_from_slice(&[5 << 4, flags, 0xff, 0xff, 0, 0, 0, 0]);
+        f.extend_from_slice(&payload);
+        for x in [i as u32, 0, f.len() as u32, f.len() as u32] {
+            out.extend_from_slice(&x.to_le_bytes());
+        }
+        out.extend_from_slice(&f);
+    }
+    out
+}
+
+/// The definition reads a TCP stream as native DLT does: the same
+/// messages from the same stream cut anywhere (tcp-and-diagnostics.md).
+#[test]
+fn both_readers_over_tcp_find_the_same_lines() {
+    let mut rng = Rng(0x5eed_0007);
+    let stream: Vec<u8> = (0..4000).flat_map(|_| message(&mut rng, None)).collect();
+    let mut segments = Vec::new();
+    for port in [3490u16, 3491] {
+        let mut at = 0;
+        while at < stream.len() {
+            let n = (1 + rng.below(300) as usize).min(stream.len() - at);
+            segments.push((port, 1 + at as u32, stream[at..at + n].to_vec()));
+            at += n;
+        }
+    }
+    let ksy = KsyProtocol::parse(DEFINITION).expect("dlt.ksy");
+    let options = CaptureOptions {
+        protocols: vec![LoadedProtocol { protocol: Arc::new(ksy), routes: vec![Match::port(3491)] }],
+        ..Default::default()
+    };
+    let (source, stats) =
+        capture::from_bytes("tcp.pcap", tcp_pcap(&segments, &[3490, 3491]), &options).expect("capture");
+    assert_eq!(source.protocols(), ["DLT", "DLTK"]);
+    assert_eq!((stats.msg_skipped, stats.stream_gaps), (0, 0));
+    let native_lines = count(&source, "proto == DLT");
+    let ksy_lines = count(&source, "proto == DLTK");
+    assert_eq!((native_lines.len(), ksy_lines.len()), (4000, 4000));
+    for q in ["apid == NAV", "level >= WARN", "ecu == ECU1", "type == control", "mid > 100000", "ctid ~ /C/"] {
+        let native = count(&source, &format!("proto == DLT AND ({q})"));
+        let ksy = count(&source, &format!("proto == DLTK AND ({q})"));
+        assert!(!native.is_empty(), "{q}: no lines");
+        let rank = |all: &[u64], some: &[u64]| some.iter().map(|l| all.binary_search(l).unwrap()).collect::<Vec<_>>();
+        assert_eq!(rank(&native_lines, &native), rank(&ksy_lines, &ksy), "{q}");
+    }
+}
+
 fn count(source: &dyn LogSource, query: &str) -> Vec<u64> {
     let q = Query::compile_for(query, source.schema()).unwrap_or_else(|e| panic!("{query}: {e:?}"));
     search(source, &Filter::Query(q), &Progress::new()).expect("search").lines

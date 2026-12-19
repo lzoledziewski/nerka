@@ -1,6 +1,6 @@
 //! Lexer + recursive-descent parser for NFD.
 
-use super::{BookmarkCond, CmpOp, Cond, DslError, Expr, FieldCond, FieldTest, SignalCond, WindowCond};
+use super::{BookmarkCond, CmpOp, Cond, DslError, Expr, FieldCond, FieldTest, FirstCond, SignalCond, WindowCond};
 use crate::event::Level;
 use crate::signal::SignalView;
 use regex::bytes::RegexBuilder;
@@ -176,7 +176,13 @@ struct Parser<'a> {
     lex: Lexer<'a>,
     tok: Tok,
     pos: usize,
+    /// Parentheses, NOT, first( and windows open here.
+    depth: usize,
 }
+
+/// Nesting deeper than this is an error, not a stack overflow (a query can
+/// come from a pack, a saved check or an agent; review 2026-12-19).
+pub const MAX_DEPTH: usize = 128;
 
 /// Every token of `src` with its byte range (without the final `End`).
 pub(super) fn tokens(src: &str) -> Result<Vec<(Tok, std::ops::Range<usize>)>, DslError> {
@@ -207,7 +213,7 @@ pub fn parse(src: &str) -> Result<Expr, DslError> {
 fn parse_query(src: &str) -> Result<Expr, DslError> {
     let mut lex = Lexer { s: src, pos: 0 };
     let (tok, pos) = lex.next()?;
-    let mut p = Parser { lex, tok, pos };
+    let mut p = Parser { lex, tok, pos, depth: 0 };
     if p.tok == Tok::End {
         return err("empty query", 0);
     }
@@ -254,7 +260,18 @@ impl Parser<'_> {
         Ok(if xs.len() == 1 { xs.pop().unwrap() } else { Expr::And(xs) })
     }
 
+    /// Every nesting passes here: it is counted.
     fn unary(&mut self) -> Result<Expr, DslError> {
+        if self.depth >= MAX_DEPTH {
+            return err(format!("nested more than {MAX_DEPTH} deep (parentheses, NOT, first, windows)"), self.pos);
+        }
+        self.depth += 1;
+        let e = self.unary_in();
+        self.depth -= 1;
+        e
+    }
+
+    fn unary_in(&mut self) -> Result<Expr, DslError> {
         if self.tok == Tok::Not {
             self.bump()?;
             return Ok(Expr::Not(Box::new(self.unary()?)));
@@ -286,8 +303,11 @@ impl Parser<'_> {
                     }
                     None => &lower,
                 };
-                if matches!(field, "before" | "after" | "around") && self.tok == Tok::LParen {
+                if matches!(field, "before" | "after" | "around" | "window") && self.tok == Tok::LParen {
                     return self.window(field, pos);
+                }
+                if field == "first" && self.tok == Tok::LParen {
+                    return self.first(pos);
                 }
                 // `outside` alone: a row outside every record (records with
                 // start= / end=; owner, 2026-11-25: `NOT outside` hides them).
@@ -308,20 +328,22 @@ impl Parser<'_> {
         }
     }
 
-    /// `before(DUR, expr)`, `after(DUR, expr)`, `around(DUR, DUR, expr)`;
-    /// the current token is the `(`.
+    /// `before(DUR, expr)`, `after(DUR, expr)`, `around(DUR, DUR, expr)`,
+    /// `window(FROM, TO, expr)`; the current token is the `(`.
     fn window(&mut self, kind: &str, pos: usize) -> Result<Expr, DslError> {
         self.bump()?;
         let mut durs = Vec::new();
         let mut second = 0;
-        for _ in 0..if kind == "around" { 2 } else { 1 } {
+        let signed = matches!(kind, "around" | "window");
+        for _ in 0..if signed { 2 } else { 1 } {
             let at = self.pos;
             second = at;
-            // `around`'s may be negative (owner, 2026-11-26): a window apart
-            // from the line, `around(10s, -5s, X)` from 10 s to 5 s before.
+            // `around`'s may be negative (owner): a window apart from the
+            // line, `around(10s, -5s, X)` from 10 s to 5 s before.
+            // `window`'s are signed offsets from the line, `-` before it.
             let d = match self.bump()? {
                 Tok::Word(w) => match w.strip_prefix('-') {
-                    Some(rest) if kind == "around" => crate::lifecycle::parse_duration(rest).map(|d| -d),
+                    Some(rest) if signed => crate::lifecycle::parse_duration(rest).map(|d| -d),
                     Some(_) => {
                         return err(
                             format!(
@@ -354,8 +376,17 @@ impl Parser<'_> {
         let (back, ahead) = match kind {
             "before" => (durs[0], 0.0),
             "after" => (0.0, durs[0]),
+            "window" => (-durs[0], durs[1]),
             _ => (durs[0], durs[1]),
         };
+        if kind == "window" && back + ahead < 0.0 {
+            return err(
+                "the window ends before it starts: window(FROM, TO, …) runs from FROM to TO, offsets from the line \
+                 (-10s: 10 s before it), so TO can't be below FROM"
+                    .to_string(),
+                second,
+            );
+        }
         if back + ahead < 0.0 {
             return err(
                 "the window ends before it starts: around(B, A, …) runs from B before the line to A after it, \
@@ -371,6 +402,38 @@ impl Parser<'_> {
             inner_src: self.lex.s[start..end].trim().to_owned(),
             pos,
             spans: None,
+        })))
+    }
+
+    /// `first(expr)`, `first(expr, LIFECYCLE)`; the current token is the
+    /// `(`.
+    fn first(&mut self, pos: usize) -> Result<Expr, DslError> {
+        self.bump()?;
+        let start = self.pos;
+        let inner = self.or()?;
+        let end = self.pos;
+        let mut life = None;
+        if self.tok == Tok::Comma {
+            self.bump()?;
+            let at = self.pos;
+            life = Some(match self.bump()? {
+                Tok::Word(w) => (w.to_ascii_lowercase(), at),
+                Tok::Signal(name, SignalView::State) => (name, at),
+                t => return err(format!("first(X, …) takes a lifecycle's name here, not {}", describe(&t)), at),
+            });
+        }
+        if self.tok != Tok::RParen {
+            let want = if life.is_some() { "')'" } else { "',' or ')'" };
+            return err(format!("expected {want} but found {}", describe(&self.tok)), self.pos);
+        }
+        self.bump()?;
+        Ok(Expr::Cond(Cond::First(FirstCond {
+            inner: Box::new(inner.optimize()),
+            inner_src: self.lex.s[start..end].trim().to_owned(),
+            pos,
+            life,
+            def: None,
+            lines: None,
         })))
     }
 

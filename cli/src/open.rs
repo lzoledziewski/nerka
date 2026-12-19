@@ -130,6 +130,10 @@ pub(crate) fn capture_protocols(
         if !known(&r.protocol) {
             anyhow::bail!("no protocol is named {} (DLT, SOMEIP, syslog or a --protocol's name)", r.protocol);
         }
+        // A rule its protocol can't use: a TCP one for a protocol that
+        // reads UDP only, an Ethernet one for a native protocol.
+        nerka_core::input::capture::check_route(capture, r)
+            .map_err(|e| anyhow::anyhow!("--route {}:{}: {e}", r.protocol, r.rule))?;
     }
     for name in &cli.disable_protocol {
         if !known(name) {
@@ -209,18 +213,34 @@ pub(crate) fn profiles(
     Ok(ps)
 }
 
+/// A picked library query: its name, its NFD with the parameters given,
+/// and the options its pack gives its signals (`signals:`).
+#[derive(Clone, Debug)]
+pub(crate) struct Picked {
+    name: String,
+    nfd: String,
+    pins: Vec<(String, nerka_core::SignalOptions)>,
+}
+
+/// The picks of an expansion that give signals (not the excluded ones).
+pub(crate) fn picked(e: &pack::Expansion, lib: &Library) -> Vec<Picked> {
+    (e.parts.iter())
+        .filter(|part| part.role != Role::Exclude)
+        .map(|part| Picked {
+            name: part.query.clone(),
+            nfd: e.part_nfd(part).to_owned(),
+            pins: lib.get(&part.query).map(|(_, q)| q.signals.clone()).unwrap_or_default(),
+        })
+        .collect()
+}
+
 /// The `--signal` definitions and `@time` for `source`, with the signals its
-/// files' profiles switch on (a `--signal` of the same name wins).
+/// files' profiles switch on (a `--signal` of the same name wins), the
+/// picked library queries' (as a tab's), then an agent's on these files: as in the window, an agent's signal loses to any
+/// other source's (signals.md, ai.md).
 pub(crate) fn signals_for(run: &Run, view: &Opened) -> Signals {
     let source = &*view.source;
     let mut s = run.signals.for_source(source);
-    // The signals an agent defined on these files in a window, as the
-    // window has them (one of a name the user's has no part).
-    for d in agent_signals(run, view) {
-        if s.get(d.name()).is_none() {
-            s.set(d);
-        }
-    }
     let from = run.options.profiles.signals_for(&source.info().reading);
     for c in &from.clashes {
         eprintln!("nerka: note: {c}");
@@ -233,6 +253,22 @@ pub(crate) fn signals_for(run: &Run, view: &Opened) -> Signals {
                 d.name(),
                 d.profiles().join(", ")
             ),
+        }
+    }
+    // The picked library queries' signals, as a tab's (review 2026-12-19 R8).
+    let picked = run.picked.borrow();
+    let parts: Vec<nerka_core::QueryPart<'_>> =
+        picked.iter().map(|p| nerka_core::QueryPart { name: &p.name, nfd: &p.nfd, pins: &p.pins }).collect();
+    for d in nerka_core::query_signals(&parts, source, &|_| None) {
+        if s.get(d.name()).is_none() {
+            s.set(d);
+        }
+    }
+    // The signals an agent defined on these files in a window, as the
+    // window has them (one of a name another source has is left out).
+    for d in agent_signals(run, view) {
+        if s.get(d.name()).is_none() {
+            s.set(d);
         }
     }
     s
