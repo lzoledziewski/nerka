@@ -46,6 +46,8 @@ in `features.md`, `gui-decisions.md` and the design docs.
 - A zone after a time is read only when attached or written `+HHMM` /
   `+HH:MM` after a space (a word such as `-1 retries` moved the line);
   queries are nested at most 128 deep, values 64.
+- Signals in a view sorted by time run as one timeline across its files
+  (owner); files one after another still start afresh.
 - Review: `review/2026-12-19-findings.md`.
 
 ## 0.4.1-alpha.1 (2026-12-12, pre-release)
