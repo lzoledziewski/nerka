@@ -2,6 +2,9 @@ expr    := or
 or      := and ( ("OR" | "||") and )*
 and     := unary ( ("AND" | "&&") unary )*
 unary   := ("NOT" | "!") unary | primary
+                                      -- nested at most 128 deep
+                                         (parentheses, NOT, first,
+                                         windows)
 primary := "(" expr ")"
          | REGEX                      -- shorthand for  raw ~ REGEX
          | STRING                     -- shorthand for  raw contains STRING

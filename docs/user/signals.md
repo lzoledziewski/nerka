@@ -76,7 +76,8 @@ gap:value(@t_rx - @t_tx)=
   `@x` (another signal's state on the line, as a filter reads it: an
   event on this line counts), `@x.elapsed`, `@x.remaining`, `+ - * /`,
   `== != < <= > >=` and `and or not` (giving 1 or 0), parentheses. Two
-  values that read as numbers compare as numbers, else as text.
+  values that read as numbers compare as numbers, else as text. At most
+  1,024 characters, nested at most 64 deep.
 - The signal's **own** `@name` is its state before the line: `@starts +
   1` counts (from its `default`, again at each file, or each lifecycle
   with `per`).

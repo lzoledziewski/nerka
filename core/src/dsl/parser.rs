@@ -176,7 +176,13 @@ struct Parser<'a> {
     lex: Lexer<'a>,
     tok: Tok,
     pos: usize,
+    /// Parentheses, NOT, first( and windows open here.
+    depth: usize,
 }
+
+/// Nesting deeper than this is an error, not a stack overflow (a query can
+/// come from a pack, a saved check or an agent; review 2026-12-19).
+pub const MAX_DEPTH: usize = 128;
 
 /// Every token of `src` with its byte range (without the final `End`).
 pub(super) fn tokens(src: &str) -> Result<Vec<(Tok, std::ops::Range<usize>)>, DslError> {
@@ -207,7 +213,7 @@ pub fn parse(src: &str) -> Result<Expr, DslError> {
 fn parse_query(src: &str) -> Result<Expr, DslError> {
     let mut lex = Lexer { s: src, pos: 0 };
     let (tok, pos) = lex.next()?;
-    let mut p = Parser { lex, tok, pos };
+    let mut p = Parser { lex, tok, pos, depth: 0 };
     if p.tok == Tok::End {
         return err("empty query", 0);
     }
@@ -254,7 +260,18 @@ impl Parser<'_> {
         Ok(if xs.len() == 1 { xs.pop().unwrap() } else { Expr::And(xs) })
     }
 
+    /// Every nesting passes here: it is counted.
     fn unary(&mut self) -> Result<Expr, DslError> {
+        if self.depth >= MAX_DEPTH {
+            return err(format!("nested more than {MAX_DEPTH} deep (parentheses, NOT, first, windows)"), self.pos);
+        }
+        self.depth += 1;
+        let e = self.unary_in();
+        self.depth -= 1;
+        e
+    }
+
+    fn unary_in(&mut self) -> Result<Expr, DslError> {
         if self.tok == Tok::Not {
             self.bump()?;
             return Ok(Expr::Not(Box::new(self.unary()?)));

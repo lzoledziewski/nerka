@@ -43,6 +43,10 @@ in `features.md`, `gui-decisions.md` and the design docs.
   (`signal-values.md`). Library queries give a signal values of their
   own (the query editor's Signals): `started` sets `@active` to 1,
   `stopped` to 0.
+- A zone after a time is read only when attached or written `+HHMM` /
+  `+HH:MM` after a space (a word such as `-1 retries` moved the line);
+  queries are nested at most 128 deep, values 64.
+- Review: `review/2026-12-19-findings.md`.
 
 ## 0.4.1-alpha.1 (2026-12-12, pre-release)
 

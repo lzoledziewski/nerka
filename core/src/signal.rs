@@ -1463,20 +1463,27 @@ impl SignalDef {
             Builtin::No if self.value.is_some() => return None,
             Builtin::No => {}
         }
+        // A query that is only the capturing regex matches when it captures.
+        let only_regex = self.argument.is_none() && matches!(self.query.expr(), Expr::Cond(Cond::RawMatch(_)));
+        if !only_regex && !self.query.matches_event(ev) {
+            return None;
+        }
+        self.value_of_hit(ev)
+    }
+
+    /// Its value on a line its query keeps (found by a scan of the prepared
+    /// query: matching it again here would miss what a window or first(…)
+    /// keeps, which only the prepared query knows).
+    fn value_of_hit(&self, ev: &mut Event<'_>) -> Option<SignalValue> {
+        if !matches!(self.builtin, Builtin::No) || self.value.is_some() {
+            return self.value(ev);
+        }
         if let Some(index) = self.argument {
-            if !self.query.matches_event(ev) {
-                return None;
-            }
             return match (ev.source()?.argument(ev.line(), index)?, self.kind) {
                 (SignalValue::Num(n), SignalKind::Enum) => Some(SignalValue::Enum(n.to_string().into_bytes())),
                 (SignalValue::Enum(t), SignalKind::Num | SignalKind::Time) => self.read(&t),
                 (v, _) => Some(v),
             };
-        }
-        // A query that is only the capturing regex matches when it captures.
-        let only_regex = matches!(self.query.expr(), Expr::Cond(Cond::RawMatch(_)));
-        if !only_regex && !self.query.matches_event(ev) {
-            return None;
         }
         let text = capture(self.query.expr(), &self.group, ev)?;
         self.read(&text)
@@ -1695,7 +1702,8 @@ impl SignalDef {
                     return Err(crate::Error::Query(DslError { msg, pos: 0 }));
                 }
                 let q = b.query.clone().bind(source.schema())?;
-                hits.extend(scan(source, &Filter::Query(q.clone()), progress)?.into_iter().map(|r| (r, i)));
+                let prepared = Filter::Query(q.clone()).prepare(source, progress)?;
+                hits.extend(scan(source, &prepared, progress)?.into_iter().map(|r| (r, i)));
                 queries.push(Some(q));
             }
             if v.branches.len() > 1 {
@@ -1818,7 +1826,9 @@ impl SignalDef {
         };
         let filter = match only {
             Some((re, _)) => Filter::Regex(Matcher::from_regex(re.clone())),
-            None => Filter::Query(def.query.clone()),
+            // Prepared: a window's spans, first(…)'s lines (review
+            // 2026-12-19: unprepared, they kept no line).
+            None => Filter::Query(def.query.clone()).prepare(source, progress)?,
         };
         let rows = scan(source, &filter, progress)?;
         let values = rows.par_iter().map_init(
@@ -1830,7 +1840,7 @@ impl SignalDef {
                     let (s, e) = locs.get(group?)?;
                     def.read(&line[s..e]).map(|v| (r, v))
                 }
-                _ => def.value(&mut Event::from_source(source, r)).map(|v| (r, v)),
+                _ => def.value_of_hit(&mut Event::from_source(source, r)).map(|v| (r, v)),
             },
         );
         // Numbers straight into two arrays: millions of events (a timestamp
@@ -2421,23 +2431,35 @@ fn value_cycles(defs: &[Arc<SignalDef>]) -> std::collections::HashMap<String, St
             Some((d.name.as_str(), v.signals().into_iter().filter(|s| *s != d.name).collect()))
         })
         .collect();
-    fn path(reads: &std::collections::HashMap<&str, Vec<String>>, at: &str, to: &str, trail: &mut Vec<String>) -> bool {
-        for next in reads.get(at).into_iter().flatten() {
-            if trail.contains(next) && next != to {
-                continue;
+    // For each, a breadth-first search back to it: polynomial, where a
+    // search of every path doubled with each signal (review 2026-12-19).
+    let back_to = |name: &str| -> Option<Vec<String>> {
+        let mut parent: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+        let mut queue = std::collections::VecDeque::from([name]);
+        while let Some(at) = queue.pop_front() {
+            for next in reads.get(at).into_iter().flatten() {
+                if next == name {
+                    // The circle: name → … → at → name.
+                    let mut trail = vec![name.to_owned()];
+                    let mut back = vec![at];
+                    while let Some(&p) = parent.get(back[back.len() - 1]) {
+                        back.push(p);
+                    }
+                    trail.extend(back.iter().rev().filter(|&&n| n != name).map(|n| n.to_string()));
+                    trail.push(name.to_owned());
+                    return Some(trail);
+                }
+                if next != name && !parent.contains_key(next.as_str()) && reads.contains_key(next.as_str()) {
+                    parent.insert(next.as_str(), at);
+                    queue.push_back(next.as_str());
+                }
             }
-            trail.push(next.clone());
-            if next == to || path(reads, next, to, trail) {
-                return true;
-            }
-            trail.pop();
         }
-        false
-    }
+        None
+    };
     let mut out = std::collections::HashMap::new();
     for &name in reads.keys() {
-        let mut trail = vec![name.to_owned()];
-        if path(&reads, name, name, &mut trail) {
+        if let Some(trail) = back_to(name) {
             out.insert(name.to_owned(), format!("its value reads signals in a circle: {}", trail.join(" → ")));
         }
     }
@@ -2708,6 +2730,56 @@ mod tests {
         assert_eq!(s.value_error(), Some("the value of p.bad: no regex captures 'x'"));
     }
 
+    /// Review 2026-12-19: a signal's query with a window or first(…) finds
+    /// its events, as the same query does as a filter (they came out empty:
+    /// the query wasn't prepared).
+    #[test]
+    fn a_signal_whose_query_has_a_window_or_first_finds_its_events() {
+        let file = crate::engine::search::tests::Timed(vec![
+            (Some(0.0), "v=1 a"),
+            (Some(1.0), "v=2 b"),
+            (Some(2.0), "v=3 a"),
+            (Some(3.0), "v=4 b"),
+        ]);
+        let sig = signals(&[
+            r"w=before(1s, /a/) AND /v=(?<w>\d+)/",
+            r"f=first(/a/) AND /v=(?<f>\d+)/",
+            r"g:value($v * 10)=first(/a/) AND /v=(?<v>\d+)/",
+        ]);
+        // The same queries as filters (fast path against naive).
+        let rows = |q: &str| {
+            let q = Query::compile_in(q, file.schema(), &sig).unwrap_or_else(|e| panic!("{q}: {e}"));
+            crate::engine::search::tests::run_on(&file, &Filter::Query(q))
+        };
+        assert_eq!(rows(r"before(1s, /a/) AND /v=\d+/"), [0, 1, 2]);
+        assert_eq!(rows(r"first(/a/) AND /v=\d+/"), [0]);
+        assert_eq!(events_of(&sig, "w", &file), [(0, "1".into()), (1, "2".into()), (2, "3".into())]);
+        assert_eq!(events_of(&sig, "f", &file), [(0, "1".into())]);
+        assert_eq!(events_of(&sig, "g", &file), [(0, "10".into())]);
+        // And used by a filter.
+        assert_eq!(rows("@w >= 2"), [1, 2, 3]);
+    }
+
+    /// Review 2026-12-19: signals reading each other without a circle are
+    /// checked at once (a search of every path doubled with each one).
+    #[test]
+    fn many_signals_reading_later_ones_are_checked_at_once() {
+        let n = 40;
+        let specs: Vec<String> = (0..n)
+            .map(|i| {
+                let reads: Vec<String> = (i + 1..n).map(|j| format!("@s{j}")).collect();
+                format!("s{i}:value({})=", if reads.is_empty() { "1".to_owned() } else { reads.join(" + ") })
+            })
+            .collect();
+        let sig = signals(&specs.iter().map(String::as_str).collect::<Vec<_>>());
+        assert!(sig.get("s0").unwrap().value_error().is_none());
+        // A circle through three, said from each.
+        let sig = signals(&["a:value(@b)=", "b:value(@c + @a)=", "c:value(@a)="]);
+        let why = |n: &str| sig.get(n).unwrap().value_error().unwrap_or_default().to_owned();
+        assert_eq!(why("a"), "its value reads signals in a circle: a → b → a");
+        assert_eq!(why("c"), "its value reads signals in a circle: c → a → b → c");
+    }
+
     #[test]
     fn options_read_and_write_back() {
         for spec in ["enum", "num:filtered", "time", "enum:per(ecu1):default(idle)", "filtered", "default(0)"] {
@@ -2745,6 +2817,18 @@ mod tests {
         let d = sig.get(name).unwrap();
         let series = d.series(file, &Progress::new()).unwrap_or_else(|e| panic!("{name}: {e}"));
         series.iter().map(|(r, v)| (r, d.format(v))).collect()
+    }
+
+    /// Review 2026-12-19 (performance, architecture): the line window asks
+    /// for a series each frame; its state runs should be made once.
+    #[test]
+    #[ignore = "open: review 2026-12-19 R13"]
+    fn runs_are_kept_between_cached_series() {
+        let file = crate::TextFile::from_bytes("t", b"gear=P\nx\ngear=D\n".to_vec());
+        let d = SignalDef::parse_spec(r"gear:enum=/gear=(?<gear>\w)/").unwrap();
+        d.series(&file, &Progress::new()).unwrap();
+        let (a, b) = (d.cached_series(&file).unwrap(), d.cached_series(&file).unwrap());
+        assert!(std::ptr::eq(a.runs(&file).unwrap(), b.runs(&file).unwrap()), "runs made again for each cached_series");
     }
 
     fn signals(specs: &[&str]) -> Signals {

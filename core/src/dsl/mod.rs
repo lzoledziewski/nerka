@@ -1030,7 +1030,16 @@ impl Query {
                 Expr::Not(x) => walk(x, out),
                 Expr::Cond(Cond::Signal(s)) if !out.contains(&s.name) => out.push(s.name.clone()),
                 Expr::Cond(Cond::Window(w)) => walk(&w.inner, out),
-                Expr::Cond(Cond::First(f)) => walk(&f.inner, out),
+                Expr::Cond(Cond::First(f)) => {
+                    // Its lifecycle is a signal it uses: a change to it runs
+                    // the query again (review 2026-12-19).
+                    if let Some((life, _)) = &f.life
+                        && !out.contains(life)
+                    {
+                        out.push(life.clone());
+                    }
+                    walk(&f.inner, out)
+                }
                 Expr::Cond(_) => {}
             }
         }
@@ -1262,6 +1271,21 @@ mod tests {
         // A field named `window`, compared: a field.
         const WIN: &[FieldDef] = &[FieldDef::new("window", FieldKind::Str, false)];
         assert!(!Query::compile_for("window == x", WIN).unwrap().uses_windows());
+    }
+
+    #[test]
+    fn deep_nesting_is_an_error_not_a_crash() {
+        // Review 2026-12-19: a query nested deep (a pack, an agent's
+        // filter) is an error, not a stack overflow.
+        let parens = format!("{}level >= ERROR{}", "(".repeat(100_000), ")".repeat(100_000));
+        let firsts = format!("{}level >= ERROR{}", "first(".repeat(50_000), ")".repeat(50_000));
+        let nots = format!("{}level >= ERROR", "NOT ".repeat(100_000));
+        for src in [parens, firsts, nots] {
+            let e = Query::compile(&src).unwrap_err();
+            assert!(e.msg.contains("nested"), "{}", e.msg);
+        }
+        let fine = format!("{}level >= ERROR{}", "(".repeat(100), ")".repeat(100));
+        assert!(Query::compile(&fine).is_ok());
     }
 
     #[test]

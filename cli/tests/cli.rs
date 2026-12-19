@@ -1401,3 +1401,37 @@ fn bookmark_in_a_check_lifecycle_or_signal_is_refused() {
         assert!(e.contains("'bookmark' can't be used here, only in a filter"), "{args:?}: {e}");
     }
 }
+
+/// Review 2026-12-19 (parity): a library query's `signals:` value is a
+/// signal in the window; picked on the command line it is unknown.
+#[test]
+#[ignore = "open: review 2026-12-19 R8"]
+fn a_picked_querys_signal_is_usable_in_q() {
+    let d = dir("pick-signals");
+    let f = dlt_file(&d);
+    let pack = d.join("p.nerka-pack");
+    std::fs::write(
+        &pack,
+        "pack p\nquery down  signals: active:value(1)\n    payload ~ /link down/\nquery up  signals: active:value(0)\n    payload ~ /link up/\n",
+    )
+    .unwrap();
+    let o =
+        nerka(&["--pack", s(&pack), "search", "--pick", "p.down", "--pick", "p.up", "-q", "@active == 1", "-c", s(&f)]);
+    assert!(!err(&o).contains("unknown signal"), "{}", err(&o));
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+}
+
+/// Review 2026-12-19 (architecture): signals.md, ai.md: an agent's signal
+/// loses to any other source's, as in the window.
+#[test]
+#[ignore = "open: review 2026-12-19 R9"]
+fn a_profiles_signal_wins_over_an_agents() {
+    let d = dir("agent-vs-profile");
+    let f = std::path::absolute(d.join("sig.log")).unwrap();
+    std::fs::write(&f, "a=1 b=100\na=2 b=200\n").unwrap();
+    let home = d.join("home");
+    std::fs::create_dir_all(home.join("nerka")).unwrap();
+    std::fs::write(home.join("nerka/agent-signals"), format!("n=/a=(?<n>\\d+)/\t{}\n", f.display())).unwrap();
+    let o = nerka_at(&home, &["--profile", "p: time none; signal n=/b=(?<n>\\d+)/", "filter", "-c", "@n > 50", s(&f)]);
+    assert_eq!((o.status.code(), out(&o).as_str()), (Some(0), "2\n"), "{}", err(&o));
+}

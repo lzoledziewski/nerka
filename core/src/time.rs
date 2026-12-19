@@ -282,6 +282,16 @@ pub fn leading_time(line: &str, zone: Zone) -> Option<f64> {
     let mut words = 0;
     let mut in_word = false;
     for (i, c) in head.char_indices().chain(std::iter::once((head.len(), ' '))) {
+        // `,` and `;` end a candidate too (CSV-like: `10:00:01,WARN`), but
+        // not a word: a longer one still wins (log4j's `10:00:01,250`).
+        if (c == ',' || c == ';') && in_word {
+            let cand = head[..i].trim_end_matches([',', ':', ';', '|', '-', ']']);
+            if cand.parse::<f64>().is_err()
+                && let Some(t) = parse_time_as(cand, zone, Numbers::Auto)
+            {
+                best = Some(t);
+            }
+        }
         let space = c.is_whitespace();
         if space && in_word {
             words += 1;
@@ -470,19 +480,31 @@ fn clock(s: &str, compact: bool) -> Option<(f64, Option<f64>)> {
     Some(((h * 3600 + m * 60) as f64 + secs, zone))
 }
 
-/// `"10:00:01+02:00"` → (`"10:00:01"`, 7200 s); no zone → `None`.
+/// `"10:00:01+02:00"` → (`"10:00:01"`, 7200 s); no zone → `None`. After
+/// a space only `+HHMM` or `+HH:MM` is a zone, and `Z` only written onto
+/// the clock: `10:00:03 -1 retries` is a clock and words (review
+/// 2026-12-19: it was read as zone -1).
 fn split_zone(s: &str) -> Option<(&str, Option<f64>)> {
     if let Some(c) = s.strip_suffix(['Z', 'z']) {
+        if c.ends_with(char::is_whitespace) {
+            return None;
+        }
         return Some((c, Some(0.0)));
     }
     match s.rfind(['+', '-']) {
         Some(i) => {
             let z = &s[i + 1..];
+            let spaced = s[..i].ends_with(char::is_whitespace);
             let (h, m) = match z.split_once(':') {
-                Some((h, m)) => (num(h)?, num(m)?),
+                Some((h, m)) if h.len() == 2 && m.len() == 2 => (num(h)?, num(m)?),
+                Some(_) => return None,
                 None if z.len() == 4 => (num(&z[..2])?, num(&z[2..])?),
-                None => (num(z)?, 0),
+                None if !spaced && z.len() <= 2 => (num(z)?, 0),
+                None => return None,
             };
+            if h > 14 || m > 59 {
+                return None;
+            }
             let sign = if s.as_bytes()[i] == b'-' { -1.0 } else { 1.0 };
             Some((&s[..i], Some(sign * (h * 3600 + m * 60) as f64)))
         }
@@ -766,6 +788,30 @@ mod tests {
         // An explicit zone wins; a time of day is never converted.
         assert_eq!(parse_in("2025-10-17T10:00:01Z", &cest), Some(day + 36_001.0));
         assert_eq!(parse_in("10:00:01", &cest), Some(36_001.0));
+    }
+
+    /// Review 2026-12-19: a word after the clock isn't its zone (`-1
+    /// retries` moved the time an hour), and a clock followed by `,` or `;`
+    /// (CSV-like) is its time, not midnight.
+    #[test]
+    fn a_word_after_the_clock_is_not_its_zone() {
+        let at = parse_time("2025-01-01T10:00:03Z").unwrap();
+        for line in ["2025-01-01 10:00:03 -1 retries", "2025-01-01 10:00:03 +12 items", "2025-01-01 10:00:03 -100 x"] {
+            assert_eq!(leading_time(line, Zone::Utc), Some(at), "{line}");
+        }
+        // A lone `z` is a word, not UTC: read in the file's zone.
+        assert_eq!(leading_time("2025-01-01 12:00:03 z b", Zone::Fixed(7200.0)), Some(at));
+        // Still a zone after a space, as syslog and Apache write it; and
+        // one written onto the clock.
+        assert_eq!(leading_time("2025-01-01 12:00:03 +0200 host", Zone::Utc), Some(at));
+        assert_eq!(leading_time("2025-01-01 12:00:03 +02:00 host", Zone::Utc), Some(at));
+        assert_eq!(leading_time("2025-01-01T12:00:03+02 host", Zone::Utc), Some(at));
+        assert_eq!(leading_time("2025-01-01T10:00:03z host", Zone::Fixed(7200.0)), Some(at));
+        // A clock followed by `,` or `;` (CSV-like): its time, not midnight.
+        let at = parse_time("2025-10-18T10:00:01Z").unwrap();
+        assert_eq!(leading_time("2025-10-18 10:00:01,WARN,a", Zone::Utc), Some(at));
+        assert_eq!(leading_time("2025-10-18 10:00:01;WARN;a", Zone::Utc), Some(at));
+        assert_eq!(leading_time("2025-10-18 10:00:01,250 WARN", Zone::Utc), Some(at + 0.25), "log4j's fraction");
     }
 
     #[test]

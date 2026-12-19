@@ -101,7 +101,10 @@ pub struct ValueError {
 
 impl ValueExpr {
     pub fn parse(src: &str) -> Result<ValueExpr, ValueError> {
-        let mut p = Parser { s: src.as_bytes(), at: 0 };
+        if src.len() > MAX_LEN {
+            return Err(ValueError { msg: format!("longer than {MAX_LEN} characters"), pos: MAX_LEN });
+        }
+        let mut p = Parser { s: src.as_bytes(), at: 0, depth: 0 };
         p.blank();
         if p.at == p.s.len() {
             return Err(ValueError { msg: "an empty value".into(), pos: 0 });
@@ -241,7 +244,14 @@ fn text(v: &Val) -> Vec<u8> {
 struct Parser<'a> {
     s: &'a [u8],
     at: usize,
+    /// Parentheses, `not` and `-` open here.
+    depth: usize,
 }
+
+/// A value longer than this, or nested deeper, is an error, not a stack
+/// overflow: its tree is walked by recursion (review 2026-12-19).
+pub const MAX_LEN: usize = 1024;
+pub const MAX_DEPTH: usize = 64;
 
 fn is_word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
@@ -297,9 +307,20 @@ impl Parser<'_> {
         Ok(a)
     }
 
+    /// One level deeper: counted, past [`MAX_DEPTH`] an error.
+    fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, ValueError>) -> Result<T, ValueError> {
+        if self.depth >= MAX_DEPTH {
+            return Err(self.err(&format!("nested more than {MAX_DEPTH} deep")));
+        }
+        self.depth += 1;
+        let r = f(self);
+        self.depth -= 1;
+        r
+    }
+
     fn not(&mut self) -> Result<Node, ValueError> {
         if self.eat("not") {
-            return Ok(Node::Not(Box::new(self.not()?)));
+            return Ok(Node::Not(Box::new(self.nested(Self::not)?)));
         }
         self.cmp()
     }
@@ -349,7 +370,7 @@ impl Parser<'_> {
 
     fn unary(&mut self) -> Result<Node, ValueError> {
         if self.eat("-") {
-            return Ok(Node::Neg(Box::new(self.unary()?)));
+            return Ok(Node::Neg(Box::new(self.nested(Self::unary)?)));
         }
         self.atom()
     }
@@ -368,7 +389,7 @@ impl Parser<'_> {
         match c {
             b'(' => {
                 self.at += 1;
-                let e = self.expr()?;
+                let e = self.nested(Self::expr)?;
                 if !self.eat(")") {
                     return Err(self.err("expected )"));
                 }
@@ -515,5 +536,19 @@ mod tests {
         assert_eq!(e("1 2"), ValueError { msg: "expected an operator or the end".into(), pos: 2 });
         assert_eq!(e("and"), ValueError { msg: "expected a value, not 'and'".into(), pos: 0 });
         assert_eq!(e("$"), ValueError { msg: "expected a group's name after $".into(), pos: 1 });
+    }
+
+    /// Review 2026-12-19: a value nested deep, or a long chain, is an
+    /// error, not a stack overflow (from a pack, a saved signal, an agent).
+    #[test]
+    fn a_deep_or_long_value_is_an_error_not_a_crash() {
+        let deep = format!("{}1{}", "(".repeat(100_000), ")".repeat(100_000));
+        let chain = format!("1{}", " + 1".repeat(100_000));
+        for src in [deep, format!("{}1", "-".repeat(100_000)), format!("{}1", "not ".repeat(100_000)), chain] {
+            assert!(ValueExpr::parse(&src).is_err(), "{} bytes parsed", src.len());
+        }
+        // Within the bounds: fine.
+        let nested = format!("{}1{}", "(".repeat(50), ")".repeat(50));
+        assert_eq!(on(&nested), Some(Val::Num(1.0)));
     }
 }

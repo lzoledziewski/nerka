@@ -289,3 +289,20 @@ fn serial_headers() {
     assert_eq!(s.msg_skipped, 0);
     assert!(plain.len() < stream.len());
 }
+
+/// Review 2026-12-19: held segments released at once don't recurse once
+/// each (a window of 3,000 overflowed the stack).
+#[test]
+fn a_long_run_of_held_segments_is_released_without_recursion() {
+    let (texts, stream) = messages(1000);
+    let isn = 1000u32;
+    let mut frames =
+        vec![(0, segment(1, 2, 50000, 3490, 7, SYN, &[])), (0, segment(2, 1, 3490, 50000, isn, SYN | ACK, &[]))];
+    // Every byte its own segment, the first one last, all in one second.
+    for i in (1..stream.len()).chain([0]) {
+        let seq = isn.wrapping_add(1).wrapping_add(i as u32);
+        frames.push((1, segment(2, 1, 3490, 50000, seq, PSH_ACK, &stream[i..i + 1])));
+    }
+    let (f, _) = read(&frames, &CaptureOptions::default());
+    assert_eq!(lines(&f), texts);
+}

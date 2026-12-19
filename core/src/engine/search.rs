@@ -398,7 +398,7 @@ pub(crate) mod tests {
     }
 
     /// Lines with times (seconds), for `before`, `after` and `around`.
-    struct Timed(Vec<(Option<f64>, &'static str)>);
+    pub(crate) struct Timed(pub Vec<(Option<f64>, &'static str)>);
 
     impl LogSource for Timed {
         fn name(&self) -> &str {

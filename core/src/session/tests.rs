@@ -219,3 +219,21 @@ fn a_failed_filter_has_no_result() {
     assert!(s.hits().is_none(), "hits found inside the old filter's lines");
     assert!(stages(&mut s).is_empty(), "nothing runs again by itself");
 }
+
+/// Review 2026-12-19: `first(X, LIFECYCLE)` uses the lifecycle: a change to
+/// it runs the filter again, and its removal is an error, as for `@x`.
+#[test]
+fn a_first_per_lifecycle_runs_again_when_the_lifecycle_changes() {
+    let mut s = session();
+    s.set_signals(signals("lifecycle run: lines /start|net/; start /start|net/"));
+    s.set_filter(Some(q(&s, "first(/ERROR/, run)")));
+    run(&mut s);
+    assert_eq!(lines(&s), [1, 3]);
+    let errs = s.set_signals(signals("lifecycle run: lines /start/; start /start/"));
+    assert!(errs.is_empty());
+    assert_eq!(stages(&mut s), [Stage::Filter], "the filter runs again with the new lifecycle");
+    run(&mut s);
+    assert_eq!(lines(&s), [1]);
+    let errs = s.set_signals(Signals::default());
+    assert_eq!(errs.iter().map(|(st, _)| *st).collect::<Vec<_>>(), [Stage::Filter], "the lifecycle is gone");
+}

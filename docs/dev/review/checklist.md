@@ -51,6 +51,7 @@ regression over 15 %; **S3** debt that makes the next change harder;
 | CODE-7 | Integer casts on untrusted lengths (`as usize`, `as u32`) are checked or saturating | grep in `input/` |
 | CODE-8 | No `unwrap` / `expect` on data from files or the user outside tests | grep non-test code; each needs an invariant comment |
 | CODE-9 | A file changing while mapped (truncated, rotated) doesn't crash the process | known limitation (status.md); track until follow mode |
+| CODE-10 | A query run outside the engine's filter (a signal's events, a check, a lifecycle) is prepared first, so windows and `first()` keep lines there too; a filter that reads a lifecycle or signal runs again when it changes | a signal, check and lifecycle per new query form; `Session::set_signals` tests |
 
 ## PERF — performance (gate for regressions)
 
@@ -93,7 +94,7 @@ regression over 15 %; **S3** debt that makes the next change harder;
 
 | ID | Check | How |
 |---|---|---|
-| SEC-1 | Untrusted files: no unbounded allocation from a length field; regexes from packs have size limits | read readers; `RegexBuilder::size_limit` |
+| SEC-1 | Untrusted files: no unbounded allocation from a length field; regexes from packs have size limits; no recursion or per-item rescan whose depth or cost grows with the input (nesting in queries and value expressions, held segments, fragments, a graph of signals): a bound with an error, or a loop | read readers and parsers; a crafted input of 10⁵ items or levels |
 | SEC-2 | The single-instance listener: loopback only, token compared in constant time, bounded request (each line), no command but `open` / `preset` and, after the token, an agent's calls (`agent`: one JSON call a line, the window's tools only; JSON depth bounded) | `ui/src/instance.rs`, `ui/src/agent.rs` |
 | SEC-3 | Unpack cache: names derived by hashing, written to a temp name, never outside the cache folder | `core/src/input/capture/unpack.rs` |
 | SEC-4 | No secrets, real logs or captures committed | `git log -p` for new binaries; `.gitignore` |

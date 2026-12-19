@@ -303,8 +303,11 @@ the CLI's `--utc` / `--local-time` override it for one command (`--json`
 always gives UTC). A date-time written without a zone is read in the same zone as
 shown, unless the file's [profile](#profiles) names one (`zone utc`): a
 text log written in UTC, merged with DLT in the GUI's local time, needs
-that (or an offset). An MF4 start time marked as local time is read in this
-computer's zone (`--mf4-utc` turns that off).
+that (or an offset). A zone written with the time is its own: attached
+(`10:00:01Z`, `10:00:01+02:00`) or, after a space, as `+HHMM` or `+HH:MM`
+(`10:00:01 +0200`); a word after the time (`10:00:01 -1 retries`) is part
+of the message, and a `,` or `;` ends the time. An MF4 start time marked as
+local time is read in this computer's zone (`--mf4-utc` turns that off).
 
 ## Limits
 

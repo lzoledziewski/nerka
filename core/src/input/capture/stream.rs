@@ -26,6 +26,7 @@ use super::net::{ACK, FIN, RST, SYN};
 use super::route::Datagram;
 use crate::input::proto::{FrameLen, ProtoId, Protocol};
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -35,6 +36,9 @@ pub const STREAM_TIMEOUT_SECS: u32 = 30;
 pub const MAX_HELD_PER_HALF: usize = 4 << 20;
 /// Bytes held in all, at most.
 pub const MAX_HELD: usize = 64 << 20;
+/// Segments held per half-stream, at most: one-byte segments each after
+/// a hole stay within the bytes but would cost a lookup each.
+pub const MAX_HELD_SEGMENTS: usize = 1 << 16;
 /// Half-streams kept at once; the least recently active goes first.
 pub const MAX_HALVES: usize = 4096;
 /// A message longer than this isn't one: a stream out of step.
@@ -74,8 +78,11 @@ pub(crate) struct Half {
     pub reader: Arc<dyn Protocol>,
     /// The next byte's sequence number (none: no byte yet).
     next: Option<u32>,
-    /// Segments that came early: (sequence number, bytes).
-    held: Vec<(u32, Vec<u8>)>,
+    /// Where `next` is in the stream, counted from its first byte: what
+    /// held segments are keyed by (a sequence number wraps).
+    pos: u64,
+    /// Segments that came early, by where they start in the stream.
+    held: BTreeMap<u64, Vec<u8>>,
     held_bytes: usize,
     /// Capture time of its last segment.
     last: u32,
@@ -208,7 +215,8 @@ impl Streams {
                 proto,
                 reader,
                 next: None,
-                held: Vec::new(),
+                pos: 0,
+                held: BTreeMap::new(),
                 held_bytes: 0,
                 last: self.now,
                 pend: Vec::new(),
@@ -276,7 +284,10 @@ impl Streams {
     }
 }
 
-/// `payload` at sequence number `seq` of `h`: on in order, or held.
+/// `payload` at sequence number `seq` of `h`: on in order, or held; then
+/// the held segments it brings in order. A loop, not a recursion: a long
+/// run of held segments released at once overflowed the stack (review
+/// 2026-12-19).
 fn put<'a>(
     h: &mut Half,
     held: &mut usize,
@@ -284,73 +295,97 @@ fn put<'a>(
     payload: Cow<'a, [u8]>,
     out: &mut dyn FnMut(&mut Half, Piece<'a>),
 ) {
-    if payload.is_empty() {
-        return;
-    }
-    let next = h.next.expect("set before");
-    let d = after(seq, next);
-    if d <= 0 {
-        let old = d.unsigned_abs() as usize;
-        if old >= payload.len() {
-            return; // all of it came before: a retransmission
+    // The next to place, then what waits (the last first): the Vec only
+    // when a segment is tried again, not per segment.
+    let mut item = Some((seq, payload));
+    let mut todo: Vec<(u32, Cow<'a, [u8]>)> = Vec::new();
+    while let Some((seq, payload)) = item.take().or_else(|| todo.pop()) {
+        if payload.is_empty() {
+            continue;
         }
-        let fresh = match payload {
-            Cow::Borrowed(b) => Cow::Borrowed(&b[old..]),
-            Cow::Owned(mut v) => {
-                v.drain(..old);
-                Cow::Owned(v)
+        let next = h.next.expect("set before");
+        let d = after(seq, next);
+        if d <= 0 {
+            let old = d.unsigned_abs() as usize;
+            if old < payload.len() {
+                let fresh = match payload {
+                    Cow::Borrowed(b) => Cow::Borrowed(&b[old..]),
+                    Cow::Owned(mut v) => {
+                        v.drain(..old);
+                        Cow::Owned(v)
+                    }
+                };
+                h.next = Some(next.wrapping_add(fresh.len() as u32));
+                h.pos += fresh.len() as u64;
+                out(h, Piece::Data(fresh));
+            } // else all of it came before: a retransmission
+            item = ready(h, held);
+            continue;
+        }
+        let n = payload.len();
+        if h.held_bytes + n > MAX_HELD_PER_HALF || *held + n > MAX_HELD || h.held.len() >= MAX_HELD_SEGMENTS {
+            // No room to wait: the bytes before the first held ones (or
+            // before it) are lost; then this one again.
+            todo.push((seq, payload));
+            if !skip_to_first(h, out) {
+                out(h, Piece::Gap(d as u64));
+                h.next = Some(seq);
+                h.pos += d as u64;
             }
-        };
-        h.next = Some(next.wrapping_add(fresh.len() as u32));
-        out(h, Piece::Data(fresh));
-        drain(h, held, out);
-        return;
-    }
-    let n = payload.len();
-    if h.held_bytes + n > MAX_HELD_PER_HALF || *held + n > MAX_HELD {
-        if h.held.is_empty() {
-            // No room to wait at all: the bytes up to it are lost.
-            out(h, Piece::Gap(d as u64));
-            h.next = Some(seq);
-        } else {
-            // No room to wait: the bytes before the first held ones are lost.
-            gap(h, held, out);
+            item = ready(h, held);
+            continue;
         }
-        return put(h, held, seq, payload, out);
+        let at = h.pos + d as u64;
+        match h.held.get(&at) {
+            Some(b) if b.len() >= n => continue,
+            Some(b) => {
+                let old = b.len();
+                h.held_bytes -= old;
+                *held -= old;
+            }
+            None => {}
+        }
+        h.held_bytes += n;
+        *held += n;
+        h.held.insert(at, payload.into_owned());
     }
-    if h.held.iter().any(|(s, b)| *s == seq && b.len() >= n) {
-        return;
-    }
-    h.held_bytes += n;
-    *held += n;
-    h.held.push((seq, payload.into_owned()));
 }
 
-/// Held segments that are now in order, on.
-fn drain<'a>(h: &mut Half, held: &mut usize, out: &mut dyn FnMut(&mut Half, Piece<'a>)) {
-    loop {
-        let Some(next) = h.next else { return };
-        let Some(i) = (0..h.held.len()).min_by_key(|&i| after(h.held[i].0, next)) else { return };
-        if after(h.held[i].0, next) > 0 {
-            return;
-        }
-        let (seq, bytes) = h.held.swap_remove(i);
-        h.held_bytes -= bytes.len();
-        *held -= bytes.len();
-        put(h, held, seq, Cow::Owned(bytes), out);
+/// The first held segment if it is now in order (or before it: a part
+/// already passed), taken out.
+fn ready<'a>(h: &mut Half, held: &mut usize) -> Option<(u32, Cow<'a, [u8]>)> {
+    let (&at, _) = h.held.first_key_value()?;
+    if at > h.pos {
+        return None;
     }
+    let bytes = h.held.remove(&at).expect("listed");
+    h.held_bytes -= bytes.len();
+    *held -= bytes.len();
+    let seq = h.next.expect("set before").wrapping_sub((h.pos - at) as u32);
+    Some((seq, Cow::Owned(bytes)))
+}
+
+/// The bytes before the first held segment never came: a gap up to it.
+/// False when nothing is held.
+fn skip_to_first<'a>(h: &mut Half, out: &mut dyn FnMut(&mut Half, Piece<'a>)) -> bool {
+    let Some((&at, _)) = h.held.first_key_value() else { return false };
+    if at > h.pos {
+        let missing = at - h.pos;
+        out(h, Piece::Gap(missing));
+        h.next = h.next.map(|n| n.wrapping_add(missing as u32));
+        h.pos = at;
+    }
+    true
 }
 
 /// The bytes before the first held segment never came: a gap, then on.
 fn gap<'a>(h: &mut Half, held: &mut usize, out: &mut dyn FnMut(&mut Half, Piece<'a>)) {
-    let Some(next) = h.next else { return };
-    let Some(first) = h.held.iter().map(|(s, _)| *s).min_by_key(|&s| after(s, next)) else { return };
-    let missing = after(first, next);
-    if missing > 0 {
-        out(h, Piece::Gap(missing as u64));
-        h.next = Some(first);
+    if h.next.is_none() || !skip_to_first(h, out) {
+        return;
     }
-    drain(h, held, out);
+    if let Some((seq, bytes)) = ready(h, held) {
+        put(h, held, seq, bytes, out);
+    }
 }
 
 /// The stream ends: what it holds after a gap, then the end.
