@@ -213,9 +213,30 @@ pub(crate) fn profiles(
     Ok(ps)
 }
 
+/// A picked library query: its name, its NFD with the parameters given,
+/// and the options its pack gives its signals (`signals:`).
+#[derive(Clone, Debug)]
+pub(crate) struct Picked {
+    name: String,
+    nfd: String,
+    pins: Vec<(String, nerka_core::SignalOptions)>,
+}
+
+/// The picks of an expansion that give signals (not the excluded ones).
+pub(crate) fn picked(e: &pack::Expansion, lib: &Library) -> Vec<Picked> {
+    (e.parts.iter())
+        .filter(|part| part.role != Role::Exclude)
+        .map(|part| Picked {
+            name: part.query.clone(),
+            nfd: e.part_nfd(part).to_owned(),
+            pins: lib.get(&part.query).map(|(_, q)| q.signals.clone()).unwrap_or_default(),
+        })
+        .collect()
+}
+
 /// The `--signal` definitions and `@time` for `source`, with the signals its
-/// files' profiles switch on (a `--signal` of the same name wins), then an
-/// agent's on these files: as in the window, an agent's signal loses to any
+/// files' profiles switch on (a `--signal` of the same name wins), the
+/// picked library queries' (as a tab's), then an agent's on these files: as in the window, an agent's signal loses to any
 /// other source's (signals.md, ai.md).
 pub(crate) fn signals_for(run: &Run, view: &Opened) -> Signals {
     let source = &*view.source;
@@ -232,6 +253,15 @@ pub(crate) fn signals_for(run: &Run, view: &Opened) -> Signals {
                 d.name(),
                 d.profiles().join(", ")
             ),
+        }
+    }
+    // The picked library queries' signals, as a tab's (review 2026-12-19 R8).
+    let picked = run.picked.borrow();
+    let parts: Vec<nerka_core::QueryPart<'_>> =
+        picked.iter().map(|p| nerka_core::QueryPart { name: &p.name, nfd: &p.nfd, pins: &p.pins }).collect();
+    for d in nerka_core::query_signals(&parts, source, &|_| None) {
+        if s.get(d.name()).is_none() {
+            s.set(d);
         }
     }
     // The signals an agent defined on these files in a window, as the

@@ -592,7 +592,9 @@ pub(crate) fn cmd_search(
             if ignore_case || fixed || invert {
                 anyhow::bail!("-i, -F and -v apply to a PATTERN, not to pack picks");
             }
-            let e = expand(&picks, &library(run, packs)?)?;
+            let lib = library(run, packs)?;
+            let e = expand(&picks, &lib)?;
+            *run.picked.borrow_mut() = crate::open::picked(&e, &lib);
             let names: Vec<String> = e.parts_with(Role::Include).map(|p| p.query.clone()).collect();
             found = run_search_within(run, &files, within.as_deref(), e.search_set()?, &names, &o, &mut out)? > 0;
         }

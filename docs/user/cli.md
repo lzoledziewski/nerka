@@ -120,7 +120,9 @@ whose lines' times go backward.
 | `filter --before DUR`, `--after DUR` | also every line within that time before / after each match (`30s`, `500ms`, `2m`), the matches marked `>`, `--` between windows apart: what led to an error, for a person or an agent ([around a condition](queries.md#around-a-condition-by-time)) |
 
 Instead of a pattern, `search` and `expand` take **pack picks**, and
-`search` then prints which query matched each line:
+`search` then prints which query matched each line. The picked queries'
+named groups and `signals:` values are signals in `-q`, as in a tab
+(`--pick eng.started --pick eng.stopped -q '@active == 1'`):
 
 | Option | |
 |---|---|

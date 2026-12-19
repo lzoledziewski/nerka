@@ -1405,7 +1405,6 @@ fn bookmark_in_a_check_lifecycle_or_signal_is_refused() {
 /// Review 2026-12-19 (parity): a library query's `signals:` value is a
 /// signal in the window; picked on the command line it is unknown.
 #[test]
-#[ignore = "open: review 2026-12-19 R8"]
 fn a_picked_querys_signal_is_usable_in_q() {
     let d = dir("pick-signals");
     let f = dlt_file(&d);
@@ -1418,7 +1417,8 @@ fn a_picked_querys_signal_is_usable_in_q() {
     let o =
         nerka(&["--pack", s(&pack), "search", "--pick", "p.down", "--pick", "p.up", "-q", "@active == 1", "-c", s(&f)]);
     assert!(!err(&o).contains("unknown signal"), "{}", err(&o));
-    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    // `link down` sets 1 (rows 4, 5), `link up` 0: one hit, down's.
+    assert_eq!((o.status.code(), out(&o).as_str()), (Some(0), "1\np.down\t1\np.up\t0\n"), "{}", err(&o));
 }
 
 /// Review 2026-12-19 (architecture): signals.md, ai.md: an agent's signal

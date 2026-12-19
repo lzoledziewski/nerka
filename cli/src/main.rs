@@ -690,6 +690,9 @@ struct Run {
     given: Vec<String>,
     /// The `--check` specs.
     checks: Vec<String>,
+    /// The library queries a command picked (`search --pick`): their named
+    /// groups and `signals:` values are signals, as in a tab.
+    picked: std::cell::RefCell<Vec<open::Picked>>,
 }
 
 fn run() -> Result<()> {
