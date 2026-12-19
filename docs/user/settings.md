@@ -32,7 +32,8 @@ description: "nerka's settings and where it keeps them: time zones, the AI agent
   [profile](formats.md#profiles) per line, checked as you type; **Save**
   applies to files opened from then on (a tab's **Reload** reads its files
   again).
-- **Compressed MF4:** the unpack cache's size limit, its use, **Clear**.
+- **Compressed MF4:** the unpack cache's size limit (an MF4 whose data
+  would unpack to more isn't opened), its use, **Clear**.
 - **Settings bundle:** **Export…** and **Import…** ([Settings
   bundles](bundles.md)).
 - **Reload configuration:** read packs, presets, plots, checks, signals,

@@ -14,7 +14,9 @@
 //! The cache keeps under a size limit by removing the least recently used
 //! files after writing a new one (a file in use stays: on Windows it can't
 //! be removed while mapped). Without a cache folder
-//! ([`UnpackOptions::dir`]), the data is unpacked into memory.
+//! ([`UnpackOptions::dir`]), the data is unpacked into memory. Data that
+//! would unpack to more than the limit isn't unpacked at all, in either
+//! place: a small file can declare gigabytes (review 2026-12-19 R10).
 
 use super::super::Bytes;
 use crate::{Error, Progress, Result};
@@ -111,6 +113,14 @@ pub(crate) fn unpack(
         layout.insert(l.at, (total as usize, len));
         total = total.checked_add(l.len()).ok_or_else(|| Error::Format("MF4: data too large".into()))?;
     }
+    if total > options.limit {
+        return Err(Error::Format(format!(
+            "MF4: its compressed data would unpack to {}, more than the unpack limit ({}): not unpacked \
+             (⚙ Settings → Compressed MF4 → Size limit)",
+            gib(total),
+            gib(options.limit)
+        )));
+    }
     let packed: u64 = leaves.iter().map(|l| l.data_len as u64).sum();
     let (Some(dir), Some(path)) = (&options.dir, path) else {
         // Into memory (no cache folder, or bytes without a file). Reserve
@@ -153,6 +163,15 @@ pub(crate) fn unpack(
     }
     trim(dir, options.limit, &target);
     Ok(Some((Bytes::map(&target)?, layout)))
+}
+
+/// Bytes as GiB, or MiB under one GiB.
+fn gib(n: u64) -> String {
+    if n >= 1 << 30 {
+        format!("{:.1} GiB", n as f64 / (1u64 << 30) as f64)
+    } else {
+        format!("{:.1} MiB", n as f64 / (1u64 << 20) as f64)
+    }
 }
 
 fn cache_error(dir: &Path, e: std::io::Error) -> Error {
@@ -339,4 +358,48 @@ pub fn clear_cache(dir: &Path) -> (u64, u64) {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A DZ block of `org` zero bytes, deflated.
+    fn zeros(org: usize) -> Vec<u8> {
+        let packed = miniz_oxide::deflate::compress_to_vec_zlib(&vec![0u8; org], 6);
+        let mut data = vec![b'D', b'T', 0, 0];
+        data.extend(0u32.to_le_bytes());
+        data.extend((org as u64).to_le_bytes());
+        data.extend((packed.len() as u64).to_le_bytes());
+        data.extend(packed);
+        data
+    }
+
+    /// Review 2026-12-19 R10: a file declaring more than the limit isn't
+    /// unpacked, into the cache or into memory; one within it is.
+    #[test]
+    fn data_over_the_limit_isnt_unpacked() {
+        let org = 4 << 20;
+        let buf = zeros(org);
+        let leaves = [Leaf { at: 0, data_at: 0, data_len: buf.len(), dz: Some((0, 0, org as u64)) }];
+        let dir = std::env::temp_dir().join(format!("nerka-unpack-limit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("x.mf4");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&file, &buf).unwrap();
+        let cache = dir.join("cache");
+        for into in [Some(cache.clone()), None] {
+            let small = UnpackOptions { dir: into.clone(), limit: (org - 1) as u64 };
+            let files = || std::fs::read_dir(&cache).map_or(0, |d| d.count());
+            let before = files();
+            let e = unpack(&buf, Some(&file), &leaves, &small, &Progress::new()).err().expect("refused");
+            assert!(e.to_string().contains("more than the unpack limit"), "{e}");
+            assert_eq!(files(), before, "nothing written");
+            let enough = UnpackOptions { dir: into, limit: org as u64 };
+            let (bytes, _) = unpack(&buf, Some(&file), &leaves, &enough, &Progress::new()).unwrap().unwrap();
+            assert_eq!(bytes.bytes().len(), org);
+            drop(bytes);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

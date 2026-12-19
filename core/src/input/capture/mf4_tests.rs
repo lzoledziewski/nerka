@@ -440,11 +440,12 @@ fn compressed_files_are_unpacked_into_the_cache_once() {
     bytes[at..at + 6].copy_from_slice(b"SECOND");
     std::fs::write(&cached, bytes).unwrap();
     assert_eq!(text(&o), ["first", "SECOND"]);
-    // A changed file is unpacked again; over the limit, the older file goes.
+    // A changed file is unpacked again; over the limit (room for one), the
+    // older file goes.
     let f = std::fs::File::options().write(true).open(&log).unwrap();
     f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
     drop(f);
-    o.capture.unpack.limit = 1;
+    o.capture.unpack.limit = std::fs::metadata(&cached).unwrap().len();
     assert_eq!(text(&o), ["first", "second"]);
     let files: Vec<_> = std::fs::read_dir(&cache).unwrap().flatten().map(|e| e.path()).collect();
     assert_eq!(files.len(), 1, "{files:?}");
