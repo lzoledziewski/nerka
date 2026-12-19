@@ -80,7 +80,8 @@ gap:value(@t_rx - @t_tx)=
   1,024 characters, nested at most 64 deep.
 - The signal's **own** `@name` is its state before the line: `@starts +
   1` counts (from its `default`, again at each file, or each lifecycle
-  with `per`).
+  with `per`). It needs the `default`: without one there is no state to
+  start from, and the signal says so (⚠).
 - A value that needs what isn't there (a group that didn't match, a
   signal without a state, a division by zero, text where a number is
   needed) is none: the line carries no value.

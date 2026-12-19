@@ -1945,6 +1945,17 @@ impl Signals {
                 let name = self.0[i].name.clone();
                 let mut inputs = Vec::new();
                 let mut broken = circles.get(&name).cloned();
+                // A counter without a start: every value reads its own state,
+                // which nothing sets first, so it never gets one.
+                if broken.is_none()
+                    && self.0[i].default.is_none()
+                    && v.branches.iter().all(|b| b.expr.as_ref().is_some_and(|e| e.signals().contains(&name)))
+                {
+                    broken = Some(format!(
+                        "its value reads its own '@{name}', which has no state before its first value: give it a \
+                         default (default(0)), or it never gets one"
+                    ));
+                }
                 for s in v.signals().into_iter().filter(|s| *s != name) {
                     if broken.is_some() {
                         break;
@@ -2935,6 +2946,8 @@ mod tests {
             r"a:value(@b + 1)=/x/",
             r"b:value(@a + 1)=/x/",
             r"c:value(@nope)=/x/",
+            r"n:value(@n + 1)=/x/",
+            r"m:default(0):value(@m + 1)=/x/",
             r"f:filtered=/(?<f>x)/",
             r"g:value(@f)=/x/",
         ]);
@@ -2942,6 +2955,8 @@ mod tests {
         assert_eq!(why("a"), "its value reads signals in a circle: a → b → a");
         assert_eq!(why("b"), "its value reads signals in a circle: b → a → b");
         assert_eq!(why("c"), "its value reads '@nope', which isn't defined (or is off)");
+        assert!(why("n").starts_with("its value reads its own '@n', which has no state"), "{}", why("n"));
+        assert_eq!(why("m"), "", "a default starts it");
         assert!(why("g").contains("filtered lines only"));
         assert!(sig.get("a").unwrap().series(&file, &Progress::new()).is_err());
         assert_eq!(sig.get("c").unwrap().failed(&file).as_deref(), Some(why("c").as_str()));
