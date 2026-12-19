@@ -67,6 +67,8 @@ In the Signals panel's form: **Advanced**, then **Value** in place of
 active:value($s == started)=/engine (?<s>started|stopped)/
 kmh:value($v * 3.6)=/speed=(?<v>\d+)/
 starts:default(0):value(@starts + 1)=/engine started/
+state:value(if($c == 1, on, off))=/state=(?<c>\d)/
+ticks:default(0):value(if($m == reset, 0, @ticks + 1))=/(?<m>tick|reset)/
 speed_at_reset:value(@speed)=/ECU reset/
 gap:value(@t_rx - @t_tx)=
 ```
@@ -75,18 +77,23 @@ gap:value(@t_rx - @t_tx)=
   named group of the query's regexes), `has($g)` (1 if the group matched),
   `@x` (another signal's state on the line, as a filter reads it: an
   event on this line counts), `@x.elapsed`, `@x.remaining`, `+ - * /`,
-  `== != < <= > >=` and `and or not` (giving 1 or 0), parentheses. Two
+  `== != < <= > >=` and `and or not` (giving 1 or 0), parentheses, and
+  `if(CONDITION, THEN, ELSE)`: THEN where the condition holds (a number
+  not 0, a text not empty), else ELSE, only that side worked out; nested
+  for more than two (`if($c == 1, on, if($c == 2, standby, off))`). Two
   values that read as numbers compare as numbers, else as text. At most
   1,024 characters, nested at most 64 deep.
 - The signal's **own** `@name` is its state before the line: `@starts +
   1` counts (from its `default`, again at each file, once in a view
-  sorted by time, or at each lifecycle with `per`). It needs the `default`: without one there is no state to
-  start from, and the signal says so (⚠).
+  sorted by time, or at each lifecycle with `per`). It needs the
+  `default`: without one there is no state to start from, and the signal
+  says so (⚠).
 - A value that needs what isn't there (a group that didn't match, a
   signal without a state, a division by zero, text where a number is
   needed) is none: the line carries no value.
 - Its kind: given (`:num`, `:enum`, `:time`), else `enum` when the value
-  is a text (`value(idle)`), else `num`.
+  is a text (`value(idle)`, or an `if` with a text on both sides), else
+  `num`.
 - The query still can't use signals; only the value reads them.
 - **Without a query** (`gap:value(@t_rx - @t_tx)=`) the value is worked
   out again on every event of a signal it reads. A filter can't use such a

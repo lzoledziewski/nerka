@@ -30,7 +30,8 @@ gap:value(@t_rx - @t_tx)=
   counts, so `value(@speed * 3.6)` on the speed's own line works; its own
   `@name`: its state before the line), `@x.elapsed`, `@x.remaining`, `+ -
   * /`, comparisons and `and / or / not` (1 or 0), parentheses, `has($g)`
-  (1 if the group matched). A value that needs something missing (a group
+  (1 if the group matched), `if(C, A, B)` (only the side chosen worked
+  out). A value that needs something missing (a group
   that didn't match, a signal with no state yet and no default) is none:
   the line carries no value.
 - **Kind:** given (`:num`, `:enum`, `:time`), else `num` if `EXPR` gives

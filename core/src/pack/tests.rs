@@ -107,6 +107,14 @@ fn signals_attribute_pins_kinds() {
     let q = &pack(text).queries[0];
     assert_eq!(q.signals[0].1.value.as_deref(), Some("@s + ($v == up)"));
     assert!(format_query(q).starts_with("query q  signals: s:default(0):value(@s + ($v == up)), t:time\n"));
+    // A `,` inside a value doesn't end the signal.
+    let text = "pack p\nquery q  signals: s:enum:value(if($v == up, on, off)), t:time\n    /v=(?<v>\\w+)/\n";
+    let q = &pack(text).queries[0];
+    assert_eq!(
+        q.signals.iter().map(|(n, o)| (n.as_str(), o.value.as_deref())).collect::<Vec<_>>(),
+        [("s", Some("if($v == up, on, off)")), ("t", None)]
+    );
+    assert!(format_query(q).starts_with("query q  signals: s:enum:value(if($v == up, on, off)), t:time\n"));
     let e = parse_pack("t", "pack p\nquery q  signals: s:value($s = 1)\n    /x/\n").unwrap_err();
     assert!(e.to_string().contains("write == to compare"), "{e}");
 }

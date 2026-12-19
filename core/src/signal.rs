@@ -2386,7 +2386,7 @@ fn find_top(s: &str, sep: char) -> Option<usize> {
 }
 
 /// `s` split at `sep` outside parentheses and quotes.
-fn split_top(s: &str, sep: char) -> Vec<&str> {
+pub(crate) fn split_top(s: &str, sep: char) -> Vec<&str> {
     let mut out = Vec::new();
     let mut rest = s;
     while let Some(i) = find_top(rest, sep) {

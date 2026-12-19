@@ -12,10 +12,13 @@
 //! unary := "-" unary | atom
 //! atom  := NUMBER | 'TEXT' | "TEXT" | WORD | "$" GROUP | "has($" GROUP ")"
 //!        | "@" NAME [ ".elapsed" | ".remaining" ] | "(" expr ")"
+//!        | "if(" expr "," expr "," expr ")"
 //! ```
 //!
 //! A comparison of two values that read as numbers compares numbers, else
-//! text; comparisons and `and` / `or` / `not` give 1 or 0. A value that
+//! text; comparisons and `and` / `or` / `not` give 1 or 0. `if(C, A, B)`
+//! is A where C holds (a number not 0, a text not empty), else B; only
+//! the side chosen is worked out. A value that
 //! needs what isn't there (a group that didn't match, a signal without a
 //! state, a division by zero, arithmetic on text) is none: the line
 //! carries no value.
@@ -39,6 +42,7 @@ enum Node {
     Neg(Box<Node>),
     Not(Box<Node>),
     Bin(Op, Box<Node>, Box<Node>),
+    If(Box<Node>, Box<Node>, Box<Node>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,7 +169,14 @@ impl ValueExpr {
     /// Whether its result is text where it is written (a quoted text or a
     /// word at the top): its kind is then `enum`.
     pub fn gives_text(&self) -> bool {
-        matches!(self.node, Node::Text(_))
+        fn text(n: &Node) -> bool {
+            match n {
+                Node::Text(_) => true,
+                Node::If(_, a, b) => text(a) && text(b),
+                _ => false,
+            }
+        }
+        text(&self.node)
     }
 
     /// The value on a line that reads `inputs`; none if it needs what
@@ -183,6 +194,11 @@ fn walk(n: &Node, f: &mut dyn FnMut(&Node)) {
             walk(a, f);
             walk(b, f);
         }
+        Node::If(c, a, b) => {
+            walk(c, f);
+            walk(a, f);
+            walk(b, f);
+        }
         _ => {}
     }
 }
@@ -196,6 +212,7 @@ fn eval(n: &Node, inputs: &dyn Inputs) -> Option<Val> {
         Node::Signal(s, view) => inputs.signal(s, *view)?,
         Node::Neg(x) => Val::Num(-eval(x, inputs)?.num()?),
         Node::Not(x) => bool_val(!eval(x, inputs)?.truth()),
+        Node::If(c, a, b) => eval(if eval(c, inputs)?.truth() { a } else { b }, inputs)?,
         Node::Bin(Op::And, a, b) => bool_val(eval(a, inputs)?.truth() && eval(b, inputs)?.truth()),
         Node::Bin(Op::Or, a, b) => bool_val(eval(a, inputs)?.truth() || eval(b, inputs)?.truth()),
         Node::Bin(op, a, b) => {
@@ -446,6 +463,18 @@ impl Parser<'_> {
                     }
                     return Ok(Node::Has(g));
                 }
+                if w.eq_ignore_ascii_case("if") && self.eat("(") {
+                    return self.nested(|p| {
+                        let part = |p: &mut Self, then: &str| {
+                            let e = p.expr()?;
+                            if p.eat(then) { Ok(e) } else { Err(p.err("write if(CONDITION, THEN, ELSE)")) }
+                        };
+                        let c = part(p, ",")?;
+                        let a = part(p, ",")?;
+                        let b = part(p, ")")?;
+                        Ok(Node::If(Box::new(c), Box::new(a), Box::new(b)))
+                    });
+                }
                 if ["and", "or", "not"].iter().any(|k| w.eq_ignore_ascii_case(k)) {
                     return Err(ValueError { msg: format!("expected a value, not '{w}'"), pos: start });
                 }
@@ -514,6 +543,27 @@ mod tests {
     }
 
     #[test]
+    fn if_picks_one_side() {
+        let t = |s: &str| Some(Val::Text(s.as_bytes().to_vec()));
+        assert_eq!(on("if($v > 9, high, low)"), t("high"));
+        assert_eq!(on("IF($v > 99, 'high', 'low')"), t("low"));
+        assert_eq!(on("if(@speed > 100, 100, @speed)"), Some(Val::Num(50.0)));
+        assert_eq!(on("if($s == reset, 0, @n + 1)"), Some(Val::Num(4.0)));
+        assert_eq!(on("if($w, yes, no)"), t("no"), "empty text doesn't hold");
+        assert_eq!(on("if($v == 1, on, if($v == 12, standby, off))"), t("standby"));
+        assert_eq!(on("if(1, $v, $x)"), t("12"));
+        assert_eq!(on("if(0, $x, 7)"), Some(Val::Num(7.0)), "the side not chosen isn't worked out");
+        assert_eq!(on("if($x, 1, 2)"), None, "a condition that isn't there");
+        assert_eq!(on("if(1, 2, 3) + 1"), Some(Val::Num(3.0)));
+        assert_eq!(on("if"), t("if"), "a word without ( is text");
+        let e = ValueExpr::parse("if($v > 9, high, low)").unwrap();
+        assert!(e.gives_text());
+        assert!(!ValueExpr::parse("if($v > 9, high, 0)").unwrap().gives_text());
+        assert_eq!(ValueExpr::parse("if(@a, @b, $g)").unwrap().signals(), ["a", "b"]);
+        assert_eq!(ValueExpr::parse("if(@a, @b, $g)").unwrap().groups(), ["g"]);
+    }
+
+    #[test]
     fn what_it_reads() {
         let e = ValueExpr::parse("@a + @B * has($g) - $h + @a.elapsed").unwrap();
         assert_eq!(e.signals(), ["a", "b"]);
@@ -536,6 +586,9 @@ mod tests {
         assert_eq!(e("1 2"), ValueError { msg: "expected an operator or the end".into(), pos: 2 });
         assert_eq!(e("and"), ValueError { msg: "expected a value, not 'and'".into(), pos: 0 });
         assert_eq!(e("$"), ValueError { msg: "expected a group's name after $".into(), pos: 1 });
+        assert_eq!(e("if(1, 2)"), ValueError { msg: "write if(CONDITION, THEN, ELSE)".into(), pos: 7 });
+        assert_eq!(e("if(1, 2, 3"), ValueError { msg: "write if(CONDITION, THEN, ELSE)".into(), pos: 10 });
+        assert_eq!(e("if(1 2, 3, 4)"), ValueError { msg: "write if(CONDITION, THEN, ELSE)".into(), pos: 5 });
     }
 
     /// Review 2026-12-19: a value nested deep, or a long chain, is an
@@ -548,6 +601,7 @@ mod tests {
             assert!(ValueExpr::parse(&src).is_err(), "{} bytes parsed", src.len());
         }
         // Within the bounds: fine.
+        assert!(ValueExpr::parse(&format!("{}1{}", "if(1, ".repeat(100), ", 0)".repeat(100))).is_err());
         let nested = format!("{}1{}", "(".repeat(50), ")".repeat(50));
         assert_eq!(on(&nested), Some(Val::Num(1.0)));
     }
