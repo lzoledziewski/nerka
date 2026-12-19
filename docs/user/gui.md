@@ -147,7 +147,7 @@ chosen, or the [pattern configuration](cli.md#the-pattern-configuration)
 or the signals changed. How lines become patterns, and what a result can
 and can't tell: [How patterns work](patterns.md).
 
-![the Patterns window on a demo drive: 9,844 lines as 16 patterns, each with its share, its count, its context (ECU, application, context) and its template, slots as <*> and states with their values ({D|P|N}); the rare ones last: a panic, a service not responding, a shutdown](img/patterns.png)
+![the Patterns window on a demo drive: 9,844 lines as 16 patterns, each with its share, its count, its context (ECU, application, context) and its template, slots as <*> and states with their values (D, P, N); the rare ones last: a panic, a service not responding, a shutdown](img/patterns.png)
 
 - **Lines:** all lines, the filter result, one lifecycle (`@ecu1` and its
   number: every line during it, or with *its lines only* its own lines),
