@@ -1038,7 +1038,7 @@ impl<'a> Collector<'a> {
         self.stats.segments_lost += 1;
         let (frame, line, secs, usecs) = p.first;
         let total = p.total.map_or_else(|| "?".into(), |t| t.to_string());
-        let head = p.parts.iter().find(|(o, _)| *o == 0).map_or_else(Vec::new, |(_, b)| Skip::head_of(b));
+        let head = p.parts.get(&0).map_or_else(Vec::new, |b| Skip::head_of(b));
         self.skips.push(Skip {
             kind: SkipKind::LostFragment,
             line: Some(line),
