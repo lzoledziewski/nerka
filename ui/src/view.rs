@@ -974,6 +974,10 @@ pub fn log_view(
         LayoutJob::single_section(text, format)
     };
 
+    // Only rows that stay in view under a horizontal scrollbar count for the
+    // width: the cut-off last row would show the bar, which then covers it,
+    // so the bar would go again — and flicker on every repaint.
+    let stays = |y: f32| y < outer.max.y - SCROLLBAR_W;
     let mut max_w = 0.0f32;
     // Painted last, over the table's column lines.
     let mut note_slots = Vec::new();
@@ -988,7 +992,13 @@ pub fn log_view(
         let line = line_of_row(row);
         let k = match slot {
             Slot::Note(note) => {
-                note_slots.push((y, note, line));
+                // Scrolled sideways with its line, and as wide as it is.
+                let (glyph, color) = hl.bookmarks.map_or(("🔖", BOOKMARK_COLOR), |b| mark_style(b, line));
+                let galley = painter.layout_job(note_job(format!("{glyph} {note}")));
+                if stays(y) {
+                    max_w = max_w.max(galley.size().x);
+                }
+                note_slots.push((pos2(snap(text_x0 - state.x_off), y), galley, color));
                 continue;
             }
             Slot::Line(k) => k,
@@ -1172,10 +1182,7 @@ pub fn log_view(
             width = at + galley.size().x;
             painter.with_clip_rect(text_clip).galley(pos2(x + at, snap(y + 1.0)), galley, dim);
         }
-        // Only rows that stay in view under a horizontal scrollbar count:
-        // the cut-off last row would show the bar, which then covers it, so
-        // the bar would go again — and flicker on every repaint.
-        if y < outer.max.y - SCROLLBAR_W {
+        if stays(y) {
             max_w = max_w.max(width);
         }
     }
@@ -1220,15 +1227,13 @@ pub fn log_view(
         }
     }
 
-    for (y, note, line) in note_slots {
-        // The note above its line: no number, never scrolled sideways.
-        let (glyph, color) = hl.bookmarks.map_or(("🔖", BOOKMARK_COLOR), |b| mark_style(b, line));
-        let r = Rect::from_min_size(pos2(text_rect.min.x, y), vec2(text_rect.width(), row_h));
+    for (at, galley, color) in note_slots {
+        // The note above its line: no number.
+        let r = Rect::from_min_size(pos2(text_rect.min.x, at.y), vec2(text_rect.width(), row_h));
         painter.rect_filled(r, 0.0, vis.extreme_bg_color);
         painter.rect_filled(r, 0.0, vis.faint_bg_color);
         painter.rect_filled(Rect::from_min_size(r.min, vec2(char_w * 0.6, row_h)), 0.0, color);
-        let galley = painter.layout_job(note_job(format!("{glyph} {note}")));
-        painter.with_clip_rect(text_clip).galley(pos2(snap(text_x0), snap(y + 1.0)), galley, dim);
+        painter.with_clip_rect(text_clip).galley(pos2(at.x, snap(at.y + 1.0)), galley, dim);
     }
 
     // scrollbar paint
@@ -2236,6 +2241,150 @@ mod tests {
         }
         step(click(3.0, row_h), &mut off, NoteMode::Off);
         assert_eq!(off.selected, Some(3));
+    }
+
+    /// A view of 600 x 300 drawn with `marks`' notes shown as `notes`, twice
+    /// (the horizontal scrollbar comes from the frame before) after `events`:
+    /// the texts painted, as (text, left edge, right edge, clip).
+    #[allow(clippy::too_many_arguments)]
+    fn painted(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        s: &mut ViewState,
+        lines: &[LineNo],
+        file: &nerka_core::TextFile,
+        columns: &mut Columns,
+        marks: &Bookmarks,
+        notes: NoteMode,
+    ) -> Vec<(String, f32, f32, Rect)> {
+        let hl = Highlight {
+            highlighter: None,
+            bookmarks: Some(marks),
+            search: None,
+            lines: None,
+            notes,
+            lifecycles: None,
+            in_hits: false,
+        };
+        let mut texts = Vec::new();
+        for events in [events, vec![]] {
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 300.0));
+            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                    log_view(ui, "v", s, lines.len() as u64, &|r| lines[r as usize], file, columns, &hl);
+                });
+            });
+            out.textures_delta.clear();
+            texts = out
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Text(t) => {
+                        let (x, w) = (t.pos.x, t.galley.size().x);
+                        Some((t.galley.text().to_owned(), x, x + w, c.clip_rect))
+                    }
+                    _ => None,
+                })
+                .collect();
+        }
+        texts
+    }
+
+    /// The wheel over the view, `notches` to the right.
+    fn wheel_right(notches: f32) -> Vec<egui::Event> {
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(-notches, 0.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        };
+        vec![egui::Event::PointerMoved(pos2(300.0, 100.0)), wheel]
+    }
+
+    /// A bookmark's name and note scroll sideways with their line wherever
+    /// they show, in a text log and a table, in the main view (every line)
+    /// and the search hits (some), and never over the line numbers.
+    #[test]
+    fn notes_scroll_sideways_with_their_line() {
+        let text = format!("short\tb\tc\nlong\tb\tLINE {}\nshort\tb\tc\n", "x".repeat(200));
+        let file = nerka_core::TextFile::from_bytes("t", text.into_bytes());
+        let mut marks = Bookmarks::default();
+        marks.set_note(1, "look here");
+        for table in [false, true] {
+            for lines in [&[0, 1, 2][..], &[1][..]] {
+                for notes in [NoteMode::LineBefore, NoteMode::EndOfLine, NoteMode::Column] {
+                    let at = format!("{notes:?}, table {table}, lines {lines:?}");
+                    let mut columns = Columns::default();
+                    if table {
+                        columns.names = vec!["a".into(), "b".into(), "rest".into()];
+                        columns.widths = vec![6, 3, 0];
+                        columns.note_column(notes == NoteMode::Column);
+                    }
+                    let ctx = egui::Context::default();
+                    let mut s = ViewState::default();
+                    let mut draw = |events| painted(&ctx, events, &mut s, lines, &file, &mut columns, &marks, notes);
+                    let left = |texts: &[(String, f32, f32, Rect)], what: &str| {
+                        let t = texts.iter().find(|(t, ..)| t.contains(what)).unwrap_or_else(|| panic!("{what}: {at}"));
+                        (t.1, t.3.left())
+                    };
+                    let before = draw(vec![]);
+                    let after = draw(wheel_right(2.0));
+                    let (line, clip) = left(&after, "LINE");
+                    let moved = left(&before, "LINE").0 - line;
+                    assert!(moved > 50.0, "{at}: the line moved {moved}");
+                    let (note, note_clip) = left(&after, "look here");
+                    assert_eq!(left(&before, "look here").0 - note, moved, "{at}");
+                    assert!(clip > 0.0 && note_clip == clip, "{at}: clipped at {note_clip}, the line at {clip}");
+                }
+            }
+        }
+    }
+
+    /// A note longer than every line in view scrolls to its end; one out of
+    /// view doesn't count, like a line.
+    #[test]
+    fn a_long_note_can_be_scrolled_to_its_end() {
+        let text: String = (0..100).map(|i| format!("line {i}\n")).collect();
+        let file = nerka_core::TextFile::from_bytes("t", text.into_bytes());
+        let lines: Vec<LineNo> = (0..100).collect();
+        let mut marks = Bookmarks::default();
+        marks.set_note(2, format!("look {} END", "y".repeat(200)));
+        for notes in [NoteMode::LineBefore, NoteMode::EndOfLine, NoteMode::Column] {
+            let ctx = egui::Context::default();
+            let (mut s, mut columns) = (ViewState::default(), Columns::default());
+            let mut draw =
+                |events, s: &mut ViewState| painted(&ctx, events, s, &lines, &file, &mut columns, &marks, notes);
+            let right = |texts: &[(String, f32, f32, Rect)]| {
+                let t = texts.iter().find(|(t, ..)| t.contains("END")).expect("the note");
+                (t.2, t.3.right())
+            };
+            let (end, edge) = right(&draw(vec![], &mut s));
+            assert!(end > edge, "{notes:?}: {end} fits in {edge}");
+            let (end, edge) = right(&draw(wheel_right(100.0), &mut s));
+            assert!(end <= edge && end > edge - 60.0, "{notes:?}: ends at {end}, the view at {edge}");
+            // A click on the note, scrolled, still picks its line.
+            let click = |pressed| egui::Event::PointerButton {
+                pos: pos2(300.0, 2.5 * view_row_h(&ctx)),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let at = egui::Event::PointerMoved(pos2(300.0, 2.5 * view_row_h(&ctx)));
+            draw(vec![at, click(true), click(false)], &mut s);
+            assert_eq!(s.selected, Some(2), "{notes:?}");
+            assert!(s.x_off > 0.0, "{notes:?}: the click scrolled back");
+            // Scrolled past it: only short lines left.
+            s.top = 50;
+            draw(vec![], &mut s);
+            assert_eq!(s.x_off, 0.0, "{notes:?}");
+        }
+    }
+
+    /// The height of a view's row.
+    fn view_row_h(ctx: &egui::Context) -> f32 {
+        (ctx.fonts_mut(|f| f.row_height(&FontId::monospace(13.0))) + 2.0).round()
     }
 
     /// Copied lines take their bookmark's note as the view shows it, as a
