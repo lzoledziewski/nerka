@@ -89,8 +89,8 @@ pub use input::{
 pub use pack::{Library, Pack, PackError, PackQuery};
 pub use session::{QueryContext, Session};
 pub use signal::{
-    Clock, QueryPart, SignalDef, SignalKind, SignalOptions, SignalScope, SignalSeries, SignalValue, SignalView,
-    Signals, ValueRef, query_signals,
+    Clock, QueryPart, Received, SignalDef, SignalKind, SignalOptions, SignalScope, SignalSeries, SignalValue,
+    SignalView, Signals, ValueRef, query_signals,
 };
 
 /// Line numbers are 0-based internally; UIs add 1 for display.

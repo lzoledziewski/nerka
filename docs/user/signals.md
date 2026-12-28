@@ -202,6 +202,37 @@ while it works, also on a slow disk or a network share.
 query's group, and all of them over an agent's. The one that wins shows ⚠
 after its name; the hover says what it hides.
 
+## In the log
+
+Right-click a line → **Show signals** lists the signals it carries, with
+their values. Tick the ones you want: from then on every line that carries
+one has a row above it with their values, and what a value was before it
+changed:
+
+```
+📈 @speed = 40 · @gear = N
+10:00:01.250 ECU1 VEH st 3 1 0 40 17 0 0 255 1 8 0 2 101 0 0 4 1 0 88 N
+📈 @speed = 42 (was 40) · @gear = D (was N)
+10:00:01.500 ECU1 VEH st 3 1 0 42 17 0 0 255 1 8 0 2 101 0 0 4 1 0 88 D
+```
+
+- Values stand in the order you ticked them; a changed one is coloured.
+  The menu stays open for several ticks; **Show all of this line** ticks
+  the rest, **Show none** clears them, and signals shown that this line
+  doesn't carry are listed below, to untick.
+- **Copied lines** take their values along, as a `//` line before the
+  line: `// @speed = 42 (was 40) · @gear = D (was N)`.
+- **Only where a value changes:** filter with `@speed.changed` (or
+  `@speed.changed OR @gear.changed`).
+- `was` is the state held before the line in the whole log, as
+  `@speed.changed` reads it, so with a filter it may come from a hidden
+  line (a `filtered` signal's: from the lines kept). It starts again where
+  the state does: at each file, or each lifecycle with `per`.
+- The choice is the tab's, for as long as it is open; it isn't in presets
+  or sessions. The search results don't show the rows.
+- An argument of a [FIBEX](#fibex-arguments) message can be ticked too; it
+  becomes a signal of the tab.
+
 ## Plots
 
 ![the plot in its own window: speed, temperature with a throttling threshold, gear and update state as coloured bands, battery voltage; three boots of ECU1 marked, two time cursors with Δt, bookmarks with notes](img/plot.png)

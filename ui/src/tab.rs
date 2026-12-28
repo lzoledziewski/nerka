@@ -81,6 +81,9 @@ pub(crate) struct Tab {
     pub(crate) marks_changed: bool,
     /// Where bookmark notes show in the views (the app's setting).
     pub(crate) notes: NoteMode,
+    /// Signals shown in the main view above the lines that carry them, by
+    /// name, in the order picked (its menu's **Show signals**; owner).
+    pub(crate) shown_signals: Vec<String>,
     /// Bookmarks whose line is unfolded in the panel.
     pub(crate) marks_open: std::collections::HashSet<LineNo>,
     /// A bookmark's name being typed in the panel; set when the field
@@ -367,6 +370,7 @@ impl Tab {
             marks_stamp: None,
             marks_changed: false,
             notes: NoteMode::default(),
+            shown_signals: Vec::new(),
             marks_open: Default::default(),
             mark_rename: None,
             detail: None,
@@ -1666,6 +1670,13 @@ impl Tab {
     /// describes lists all of its own arguments with their values, also
     /// those not used as signals.
     pub(crate) fn line_signals(&mut self, line: LineNo, args: &[nerka_core::Argument]) -> Vec<LineSignal> {
+        self.line_signals_with(line, args, true)
+    }
+
+    /// `timing`: with the time in each state, which goes through all of a
+    /// signal's events each time (review 2026-12-19, R13); the main view's
+    /// menu doesn't show it.
+    fn line_signals_with(&mut self, line: LineNo, args: &[nerka_core::Argument], timing: bool) -> Vec<LineSignal> {
         let Some(file) = self.file.clone() else { return Vec::new() };
         let kept = self.result().cloned();
         let mut out: Vec<LineSignal> = Vec::new();
@@ -1708,14 +1719,11 @@ impl Tab {
                 Some((row, v)) => {
                     // An event here: what was held before it, to tell a
                     // change from the same value again (owner, 2026-11-25).
-                    let before = if row == line {
-                        line.checked_sub(1).and_then(|l| series.state(l)).map(|(_, b)| d.format(b))
-                    } else {
-                        None
-                    };
+                    let before = series.received(line).and_then(|r| r.before).map(|b| d.format(b));
                     // Time in a state: lifecycles and enum states (a number
                     // changes too often to say much).
-                    let (elapsed, remaining) = if base.lifecycle || d.kind() == nerka_core::SignalKind::Enum {
+                    let states = base.lifecycle || d.kind() == nerka_core::SignalKind::Enum;
+                    let (elapsed, remaining) = if timing && states {
                         let t = |v| d.timing(&series, &*file, line, v);
                         (t(nerka_core::SignalView::Elapsed), t(nerka_core::SignalView::Remaining))
                     } else {
@@ -1765,6 +1773,52 @@ impl Tab {
         // Events first; otherwise the tab's order.
         out.sort_by_key(|s| s.from != Some(line));
         out
+    }
+
+    /// The signals shown above the main view's lines, and what its menu
+    /// lists while it is open. Only what is collected already: a signal
+    /// still being collected shows once it is.
+    pub(crate) fn signal_rows(&mut self, file: &dyn LogSource, args: &[nerka_core::Argument]) -> SignalRows {
+        let kept = self.result().cloned();
+        let picked: Vec<_> = self.shown_signals.iter().filter_map(|n| self.signals.get(n).cloned()).collect();
+        let rows = picked
+            .into_iter()
+            .filter_map(|d| self.views.series(&d, file, kept.as_ref(), self.signals_gen).map(|s| (d, s)))
+            .collect();
+        let menu = self.main_view.menu_open.then(|| SignalMenu {
+            signals: self.line_signals_with(self.current_line(), args, false),
+            shown: self.shown_signals.clone(),
+        });
+        SignalRows { rows, menu }
+    }
+
+    /// A choice in the main view's **Show signals**. A FIBEX argument that
+    /// isn't a signal of the tab yet becomes one, as plotting it does.
+    pub(crate) fn show_signals(&mut self, choice: ShowSignals, args: &[nerka_core::Argument]) {
+        let add = match choice {
+            ShowSignals::None => {
+                self.shown_signals.clear();
+                return;
+            }
+            ShowSignals::Toggle(name) => match self.shown_signals.iter().position(|n| *n == name) {
+                Some(i) => {
+                    self.shown_signals.remove(i);
+                    return;
+                }
+                None => vec![name],
+            },
+            ShowSignals::All(names) => names,
+        };
+        for name in add {
+            if self.signals.get(&name).is_none() && !self.arg_picks.iter().any(|a| a.name == name) {
+                let before = self.arg_picks.len();
+                self.arg_picks.extend(args.iter().filter(|a| a.name == name).cloned());
+                self.choices_gen += u64::from(self.arg_picks.len() > before);
+            }
+            if !self.shown_signals.contains(&name) {
+                self.shown_signals.push(name);
+            }
+        }
     }
 
     /// Bookmark `line` with `note` (a bookmark already there gets the note).
@@ -2231,6 +2285,7 @@ impl Tab {
                     notes: self.notes,
                     lifecycles: None,
                     in_hits: false,
+                    signals: None,
                 },
             );
             self.view_output(&out, true, |row| hits.lines[row as usize]);
@@ -2343,7 +2398,9 @@ impl Tab {
         searched
     }
 
-    pub(crate) fn main_panel(&mut self, ui: &mut egui::Ui, file: &dyn LogSource) {
+    /// The main view. `args`: the FIBEX catalog's arguments
+    /// ([`Self::line_signals`]).
+    pub(crate) fn main_panel(&mut self, ui: &mut egui::Ui, file: &dyn LogSource, args: &[nerka_core::Argument]) {
         let (search_hits, line_colors) = (self.search_hits(), self.line_colors());
         let marks = search_hits.as_ref().map(|(a, h)| SearchMarks {
             hits: h,
@@ -2358,6 +2415,7 @@ impl Tab {
         };
         let rows = self.main_rows();
         let boundaries = self.lifecycle_boundaries(file);
+        let signals = self.signal_rows(file, args);
         // Records: the filter's matches highlighted, so a folded record
         // shows the line it matched on (owner, 2026-11-25).
         let filter_marks =
@@ -2380,11 +2438,15 @@ impl Tab {
                 notes: self.notes,
                 lifecycles: Some(boundaries.as_slice()),
                 in_hits: search_hits.is_some(),
+                signals: Some(&signals),
             },
         );
         self.view_output(&out, false, line_of_row);
         if let Some(row) = out.in_hits {
             self.show_in_hits(line_of_row(row));
+        }
+        if let Some(choice) = out.show_signals {
+            self.show_signals(choice, args);
         }
     }
 
