@@ -81,8 +81,8 @@ pub(crate) struct Tab {
     pub(crate) marks_changed: bool,
     /// Where bookmark notes show in the views (the app's setting).
     pub(crate) notes: NoteMode,
-    /// Signals shown in the main view above the lines that carry them, by
-    /// name, in the order picked (its menu's **Show signals**; owner).
+    /// Signals shown in both views above the lines that carry them, by
+    /// name, in the order picked (their menu's **Show signals**; owner).
     pub(crate) shown_signals: Vec<String>,
     /// Bookmarks whose line is unfolded in the panel.
     pub(crate) marks_open: std::collections::HashSet<LineNo>,
@@ -1674,8 +1674,8 @@ impl Tab {
     }
 
     /// `timing`: with the time in each state, which goes through all of a
-    /// signal's events each time (review 2026-12-19, R13); the main view's
-    /// menu doesn't show it.
+    /// signal's events each time (review 2026-12-19, R13); the views' menu
+    /// doesn't show it.
     fn line_signals_with(&mut self, line: LineNo, args: &[nerka_core::Argument], timing: bool) -> Vec<LineSignal> {
         let Some(file) = self.file.clone() else { return Vec::new() };
         let kept = self.result().cloned();
@@ -1775,24 +1775,29 @@ impl Tab {
         out
     }
 
-    /// The signals shown above the main view's lines, and what its menu
-    /// lists while it is open. Only what is collected already: a signal
-    /// still being collected shows once it is.
-    pub(crate) fn signal_rows(&mut self, file: &dyn LogSource, args: &[nerka_core::Argument]) -> SignalRows {
+    /// The signals shown above a view's lines, and what its menu lists
+    /// while it is open on line `menu`. Only what is collected already: a
+    /// signal still being collected shows once it is.
+    pub(crate) fn signal_rows(
+        &mut self,
+        file: &dyn LogSource,
+        args: &[nerka_core::Argument],
+        menu: Option<LineNo>,
+    ) -> SignalRows {
         let kept = self.result().cloned();
         let picked: Vec<_> = self.shown_signals.iter().filter_map(|n| self.signals.get(n).cloned()).collect();
         let rows = picked
             .into_iter()
             .filter_map(|d| self.views.series(&d, file, kept.as_ref(), self.signals_gen).map(|s| (d, s)))
             .collect();
-        let menu = self.main_view.menu_open.then(|| SignalMenu {
-            signals: self.line_signals_with(self.current_line(), args, false),
+        let menu = menu.map(|line| SignalMenu {
+            signals: self.line_signals_with(line, args, false),
             shown: self.shown_signals.clone(),
         });
         SignalRows { rows, menu }
     }
 
-    /// A choice in the main view's **Show signals**. A FIBEX argument that
+    /// A choice in a view's **Show signals**, for both views. A FIBEX argument that
     /// isn't a signal of the tab yet becomes one, as plotting it does.
     pub(crate) fn show_signals(&mut self, choice: ShowSignals, args: &[nerka_core::Argument]) {
         let add = match choice {
@@ -2251,12 +2256,14 @@ impl Tab {
     }
 
     /// The Search box and the list of its hits (bottom panel). Returns the
-    /// search that was run from the box, to record in its history.
+    /// search that was run from the box, to record in its history. `args`:
+    /// the FIBEX catalog's arguments ([`Self::line_signals`]).
     pub(crate) fn search_panel(
         &mut self,
         ui: &mut egui::Ui,
         file: &dyn LogSource,
         history: &SearchHistory,
+        args: &[nerka_core::Argument],
     ) -> Option<(&'static str, String)> {
         let searched = self.search_row(ui, history);
         ui.add_space(2.0);
@@ -2268,6 +2275,9 @@ impl Tab {
         });
         let lines = line_colors.as_ref().map(|(a, h)| SearchMarks { hits: h, colors: &a.colors, highlighters: &[] });
         if let Some((_, hits)) = search_hits.clone() {
+            let row = self.hits_view.selected.filter(|_| self.hits_view.menu_open);
+            let menu = row.and_then(|r| hits.lines.get(r as usize).copied());
+            let signals = self.signal_rows(file, args, menu);
             let out = log_view(
                 ui,
                 "hits",
@@ -2285,10 +2295,13 @@ impl Tab {
                     notes: self.notes,
                     lifecycles: None,
                     in_hits: false,
-                    signals: None,
+                    signals: Some(&signals),
                 },
             );
             self.view_output(&out, true, |row| hits.lines[row as usize]);
+            if let Some(choice) = out.show_signals {
+                self.show_signals(choice, args);
+            }
             // Selecting a hit (a click, the keys) moves the main view to it;
             // only then: a hit selected earlier doesn't pull the main view
             // back (it still has the focus while a click there is pressed).
@@ -2415,7 +2428,8 @@ impl Tab {
         };
         let rows = self.main_rows();
         let boundaries = self.lifecycle_boundaries(file);
-        let signals = self.signal_rows(file, args);
+        let menu = self.main_view.menu_open.then(|| self.current_line());
+        let signals = self.signal_rows(file, args, menu);
         // Records: the filter's matches highlighted, so a folded record
         // shows the line it matched on (owner, 2026-11-25).
         let filter_marks =

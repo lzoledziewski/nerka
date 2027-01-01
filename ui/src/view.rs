@@ -286,8 +286,8 @@ pub struct Highlight<'a> {
     /// The main view with a search: its menu offers **Show in search
     /// results** (owner, 2026-11-25: the way back from a hit's click).
     pub in_hits: bool,
-    /// The main view: the signals shown above the lines that carry them,
-    /// and its menu's **Show signals**.
+    /// The signals shown above the lines that carry them, and the menu's
+    /// **Show signals**.
     pub signals: Option<&'a SignalRows>,
 }
 

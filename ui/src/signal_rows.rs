@@ -1,6 +1,7 @@
-//! Signals shown in the main view (owner): each line that carries one of
-//! the signals picked in the view's right-click menu (**Show signals**) has
-//! a row above it with their values, and what they were before a change.
+//! Signals shown in the main view and the search results (owner): each line
+//! that carries one of the signals picked in either one's right-click menu
+//! (**Show signals**) has a row above it with their values, and what they
+//! were before a change.
 //! What a line received comes from the events already collected
 //! (`SignalSeries::received`); no line is read for it.
 

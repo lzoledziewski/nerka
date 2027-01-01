@@ -6,9 +6,9 @@ in `features.md`, `gui-decisions.md` and the design docs.
 
 ## Next release (in progress)
 
-- Signals' values in the main view: picked in its right-click menu (**Show
-  signals**), on a row above each line that carries them, with what they
-  were before a change, and in copied lines.
+- Signals' values in the main view and the search results: picked in their
+  right-click menu (**Show signals**), on a row above each line that
+  carries them, with what they were before a change, and in copied lines.
 - The line window's `was` follows a signal's lifecycle and default.
 
 ## 0.5.0 (2026-12-19; alpha.1 2026-12-13, alpha.2 2026-12-17, alpha.3 2026-12-18)

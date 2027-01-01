@@ -50,8 +50,9 @@ words.
   lasts](signals.md#how-long-a-state-lasts)). Long lines also scroll
   sideways (Shift+wheel, ← / →).
 - **Signals' values:** right-click a line → **Show signals** and tick some:
-  lines that carry them show the values on a row above, copied along with
-  the line ([In the log](signals.md#in-the-log)).
+  lines that carry them show the values on a row above, in the main view
+  and the search results, copied along with the line ([In the
+  log](signals.md#in-the-log)).
 - **Records** (the tab's menu → **Records…**, [Multi-line
   records](formats.md#multi-line-records)): a record of several lines is
   one row, folded (`▸ +38 lines`, → or a click unfolds it). The gutter

@@ -207,7 +207,8 @@ after its name; the hover says what it hides.
 Right-click a line → **Show signals** lists the signals it carries, with
 their values. Tick the ones you want: from then on every line that carries
 one has a row above it with their values, and what a value was before it
-changed:
+changed. The main view and the search results show the same signals, ticked
+in either:
 
 ```
 📈 @speed = 40 · @gear = N
@@ -222,6 +223,9 @@ changed:
   doesn't carry are listed below, to untick.
 - **Copied lines** take their values along, as a `//` line before the
   line: `// @speed = 42 (was 40) · @gear = D (was N)`.
+- **Bookmarked lines with their values:** search for `bookmark` (Query
+  mode) and copy the results: each line comes with its note and its
+  signals.
 - **Only where a value changes:** filter with `@speed.changed` (or
   `@speed.changed OR @gear.changed`).
 - `was` is the state held before the line in the whole log, as
@@ -229,7 +233,7 @@ changed:
   line (a `filtered` signal's: from the lines kept). It starts again where
   the state does: at each file, or each lifecycle with `per`.
 - The choice is the tab's, for as long as it is open; it isn't in presets
-  or sessions. The search results don't show the rows.
+  or sessions.
 - An argument of a [FIBEX](#fibex-arguments) message can be ticked too; it
   becomes a signal of the tab.
 

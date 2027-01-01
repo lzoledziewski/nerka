@@ -4,7 +4,7 @@ Snapshot of where the project stands, kept short so that it reads in one
 go. When the state changes, update it here and add the change to
 `history.md` (under the next release).
 
-_Last update: 2026-12-28 (signals' values in the main view, unreleased)._
+_Last update: 2027-01-01 (signals' values in the main view and the search results, unreleased)._
 
 **Where the rest is:**
 - `docs/user/` (home `docs/index.md`): the user guide, shipped and on GitHub Pages; this folder (`docs/dev/`) is the ledger. What goes where: CLAUDE.md → "Documentation".
