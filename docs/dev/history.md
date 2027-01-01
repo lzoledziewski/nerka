@@ -7,7 +7,8 @@ in `features.md`, `gui-decisions.md` and the design docs.
 ## Next release (in progress)
 
 - Signals' values in the main view and the search results: picked in their
-  right-click menu (**Show signals**), on a row above each line that
+  right-click menu (**Show signals**) or with the Signals panel's **log**
+  boxes, on a row above each line that
   carries them, with what they were before a change, and in copied lines.
 - The line window's `was` follows a signal's lifecycle and default.
 

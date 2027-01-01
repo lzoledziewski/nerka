@@ -49,7 +49,8 @@ words.
   start · 361.40 s to its end`, [How long a state
   lasts](signals.md#how-long-a-state-lasts)). Long lines also scroll
   sideways (Shift+wheel, ← / →).
-- **Signals' values:** right-click a line → **Show signals** and tick some:
+- **Signals' values:** right-click a line → **Show signals** and tick some (or
+  the **log** boxes in the 📈 Signals panel):
   lines that carry them show the values on a row above, in the main view
   and the search results, copied along with the line ([In the
   log](signals.md#in-the-log)).

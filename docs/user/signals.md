@@ -167,8 +167,10 @@ zones (`Z`, `UTC`, `+02:00`) and plain numbers (seconds since 1970, or ms,
 
 📈 **Signals** lists the tab's signals with their kind and their state on
 the current line: `• event` when the line itself carries it, else `↑ N`
-(the line of the event that set it; click to go there). ✎ edits, − removes,
-the checkbox switches a saved signal or lifecycle on or off in this tab
+(the line of the event that set it; click to go there). The boxes in front
+are **plot** ([Plots](#plots)) and **log**: its values above the lines that
+carry it ([In the log](#in-the-log)). ✎ edits, − removes,
+the checkbox at the end switches a saved signal or lifecycle on or off in this tab
 only, as checks are: other tabs keep theirs, new tabs start as it is
 saved, and a [preset](library.md#presets) can say which. **New signal or
 lifecycle** adds one. The line window (`Enter`) lists the line's own signals, a
@@ -208,7 +210,8 @@ Right-click a line → **Show signals** lists the signals it carries, with
 their values. Tick the ones you want: from then on every line that carries
 one has a row above it with their values, and what a value was before it
 changed. The main view and the search results show the same signals, ticked
-in either:
+in either, or with the **log** box in the
+[Signals panel](#the-signals-panel):
 
 ```
 📈 @speed = 40 · @gear = N

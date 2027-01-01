@@ -329,6 +329,9 @@ pub struct Input<'a> {
     /// The current line.
     pub line: LineNo,
     pub plot: &'a mut PlotState,
+    /// The signals shown in the log, by name: one choice with the views'
+    /// **Show signals** (`Tab::shown_signals`).
+    pub shown: &'a mut Vec<String>,
     pub views: &'a mut Views,
     /// The filter result, if a filter is applied.
     pub kept: Option<&'a Arc<SearchResult>>,
@@ -360,6 +363,10 @@ pub struct Input<'a> {
     pub signal_on: &'a dyn Fn(&SignalDef) -> bool,
 }
 
+/// The hover of a signal's **log** box.
+const SHOW_IN_LOG: &str = "Show it in the log: its value on a row above each line that carries it, in the main view and the \
+                           search results, and in copied lines (also: right-click a line, Show signals)";
+
 pub fn signals_panel(ui: &mut egui::Ui, st: &mut SignalsUi, input: Input<'_>) -> Output {
     let Input {
         signal_on,
@@ -370,6 +377,7 @@ pub fn signals_panel(ui: &mut egui::Ui, st: &mut SignalsUi, input: Input<'_>) ->
         file,
         line,
         plot,
+        shown,
         views,
         kept,
         fibex,
@@ -425,7 +433,13 @@ pub fn signals_panel(ui: &mut egui::Ui, st: &mut SignalsUi, input: Input<'_>) ->
             let mut switch: Option<(String, bool)> = None;
             let mut remove_arg: Option<String> = None;
             let mut edit = None;
-            egui::Grid::new("signals").num_columns(6).striped(true).show(ui, |ui| {
+            egui::Grid::new("signals").num_columns(7).min_col_width(0.0).striped(true).show(ui, |ui| {
+                // What the two boxes of a row are.
+                if !signals.is_empty() {
+                    ui.label(RichText::new("plot").small().weak()).on_hover_text("Plotted over time");
+                    ui.label(RichText::new("log").small().weak()).on_hover_text(SHOW_IN_LOG);
+                    ui.end_row();
+                }
                 for d in signals.iter() {
                     // Plotting a time against time says nothing.
                     if d.kind() == SignalKind::Time {
@@ -439,6 +453,19 @@ pub fn signals_panel(ui: &mut egui::Ui, st: &mut SignalsUi, input: Input<'_>) ->
                         };
                         if ui.checkbox(&mut on, "").on_hover_text(tip).changed() {
                             plot.toggle(d.name());
+                        }
+                    }
+                    // `@time` and `@line` are on every line: nothing to show.
+                    if d.is_from_source() {
+                        ui.label("");
+                    } else {
+                        let at = shown.iter().position(|n| n == d.name());
+                        let mut on = at.is_some();
+                        if ui.checkbox(&mut on, "").on_hover_text(SHOW_IN_LOG).changed() {
+                            match at {
+                                Some(i) => drop(shown.remove(i)),
+                                None => shown.push(d.name().to_owned()),
+                            }
                         }
                     }
                     let hover = if d.kind() == SignalKind::Time && d.is_from_source() {
@@ -760,6 +787,7 @@ pub fn signals_panel(ui: &mut egui::Ui, st: &mut SignalsUi, input: Input<'_>) ->
                 let off = |d: &SignalDef| !signal_on(d);
                 for d in saved.iter().filter(|d| off(d)) {
                     ui.label("");
+                    ui.label("");
                     let what = if d.as_lifecycle().is_some() { "lifecycle" } else { d.kind().as_str() };
                     ui.label(RichText::new(format!("@{}", d.name())).monospace().weak()).on_hover_text(format!(
                         "Off: kept, not computed
@@ -801,6 +829,7 @@ pub fn signals_panel(ui: &mut egui::Ui, st: &mut SignalsUi, input: Input<'_>) ->
                 if plot.is_plotted(&name) {
                     plot.toggle(&name);
                 }
+                shown.retain(|n| *n != name);
                 out.args_changed = true;
             }
             if let Some(name) = remove {
@@ -1357,8 +1386,8 @@ fn value_room(
             }
         })
         .fold(0.0, f32::max);
-    // Plot box, kind list, scope and the gaps between the columns.
-    const FIXED: f32 = 170.0;
+    // Plot and log boxes, kind list, scope and the gaps between the columns.
+    const FIXED: f32 = 200.0;
     let free = ((ui.available_width() - FIXED - last) / cw).max(0.0) as usize;
     let wanted = signals.iter().map(|d| d.name().chars().count() + 1).max().unwrap_or(0).min(32);
     let least_value = 8 + SUFFIX;

@@ -2975,6 +2975,7 @@ impl App {
                         file: &*file,
                         line,
                         plot: &mut plot::lock(&tab.plot),
+                        shown: &mut tab.shown_signals,
                         views: &mut tab.views,
                         kept: tab.session.result(),
                         fibex: fibex.as_deref(),
@@ -3598,6 +3599,9 @@ impl App {
                 {
                     on.insert(new.to_lowercase());
                 }
+                for n in t.shown_signals.iter_mut().filter(|n| n.eq_ignore_ascii_case(&old)) {
+                    n.clone_from(&new);
+                }
             }
         }
         if let Some((old, new)) = checks_renamed {
@@ -4037,6 +4041,7 @@ query timeouts  labels: vision
                         file: &*file,
                         line: 0,
                         plot: &mut plot::lock(&tab.plot),
+                        shown: &mut tab.shown_signals,
                         views: &mut tab.views,
                         kept: None,
                         fibex: Some(&*fibex),
@@ -4065,6 +4070,7 @@ query timeouts  labels: vision
         }
         assert!(tab.arg_picks.is_empty());
         assert!(plot::lock(&tab.plot).plotted.is_empty());
+        assert!(tab.shown_signals.is_empty(), "nor shown in the log");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -4172,6 +4178,79 @@ query timeouts  labels: vision
         assert_eq!(shown(&texts), ["📈 @speed = 40 · @gear = N", "📈 @speed = 42 (was 41) · @gear = D (was N)"]);
         let texts = go(&mut tab, click(find(&texts, "Show none"), egui::PointerButton::Primary));
         assert!(tab.shown_signals.is_empty() && shown(&texts).is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The Signals panel's **log** box is the views' Show signals: ticked
+    /// there, the values show above the lines; a renamed signal stays.
+    #[test]
+    fn signals_are_shown_in_the_log_from_the_signals_panel() {
+        let dir = std::env::temp_dir().join(format!("nerka-gui-log-box-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("app.log");
+        std::fs::write(&log, "2025-10-18 10:00:00.5 speed=40\nx\n2025-10-18 10:00:01.5 speed=42\n").unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App { show_signals: true, ..Default::default() };
+        let spec = r"speed=/speed=(?<speed>\d+)/";
+        app.saved_signals.items.set(nerka_core::SignalDef::parse_spec(spec).unwrap());
+        // A query's signal, whose kind is a list: the widest rows.
+        let pack = "pack car\nquery gear  signals: gear:enum\n    /gear=(?<gear>\\w)/\n";
+        app.library.add(pack::parse_pack("car.nerka-pack", pack).unwrap()).unwrap();
+        app.open(&ctx, log);
+        settle_app(&mut app, &ctx);
+        app.tabs[0].picks.add(&app.library, "car.gear", Use::Signal, None);
+        settle_app(&mut app, &ctx);
+        let t = std::cell::Cell::new(0.0);
+        let frame = |app: &mut App, events: Vec<egui::Event>| -> Vec<(String, egui::Rect)> {
+            t.set(t.get() + 0.1);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 800.0));
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(t.get()), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            let text = |c: &egui::epaint::ClippedShape| match &c.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.galley.rect.translate(t.pos.to_vec2()))),
+                _ => None,
+            };
+            out.shapes.iter().filter_map(text).collect()
+        };
+        // The box: in the column under "log", in the signal's row.
+        let click_box = |app: &mut App| {
+            frame(app, vec![]);
+            let texts = frame(app, vec![]);
+            let at = |what: &str| texts.iter().find(|t| t.0 == what).unwrap_or_else(|| panic!("{what} in {texts:?}")).1;
+            let pos = egui::pos2(at("log").left() + 6.0, at("@speed").center().y);
+            let e = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            for events in [vec![egui::Event::PointerMoved(pos)], vec![e(true)], vec![e(false)], vec![]] {
+                frame(app, events);
+            }
+        };
+        let rows = |app: &mut App| -> Vec<String> {
+            frame(app, vec![]).into_iter().map(|t| t.0).filter(|t| t.starts_with("📈 @")).collect()
+        };
+        // The row's last button is inside the panel with both boxes in front.
+        frame(&mut app, vec![]);
+        settle_app(&mut app, &ctx);
+        let texts = frame(&mut app, vec![]);
+        assert!(texts.iter().any(|t| t.0 == "@gear"), "{texts:?}");
+        let minus = texts.iter().find(|t| t.0 == "−").expect("its − button").1;
+        // The button is 24 points wide, the panel's margin 8.
+        assert!(minus.center().x + 12.0 <= 1400.0 - 8.0, "{minus:?}");
+        assert!(rows(&mut app).is_empty());
+        click_box(&mut app);
+        assert_eq!(app.tabs[0].shown_signals, ["speed"]);
+        assert!(plot::lock(&app.tabs[0].plot).plotted.is_empty(), "not the plot's box");
+        assert_eq!(rows(&mut app), ["📈 @speed = 40", "📈 @speed = 42 (was 40)"]);
+        click_box(&mut app);
+        assert!(app.tabs[0].shown_signals.is_empty() && rows(&mut app).is_empty());
+
+        app.tabs[0].shown_signals = vec!["speed".into()];
+        app.apply_panel_edits(false, false, Some(("speed".into(), "velocity".into())), None, false);
+        assert_eq!(app.tabs[0].shown_signals, ["velocity"]);
         std::fs::remove_dir_all(&dir).ok();
     }
 
