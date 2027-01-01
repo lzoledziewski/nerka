@@ -4254,6 +4254,72 @@ query timeouts  labels: vision
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// With FIBEX files loaded the Signals panel shows the signals and their
+    /// lifecycles first, without a drag; the divider changes it, a double
+    /// click on it changes it back.
+    #[test]
+    fn lifecycles_show_above_the_fibex_part() {
+        let dir = std::env::temp_dir().join(format!("nerka-gui-split-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("app.log");
+        std::fs::write(&log, "boot\nspeed=1\n".repeat(6)).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App { show_signals: true, ..Default::default() };
+        let mut fibex = nerka_core::Fibex::default();
+        fibex.add("t.xml", QUEUE_FIBEX).unwrap();
+        app.fibex = Some(Arc::new(fibex));
+        app.saved_signals.items.set(nerka_core::SignalDef::parse_spec("lifecycle run: start /boot/").unwrap());
+        app.open(&ctx, log);
+        settle_app(&mut app, &ctx);
+        let t = std::cell::Cell::new(0.0);
+        let frame = |app: &mut App, events: Vec<egui::Event>| -> Vec<(String, egui::Rect, egui::Rect)> {
+            t.set(t.get() + 0.1);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 800.0));
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(t.get()), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            let text = |c: &egui::epaint::ClippedShape| match &c.shape {
+                egui::Shape::Text(t) => {
+                    Some((t.galley.text().to_owned(), t.galley.rect.translate(t.pos.to_vec2()), c.clip_rect))
+                }
+                _ => None,
+            };
+            out.shapes.iter().filter_map(text).collect()
+        };
+        let settled = |app: &mut App| (0..8).map(|_| frame(app, vec![])).last().expect("frames");
+        let fibex_at = |texts: &[(String, egui::Rect, egui::Rect)]| {
+            texts.iter().find(|t| t.0 == "FIBEX").expect("the FIBEX part").1.top()
+        };
+        let texts = settled(&mut app);
+        // A row each: none under the divider, none scrolled out.
+        let runs = texts.iter().filter(|t| t.0 == "▾ filter" && t.2.contains_rect(t.1)).count();
+        assert_eq!(runs, 6, "every boot in view");
+        let was = fibex_at(&texts);
+
+        let button = |y: f32, pressed| egui::Event::PointerButton {
+            pos: egui::pos2(1200.0, y),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let to = |y: f32| egui::Event::PointerMoved(egui::pos2(1200.0, y));
+        // The divider is just above the FIBEX part.
+        let y = was - 8.0;
+        for events in [vec![to(y)], vec![button(y, true)], vec![to(y - 60.0)], vec![button(y - 60.0, false)]] {
+            frame(&mut app, events);
+        }
+        let now = fibex_at(&settled(&mut app));
+        assert!((was - now - 60.0).abs() < 2.0, "dragged up: {was} {now}");
+        let y = now - 8.0;
+        let clicks = [vec![to(y)], vec![button(y, true)], vec![button(y, false)]];
+        for events in clicks.into_iter().chain([vec![button(y, true)], vec![button(y, false)]]) {
+            frame(&mut app, events);
+        }
+        // At once: the list doesn't grow into its height frame by frame.
+        assert_eq!(fibex_at(&frame(&mut app, vec![])), was, "as before");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// The search results show the same signals: bookmarks listed there
     /// with a search, signals ticked in that view's menu, and the lines
     /// copied with their notes and values. The main view shows them too.

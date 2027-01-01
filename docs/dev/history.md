@@ -12,7 +12,8 @@ in `features.md`, `gui-decisions.md` and the design docs.
   carries them, with what they were before a change, and in copied lines.
 - The line window's `was` follows a signal's lifecycle and default.
 - The Signals panel shows long names whole where it has the room (they were
-  cut at 32 characters), and cuts the others so that they stay different.
+  cut at 32 characters), and cuts the others so that they stay different. Its FIBEX part no longer
+  covers the lifecycles: it has the room the list leaves.
 
 ## 0.5.0 (2026-12-19; alpha.1 2026-12-13, alpha.2 2026-12-17, alpha.3 2026-12-18)
 

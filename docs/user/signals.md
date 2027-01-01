@@ -179,6 +179,10 @@ folded, the others' states held from earlier lines. Long names, as FIBEX
 arguments have, show whole where the panel is wide enough (drag its edge);
 a cut one (`@free_sl…m1234_0`) shows whole on hover.
 
+With FIBEX files loaded, their part is below the signals and lifecycles,
+in the room those leave. Drag the line between them for more of either; a
+double click on it goes back.
+
 A query's or FIBEX signal's kind, scope and ⚙ (lifecycle, default) change
 it **in this tab only**. A query signal changed so shows ●; 💾 (**Save
 to pack**) writes its options into the `signals:` line of the picked queries

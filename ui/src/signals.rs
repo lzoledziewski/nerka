@@ -43,6 +43,9 @@ pub struct SignalsUi {
     default_edit: Option<(String, String)>,
     /// ✎ was clicked: bring the form into view.
     show_form: bool,
+    /// How high the list was when last drawn, all of it: signals, the form
+    /// and the lifecycles (none: not drawn yet).
+    list_height: Option<f32>,
 }
 
 struct Draft {
@@ -412,9 +415,9 @@ pub fn signals_panel(ui: &mut egui::Ui, st: &mut SignalsUi, input: Input<'_>) ->
     // to drag between them (owner, 2026-10-28: many signals left no room for
     // the browser). Each part scrolls both ways: content wider than the panel
     // would otherwise be clipped, with no way to reach it (issue #4).
-    let n_signals = signals.len();
-    let list = |ui: &mut egui::Ui| {
-        egui::ScrollArea::both().id_salt("signals_panel").auto_shrink([false, false]).show(ui, |ui| {
+    let list_was = st.list_height.unwrap_or(signals.len() as f32 * 24.0 + 90.0);
+    let mut list = |ui: &mut egui::Ui| {
+        let shown = egui::ScrollArea::both().id_salt("signals_panel").auto_shrink([false, false]).show(ui, |ui| {
             if st.bound_gen != Some(generation) {
                 st.bound = signals
                     .iter()
@@ -1015,21 +1018,31 @@ Off: kept, not computed
             ui.separator();
             lifecycles_list(ui, signals, file, check_results, &mut out);
         });
+        if (shown.content_size.y - list_was).abs() > 0.5 {
+            ui.ctx().request_repaint();
+        }
+        st.list_height = Some(shown.content_size.y);
     };
     match fibex {
         Some(f) => {
-            // Room for the list as it is (its lifecycles too), up to 60 % of
-            // the panel, also when the list grew after the panel first
-            // showed (FIBEX picks remembered: owner, 2026-11-25, the
-            // argument tree took the panel and hid the lifecycles). Drag the
-            // divider for more; the tree has the rest.
-            let want = (n_signals as f32 * 24.0 + 90.0).clamp(100.0, (ui.available_height() * 0.6).max(100.0));
-            egui::Panel::top("signals_list")
-                .resizable(true)
-                .default_size(want)
-                .min_size(want)
-                .frame(egui::Frame::NONE)
-                .show(ui, list);
+            // The list first (owner: the signals and their lifecycles, not
+            // the argument tree): all of it, as it is now, while the tree
+            // keeps some room; the tree has the rest. A drag of the divider
+            // holds for every tab, until a double click on it.
+            let id = egui::Id::unique("signals_split");
+            let dragged = ui.data(|d| d.get_temp::<f32>(id));
+            let (all, top) = (ui.available_height(), ui.cursor().top());
+            let height = split_height(all, list_was, f.files.len(), dragged);
+            ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
+                ui.set_min_height(height);
+                list(ui);
+            });
+            if let Some(to) = divider(ui, id) {
+                ui.data_mut(|d| match to {
+                    Some(y) => drop(d.insert_temp(id, y - top)),
+                    None => d.remove::<f32>(id),
+                });
+            }
             out.fibex = fibex_ui(ui, fibex, fibex_autoload);
             // `|=`: a − in the list above may have changed the picks too.
             out.args_changed |= arg_tree(ui, st, f, arg_picks, plot);
@@ -1042,6 +1055,42 @@ Off: kept, not computed
         }
     }
     out
+}
+
+/// The height of the panel's list above the FIBEX part, of `all` there is:
+/// `content` (what it holds) as far as the FIBEX part keeps its buttons, its
+/// `files` and some rows of the tree; or as `dragged`, with the divider in reach.
+fn split_height(all: f32, content: f32, files: usize, dragged: Option<f32>) -> f32 {
+    // Room for a scroll bar at the bottom, when rows are wider than the panel.
+    let list = content + 12.0;
+    let fibex = (170.0 + 18.0 * files as f32).min(all * 0.4);
+    match dragged {
+        Some(h) => h.clamp(60.0, (all - 60.0).max(60.0)),
+        None => list.clamp(60.0, (all - fibex).max(60.0)),
+    }
+}
+
+/// A line to drag: where what is above it should end now, or `Some(None)`
+/// for a double click (back to the height worked out).
+fn divider(ui: &mut egui::Ui, id: egui::Id) -> Option<Option<f32>> {
+    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), 8.0));
+    let r = ui.interact(rect, id, egui::Sense::click_and_drag());
+    let stroke = if r.dragged() || r.hovered() {
+        ui.visuals().widgets.hovered.fg_stroke
+    } else {
+        ui.visuals().widgets.noninteractive.bg_stroke
+    };
+    ui.painter().hline(rect.x_range(), rect.center().y, stroke);
+    let r = r
+        .on_hover_cursor(egui::CursorIcon::ResizeVertical)
+        .on_hover_text("Drag: more room for the signals or for FIBEX. Double click: as the signals need");
+    if r.double_clicked() {
+        return Some(None);
+    }
+    // The pointer's place, not its moves: it stays on the line, also past
+    // where the line can go.
+    let above = rect.height() / 2.0 + ui.spacing().item_spacing.y;
+    r.interact_pointer_pos().filter(|_| r.dragged()).map(|p| Some(p.y - above))
 }
 
 /// The lifecycle form: its name, its lines, what starts one, how one ends;
@@ -1214,6 +1263,9 @@ fn lifecycles_list(
                 egui::ScrollArea::vertical()
                     .id_salt(("lifecycles_rows", def.name()))
                     .max_height(320.0)
+                    // Not squeezed where the panel's list is low: that one scrolls,
+                    // and its height is worked out from this.
+                    .min_scrolled_height(320.0)
                     .auto_shrink([false, true])
                     .show_rows(ui, row_height, l.lives.len() + 1, |ui, rows| {
                         egui::Grid::new(("lifecycles_grid", def.name())).num_columns(5).striped(true).show(ui, |ui| {
@@ -1574,7 +1626,7 @@ fn arg_tree(
     let open = st.tree.1.unwrap_or(args.len() <= 50);
     let tree = st.tree.0;
     // The rest of the panel (drag the divider above for more).
-    let h = ui.available_height().max(120.0);
+    let h = ui.available_height().max(60.0);
     egui::ScrollArea::both().id_salt("fibex_args").max_height(h).auto_shrink([false, false]).show(ui, |ui| {
         // Group consecutive arguments (the list is sorted) by ECU, then
         // APID / CTID, then message.
@@ -2078,6 +2130,19 @@ query drops(cam)
         let (names, value) = room_of(&long, 460.0);
         assert!((10..32).contains(&names) && value >= 8, "{names} {value}");
         assert_eq!(room_of(&long, 200.0).0, 10, "never under 10");
+    }
+
+    /// The list has the room it needs, the FIBEX part what is left and
+    /// never nothing; a drag decides instead.
+    #[test]
+    fn the_list_comes_before_the_fibex_part() {
+        assert_eq!(split_height(800.0, 300.0, 1, None), 312.0, "all of it");
+        assert_eq!(split_height(800.0, 5000.0, 1, None), 800.0 - 188.0, "the tree keeps some rows");
+        assert_eq!(split_height(300.0, 5000.0, 9, None), 180.0, "a low panel: most is the list's");
+        assert_eq!(split_height(800.0, 300.0, 1, Some(500.0)), 500.0);
+        assert_eq!(split_height(800.0, 300.0, 1, Some(5000.0)), 740.0, "the divider stays in reach");
+        assert_eq!(split_height(800.0, 300.0, 1, Some(-50.0)), 60.0);
+        assert_eq!(split_height(50.0, 300.0, 1, None), 60.0);
     }
 
     /// Names that don't fit keep their start and end, and differ where the
