@@ -17,7 +17,7 @@ use nerka_core::lifecycle::{self, LifecycleDef};
 use nerka_core::{
     Library, LineNo, LogSource, SearchResult, SignalDef, SignalKind, SignalOptions, SignalScope, SignalSeries, Signals,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// The panel's state in one tab.
@@ -428,7 +428,11 @@ pub fn signals_panel(ui: &mut egui::Ui, st: &mut SignalsUi, input: Input<'_>) ->
             }
             // The value column gets the room the other columns leave
             // (owner, 2026-10-28: a fixed cut wasted a wide panel).
-            let (name_fit, fit) = value_room(ui, signals, chosen, conflicts, agent);
+            let off: Vec<Arc<SignalDef>> = saved.iter().filter(|d| !signal_on(d)).cloned().collect();
+            let names: Vec<String> =
+                signals.iter().map(|d| d.name()).chain(off.iter().map(|d| d.name())).map(|n| format!("@{n}")).collect();
+            let (name_fit, fit) = value_room(ui, signals, &names, chosen, conflicts, agent);
+            let mut names = cut_names(&names, name_fit).into_iter();
             let mut remove = None;
             let mut switch: Option<(String, bool)> = None;
             let mut remove_arg: Option<String> = None;
@@ -503,8 +507,7 @@ pub fn signals_panel(ui: &mut egui::Ui, st: &mut SignalsUi, input: Input<'_>) ->
                         }
                         h
                     };
-                    // Long names keep their end, where they differ.
-                    let name = crate::plot::name_tail(&format!("@{}", d.name()), name_fit);
+                    let name = names.next().unwrap_or_default();
                     // It hides another of its name: said, not resolved.
                     match hidden.get(d.name()) {
                         Some(h) => {
@@ -784,14 +787,15 @@ pub fn signals_panel(ui: &mut egui::Ui, st: &mut SignalsUi, input: Input<'_>) ->
                 }
                 // The saved ones switched off in this tab: listed, to
                 // switch on again.
-                let off = |d: &SignalDef| !signal_on(d);
-                for d in saved.iter().filter(|d| off(d)) {
+                for d in &off {
                     ui.label("");
                     ui.label("");
                     let what = if d.as_lifecycle().is_some() { "lifecycle" } else { d.kind().as_str() };
-                    ui.label(RichText::new(format!("@{}", d.name())).monospace().weak()).on_hover_text(format!(
-                        "Off: kept, not computed
+                    ui.label(RichText::new(names.next().unwrap_or_default()).monospace().weak()).on_hover_text(format!(
+                        "@{}
+Off: kept, not computed
 {}",
+                        d.name(),
                         d.spec()
                     ));
                     ui.weak(what);
@@ -1340,13 +1344,16 @@ fn is_agents(agent: &[SignalDef], d: &SignalDef) -> bool {
 
 /// How many characters fit in the list's name and value columns: the
 /// panel's width less the other columns (the last as wide as its widest
-/// row's buttons). Names take up to 32 characters, values at least 8; in a
-/// narrow panel the names give way first, down to 10 (shown by their end).
+/// row's buttons). `names`: the signals', then those switched off. They show whole
+/// where values keep 16 characters, up to 32 where they keep 8 (owner: FIBEX
+/// names are long, and a fixed cap left a wide panel's room unused); in a
+/// narrow panel the names give way first, down to 10 ([`cut_names`]).
 /// Owner, 2026-11-15: a fixed allowance and 32-character names left ⚙,
 /// Save to pack and ↺ past the panel's right edge with long names.
 fn value_room(
     ui: &egui::Ui,
     signals: &Signals,
+    names: &[String],
     chosen: &HashMap<String, SignalOptions>,
     conflicts: &HashMap<String, Vec<(String, SignalOptions)>>,
     agent: &[SignalDef],
@@ -1375,7 +1382,8 @@ fn value_room(
                 label("FIBEX") + button("⚙") + if changed { button("↺") } else { 0.0 } + button("−")
             } else {
                 let conflict = conflicts.contains_key(d.name());
-                label("query ← 99")
+                label(if d.queries().len() > 1 { "query ← 99" } else { "query" })
+                    + if d.query_values().is_empty() { 0.0 } else { button(" ƒ") }
                     + button("⚙")
                     + if conflict { label("⚠") } else { 0.0 }
                     + match (changed, conflict) {
@@ -1385,14 +1393,74 @@ fn value_room(
                     }
             }
         })
+        // Those switched off have a saved one's buttons.
+        .chain((names.len() > signals.len()).then(|| button("☐") + button("✎") + button("−")))
         .fold(0.0, f32::max);
     // Plot and log boxes, kind list, scope and the gaps between the columns.
-    const FIXED: f32 = 200.0;
-    let free = ((ui.available_width() - FIXED - last) / cw).max(0.0) as usize;
-    let wanted = signals.iter().map(|d| d.name().chars().count() + 1).max().unwrap_or(0).min(32);
-    let least_value = 8 + SUFFIX;
-    let names = wanted.min(free.saturating_sub(least_value)).max(10.min(wanted));
+    let filtered = signals.iter().any(|d| d.scope() == SignalScope::Filtered);
+    let fixed = 150.0 + button(if filtered { "filtered" } else { "all" });
+    let free = ((ui.available_width() - fixed - last) / cw).max(0.0) as usize;
+    let longest = names.iter().map(|n| n.chars().count()).max().unwrap_or(0);
+    let leaving = |value: usize| free.saturating_sub(value + SUFFIX);
+    let names = longest.min(leaving(8).min(32).max(leaving(16))).max(10.min(longest));
     (names, free.saturating_sub(names).saturating_sub(SUFFIX).max(8))
+}
+
+/// `names` cut to `fit` characters each, in the middle: a FIBEX argument's
+/// starts with what it is and ends with its message and place
+/// (`free_slots_m1234_0`). Names that would look the same are shown from
+/// where they differ instead.
+fn cut_names(names: &[String], fit: usize) -> Vec<String> {
+    let fit = fit.max(3);
+    let chars: Vec<Vec<char>> = names.iter().map(|n| n.chars().collect()).collect();
+    let middle = |c: &[char]| -> String {
+        if c.len() <= fit {
+            return c.iter().collect();
+        }
+        let end = (fit - 1) / 2;
+        let start = fit - 1 - end;
+        c[..start].iter().chain(&['…']).chain(&c[c.len() - end..]).collect()
+    };
+    // `fit` characters from `at` on, `…` where something is left out (more
+    // than the `@`: that stays).
+    let from = |c: &[char], at: usize| -> String {
+        if at <= 1 {
+            return c[..fit - 1].iter().chain(&['…']).collect();
+        }
+        let at = at.min(c.len().saturating_sub(fit - 1));
+        let rest = &c[at..];
+        let (room, more) = if rest.len() < fit { (rest.len(), false) } else { (fit - 2, true) };
+        ['…'].iter().chain(&rest[..room]).chain(more.then_some(&'…')).collect()
+    };
+    let mut out: Vec<String> = chars.iter().map(|c| middle(c)).collect();
+    let mut same: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, n) in out.iter().enumerate().filter(|(i, _)| chars[*i].len() > fit) {
+        same.entry(n).or_default().push(i);
+    }
+    let same: Vec<Vec<usize>> = same.into_values().filter(|g| g.len() > 1).collect();
+    for group in same {
+        let longest = group.iter().map(|&i| chars[i].len()).max().unwrap_or(0);
+        // The first place that tells the most of them apart.
+        let told = |at: usize| group.iter().map(|&i| from(&chars[i], at)).collect::<HashSet<_>>().len();
+        let (mut best, mut most) = (1, 0);
+        for at in 1..longest {
+            let n = told(at);
+            if n > most {
+                (best, most) = (at, n);
+            }
+            if n == group.len() {
+                break;
+            }
+        }
+        // With what stands before the difference, as far as it fits.
+        while best > 1 && told(best - 1) == most {
+            best -= 1;
+        }
+        for &i in &group {
+            out[i] = from(&chars[i], best);
+        }
+    }
+    out
 }
 
 /// A value cut to `fit` characters (the hover has all of it).
@@ -1982,8 +2050,10 @@ query drops(cam)
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, 400.0));
             let mut fit = (0, 0);
             let none = HashMap::new();
+            let names: Vec<String> = sig.iter().map(|d| format!("@{}", d.name())).collect();
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-                egui::CentralPanel::default().show(ui, |ui| fit = value_room(ui, sig, &none, &HashMap::new(), &[]));
+                egui::CentralPanel::default()
+                    .show(ui, |ui| fit = value_room(ui, sig, &names, &none, &HashMap::new(), &[]));
             });
             out.textures_delta.clear();
             fit
@@ -1996,10 +2066,43 @@ query drops(cam)
         // (owner, 2026-11-15: the row's buttons were past its right edge).
         let mut long = Signals::default();
         long.set(SignalDef::parse_spec(r"frame_drops_of_the_front_camera_x(v)=/v=(?<v>\d+)/").unwrap());
-        assert_eq!(room_of(&long, 1200.0).0, 32, "wide: as long as names get");
+        assert_eq!(room_of(&long, 1200.0).0, 34, "wide: whole");
+        // FIBEX names are longer: whole too where the panel has the room,
+        // the values keep some.
+        let mut fibex = Signals::default();
+        let name = "number_of_dropped_frames_since_the_last_start_m1234_0";
+        fibex.set(SignalDef::parse_spec(&format!(r"{name}(v)=/v=(?<v>\d+)/")).unwrap());
+        assert_eq!(room_of(&fibex, 1200.0).0, name.len() + 1);
+        let (names, value) = room_of(&fibex, 700.0);
+        assert!((32..name.len()).contains(&names) && value >= 8, "{names} {value}");
         let (names, value) = room_of(&long, 460.0);
         assert!((10..32).contains(&names) && value >= 8, "{names} {value}");
         assert_eq!(room_of(&long, 200.0).0, 10, "never under 10");
+    }
+
+    /// Names that don't fit keep their start and end, and differ where the
+    /// whole names do.
+    #[test]
+    fn cut_names_can_be_told_apart() {
+        let cut = |names: &[&str], fit| cut_names(&names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>(), fit);
+        assert_eq!(cut(&["@speed", "@free_slots_in_the_queue_m1234_0"], 16), ["@speed", "@free_sl…m1234_0"]);
+        assert_eq!(cut(&["@żółw_ćma_źdźbło"], 7), ["@żó…bło"]);
+        // The start and the end say which.
+        let ends = cut(&["@nav_speed_of_the_car_front", "@nav_speed_of_the_car_rear"], 12);
+        assert_eq!(ends, ["@nav_s…front", "@nav_s…_rear"]);
+        // Only the middle differs: shown from there.
+        let names = ["@camera_driver_front_left_state_m7_0", "@camera_driver_front_right_state_m7_0"];
+        let shown = cut(&names, 14);
+        assert_ne!(shown[0], shown[1]);
+        assert!(shown[0].contains('l') && shown[1].contains('r'), "{shown:?}");
+        // Many alike, at several widths: none the same, none too long.
+        let many: Vec<String> = (10..60).map(|i| format!("@status_of_the_unit_{i}_in_the_rack_m9_0")).collect();
+        for fit in 10..45 {
+            let shown = cut_names(&many, fit);
+            assert!(shown.iter().all(|n| n.chars().count() <= fit), "{fit}: {shown:?}");
+            assert_eq!(shown.iter().collect::<HashSet<_>>().len(), many.len(), "{fit}: {shown:?}");
+        }
+        assert!(cut(&[], 10).is_empty());
     }
 
     /// Owner, 2026-10-28: a whole group in or out at once.

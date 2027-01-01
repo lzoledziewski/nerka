@@ -175,7 +175,9 @@ only, as checks are: other tabs keep theirs, new tabs start as it is
 saved, and a [preset](library.md#presets) can say which. **New signal or
 lifecycle** adds one. The line window (`Enter`) lists the line's own signals, a
 value that changed what was held before coloured (`was 10`), and below,
-folded, the others' states held from earlier lines.
+folded, the others' states held from earlier lines. Long names, as FIBEX
+arguments have, show whole where the panel is wide enough (drag its edge);
+a cut one (`@free_sl…m1234_0`) shows whole on hover.
 
 A query's or FIBEX signal's kind, scope and ⚙ (lifecycle, default) change
 it **in this tab only**. A query signal changed so shows ●; 💾 (**Save
