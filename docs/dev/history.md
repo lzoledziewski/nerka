@@ -4,6 +4,17 @@ What each release changed, newest first; the next release, with its
 pre-releases, is on top until it is out. A sentence or two per change: the details are
 in `features.md`, `gui-decisions.md` and the design docs.
 
+## Next release (in progress)
+
+- Signals' values in the main view and the search results: picked in their
+  right-click menu (**Show signals**) or with the Signals panel's **log**
+  boxes, on a row above each line that
+  carries them, with what they were before a change, and in copied lines.
+- The line window's `was` follows a signal's lifecycle and default.
+- The Signals panel shows long names whole where it has the room (they were
+  cut at 32 characters), and cuts the others so that they stay different. Its FIBEX part no longer
+  covers the lifecycles: it has the room the list leaves.
+
 ## 0.5.0 (2026-12-19; alpha.1 2026-12-13, alpha.2 2026-12-17, alpha.3 2026-12-18)
 
 - Captures read TCP streams, DoIP / UDS (a shipped definition, requests

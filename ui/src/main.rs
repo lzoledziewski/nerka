@@ -59,6 +59,7 @@ mod saved_list;
 mod search_box;
 mod settings;
 mod shot;
+mod signal_rows;
 mod signals;
 mod skips;
 mod sync;
@@ -85,6 +86,7 @@ use prefs::SearchPrefs;
 use saved_list::SavedList;
 use search_box::*;
 use settings::*;
+use signal_rows::{ShowSignals, SignalMenu, SignalRows};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -2931,6 +2933,7 @@ impl App {
                 }
             }
         }
+        let args = self.fibex_arguments();
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
         if show_bookmarks {
             let mut notes = self.prefs.bookmark_notes;
@@ -2972,6 +2975,7 @@ impl App {
                         file: &*file,
                         line,
                         plot: &mut plot::lock(&tab.plot),
+                        shown: &mut tab.shown_signals,
                         views: &mut tab.views,
                         kept: tab.session.result(),
                         fibex: fibex.as_deref(),
@@ -3169,7 +3173,7 @@ impl App {
             .resizable(true)
             .default_size(260.0)
             .min_size(120.0)
-            .show(ui, |ui| tab.search_panel(ui, &*file, search_history))
+            .show(ui, |ui| tab.search_panel(ui, &*file, search_history, &args))
             .inner;
         let (plotted, saved_plots) = {
             let p = plot::lock(&tab.plot);
@@ -3308,7 +3312,7 @@ impl App {
         for e in self.plots.errors.drain(..) {
             tab.status = format!("Plots: {e}");
         }
-        egui::CentralPanel::default().show(ui, |ui| tab.main_panel(ui, &*file));
+        egui::CentralPanel::default().show(ui, |ui| tab.main_panel(ui, &*file, &args));
         let after = tab.search_prefs();
         if after != before {
             self.save_prefs_from(after);
@@ -3594,6 +3598,9 @@ impl App {
                     && on.remove(&old.to_lowercase())
                 {
                     on.insert(new.to_lowercase());
+                }
+                for n in t.shown_signals.iter_mut().filter(|n| n.eq_ignore_ascii_case(&old)) {
+                    n.clone_from(&new);
                 }
             }
         }
@@ -3973,10 +3980,15 @@ query timeouts  labels: vision
         let free: Vec<(&str, Option<&str>, &str)> =
             own.iter().map(|s| (s.name.as_str(), s.value.as_deref(), s.origin)).collect();
         assert_eq!(free, [("free_slots", Some("512"), "FIBEX, not used")]);
-        tab.arg_picks = args.clone();
-        tab.choices_gen += 1;
+        // Shown in the views (their menu), it becomes one.
+        tab.show_signals(ShowSignals::Toggle("free_slots".into()), &args);
+        assert_eq!(tab.arg_picks, args);
         tab.refresh_signals(&ctx, &Library::new(), &Signals::default(), 0);
         settle(&mut tab, &ctx);
+        let file = tab.file.clone().unwrap();
+        let rows = tab.signal_rows(&*file, &args, None);
+        assert_eq!(rows.text(1).as_deref(), Some("@free_slots = 64 (was 512)"));
+        assert!(rows.menu.is_none(), "listed only while the menu is open");
         let d = tab.signals.get("free_slots").expect("a signal");
         assert_eq!((d.kind(), d.argument_index()), (SignalKind::Num, Some(0)));
         tab.mode = Mode::Query;
@@ -4029,6 +4041,7 @@ query timeouts  labels: vision
                         file: &*file,
                         line: 0,
                         plot: &mut plot::lock(&tab.plot),
+                        shown: &mut tab.shown_signals,
                         views: &mut tab.views,
                         kept: None,
                         fibex: Some(&*fibex),
@@ -4057,6 +4070,7 @@ query timeouts  labels: vision
         }
         assert!(tab.arg_picks.is_empty());
         assert!(plot::lock(&tab.plot).plotted.is_empty());
+        assert!(tab.shown_signals.is_empty(), "nor shown in the log");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -4093,6 +4107,306 @@ query timeouts  labels: vision
         assert_eq!((v.elapsed, v.remaining, v.timing_text().as_str()), (None, None, ""));
         let last = tab.line_signals(4, &[]);
         assert_eq!(last.iter().find(|s| s.name == "gear").unwrap().timing_text(), "for 0.00 s");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The main view's **Show signals**: ticked in its menu, which stays
+    /// open for more, the values show above the lines that carry them; the
+    /// `was` is the whole log's, whatever the filter hides.
+    #[test]
+    fn signals_are_shown_from_the_main_views_menu() {
+        let dir = std::env::temp_dir().join(format!("nerka-gui-show-signals-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("app.log");
+        std::fs::write(&log, "speed=40 gear=N\nspeed=41 skip\nspeed=42 gear=D\n").unwrap();
+        let ctx = egui::Context::default();
+        let mut tab = Tab::open(&ctx, log, &SearchPrefs::default());
+        settle(&mut tab, &ctx);
+        tab.signals.set(nerka_core::SignalDef::parse_spec(r"speed=/speed=(?<speed>\d+)/").unwrap());
+        tab.signals.set(nerka_core::SignalDef::parse_spec(r"gear:enum=/gear=(?<gear>\w)/").unwrap());
+        tab.signals_changed(&ctx);
+        settle(&mut tab, &ctx);
+        tab.mode = Mode::Query;
+        tab.pattern = "NOT /skip/".into();
+        assert!(tab.start_search(&ctx));
+        settle(&mut tab, &ctx);
+        assert_eq!(tab.main_rows(), 2);
+
+        let file = tab.file.clone().unwrap();
+        let mut t = 0.0;
+        // A frame's texts and where they are.
+        let mut frame = |tab: &mut Tab, events: Vec<egui::Event>| -> Vec<(String, egui::Pos2)> {
+            t += 0.1;
+            let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 500.0));
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(t), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| tab.main_panel(ui, &*file, &[]));
+            });
+            out.textures_delta.clear();
+            let text = |c: &egui::epaint::ClippedShape| match &c.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos + t.galley.size() / 2.0)),
+                _ => None,
+            };
+            out.shapes.iter().filter_map(text).collect()
+        };
+        let click = |pos, button| {
+            let e = |pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+            [vec![egui::Event::PointerMoved(pos)], vec![e(true)], vec![e(false)], vec![], vec![]]
+        };
+        let find = |texts: &[(String, egui::Pos2)], what: &str| {
+            texts.iter().find(|(t, _)| t.contains(what)).unwrap_or_else(|| panic!("{what} in {texts:?}")).1
+        };
+        let mut go = |tab: &mut Tab, frames: [Vec<egui::Event>; 5]| {
+            frames.into_iter().map(|e| frame(tab, e)).last().expect("frames")
+        };
+        let idle = || std::array::from_fn(|_| Vec::new());
+        let shown = |texts: &[(String, egui::Pos2)]| -> Vec<String> {
+            texts.iter().map(|t| t.0.clone()).filter(|t| t.starts_with('📈')).collect()
+        };
+
+        let texts = go(&mut tab, idle());
+        assert!(shown(&texts).is_empty(), "nothing until picked");
+        let texts = go(&mut tab, click(find(&texts, "speed=42"), egui::PointerButton::Secondary));
+        let texts = go(&mut tab, click(find(&texts, "Show signals"), egui::PointerButton::Primary));
+        assert!(texts.iter().any(|t| t.0 == "@speed  42  (was 41)"), "{texts:?}");
+        let texts = go(&mut tab, click(find(&texts, "@speed  42"), egui::PointerButton::Primary));
+        assert_eq!(tab.shown_signals, ["speed"]);
+        assert_eq!(shown(&texts), ["📈 @speed = 40", "📈 @speed = 42 (was 41)"]);
+        // Still open: another tick.
+        let texts = go(&mut tab, click(find(&texts, "@gear   D"), egui::PointerButton::Primary));
+        assert_eq!(tab.shown_signals, ["speed", "gear"]);
+        assert_eq!(shown(&texts), ["📈 @speed = 40 · @gear = N", "📈 @speed = 42 (was 41) · @gear = D (was N)"]);
+        let texts = go(&mut tab, click(find(&texts, "Show none"), egui::PointerButton::Primary));
+        assert!(tab.shown_signals.is_empty() && shown(&texts).is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The Signals panel's **log** box is the views' Show signals: ticked
+    /// there, the values show above the lines; a renamed signal stays.
+    #[test]
+    fn signals_are_shown_in_the_log_from_the_signals_panel() {
+        let dir = std::env::temp_dir().join(format!("nerka-gui-log-box-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("app.log");
+        std::fs::write(&log, "2025-10-18 10:00:00.5 speed=40\nx\n2025-10-18 10:00:01.5 speed=42\n").unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App { show_signals: true, ..Default::default() };
+        let spec = r"speed=/speed=(?<speed>\d+)/";
+        app.saved_signals.items.set(nerka_core::SignalDef::parse_spec(spec).unwrap());
+        // A query's signal, whose kind is a list: the widest rows.
+        let pack = "pack car\nquery gear  signals: gear:enum\n    /gear=(?<gear>\\w)/\n";
+        app.library.add(pack::parse_pack("car.nerka-pack", pack).unwrap()).unwrap();
+        app.open(&ctx, log);
+        settle_app(&mut app, &ctx);
+        app.tabs[0].picks.add(&app.library, "car.gear", Use::Signal, None);
+        settle_app(&mut app, &ctx);
+        let t = std::cell::Cell::new(0.0);
+        let frame = |app: &mut App, events: Vec<egui::Event>| -> Vec<(String, egui::Rect)> {
+            t.set(t.get() + 0.1);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 800.0));
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(t.get()), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            let text = |c: &egui::epaint::ClippedShape| match &c.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.galley.rect.translate(t.pos.to_vec2()))),
+                _ => None,
+            };
+            out.shapes.iter().filter_map(text).collect()
+        };
+        // The box: in the column under "log", in the signal's row.
+        let click_box = |app: &mut App| {
+            frame(app, vec![]);
+            let texts = frame(app, vec![]);
+            let at = |what: &str| texts.iter().find(|t| t.0 == what).unwrap_or_else(|| panic!("{what} in {texts:?}")).1;
+            let pos = egui::pos2(at("log").left() + 6.0, at("@speed").center().y);
+            let e = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            for events in [vec![egui::Event::PointerMoved(pos)], vec![e(true)], vec![e(false)], vec![]] {
+                frame(app, events);
+            }
+        };
+        let rows = |app: &mut App| -> Vec<String> {
+            frame(app, vec![]).into_iter().map(|t| t.0).filter(|t| t.starts_with("📈 @")).collect()
+        };
+        // The row's last button is inside the panel with both boxes in front.
+        frame(&mut app, vec![]);
+        settle_app(&mut app, &ctx);
+        let texts = frame(&mut app, vec![]);
+        assert!(texts.iter().any(|t| t.0 == "@gear"), "{texts:?}");
+        let minus = texts.iter().find(|t| t.0 == "−").expect("its − button").1;
+        // The button is 24 points wide, the panel's margin 8.
+        assert!(minus.center().x + 12.0 <= 1400.0 - 8.0, "{minus:?}");
+        assert!(rows(&mut app).is_empty());
+        click_box(&mut app);
+        assert_eq!(app.tabs[0].shown_signals, ["speed"]);
+        assert!(plot::lock(&app.tabs[0].plot).plotted.is_empty(), "not the plot's box");
+        assert_eq!(rows(&mut app), ["📈 @speed = 40", "📈 @speed = 42 (was 40)"]);
+        click_box(&mut app);
+        assert!(app.tabs[0].shown_signals.is_empty() && rows(&mut app).is_empty());
+
+        app.tabs[0].shown_signals = vec!["speed".into()];
+        app.apply_panel_edits(false, false, Some(("speed".into(), "velocity".into())), None, false);
+        assert_eq!(app.tabs[0].shown_signals, ["velocity"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// With FIBEX files loaded the Signals panel shows the signals and their
+    /// lifecycles first, without a drag; the divider changes it, a double
+    /// click on it changes it back.
+    #[test]
+    fn lifecycles_show_above_the_fibex_part() {
+        let dir = std::env::temp_dir().join(format!("nerka-gui-split-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("app.log");
+        std::fs::write(&log, "boot\nspeed=1\n".repeat(6)).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App { show_signals: true, ..Default::default() };
+        let mut fibex = nerka_core::Fibex::default();
+        fibex.add("t.xml", QUEUE_FIBEX).unwrap();
+        app.fibex = Some(Arc::new(fibex));
+        app.saved_signals.items.set(nerka_core::SignalDef::parse_spec("lifecycle run: start /boot/").unwrap());
+        app.open(&ctx, log);
+        settle_app(&mut app, &ctx);
+        let t = std::cell::Cell::new(0.0);
+        let frame = |app: &mut App, events: Vec<egui::Event>| -> Vec<(String, egui::Rect, egui::Rect)> {
+            t.set(t.get() + 0.1);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 800.0));
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(t.get()), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            let text = |c: &egui::epaint::ClippedShape| match &c.shape {
+                egui::Shape::Text(t) => {
+                    Some((t.galley.text().to_owned(), t.galley.rect.translate(t.pos.to_vec2()), c.clip_rect))
+                }
+                _ => None,
+            };
+            out.shapes.iter().filter_map(text).collect()
+        };
+        let settled = |app: &mut App| (0..8).map(|_| frame(app, vec![])).last().expect("frames");
+        let fibex_at = |texts: &[(String, egui::Rect, egui::Rect)]| {
+            texts.iter().find(|t| t.0 == "FIBEX").expect("the FIBEX part").1.top()
+        };
+        let texts = settled(&mut app);
+        // A row each: none under the divider, none scrolled out.
+        let runs = texts.iter().filter(|t| t.0 == "▾ filter" && t.2.contains_rect(t.1)).count();
+        assert_eq!(runs, 6, "every boot in view");
+        let was = fibex_at(&texts);
+
+        let button = |y: f32, pressed| egui::Event::PointerButton {
+            pos: egui::pos2(1200.0, y),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let to = |y: f32| egui::Event::PointerMoved(egui::pos2(1200.0, y));
+        // The divider is just above the FIBEX part.
+        let y = was - 8.0;
+        for events in [vec![to(y)], vec![button(y, true)], vec![to(y - 60.0)], vec![button(y - 60.0, false)]] {
+            frame(&mut app, events);
+        }
+        let now = fibex_at(&settled(&mut app));
+        assert!((was - now - 60.0).abs() < 2.0, "dragged up: {was} {now}");
+        let y = now - 8.0;
+        let clicks = [vec![to(y)], vec![button(y, true)], vec![button(y, false)]];
+        for events in clicks.into_iter().chain([vec![button(y, true)], vec![button(y, false)]]) {
+            frame(&mut app, events);
+        }
+        // At once: the list doesn't grow into its height frame by frame.
+        assert_eq!(fibex_at(&frame(&mut app, vec![])), was, "as before");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The search results show the same signals: bookmarks listed there
+    /// with a search, signals ticked in that view's menu, and the lines
+    /// copied with their notes and values. The main view shows them too.
+    #[test]
+    fn signals_are_shown_and_copied_from_the_search_results() {
+        let dir = std::env::temp_dir().join(format!("nerka-gui-hit-signals-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("app.log");
+        std::fs::write(&log, "speed=40 gear=N\nspeed=41 skip\nspeed=42 gear=D\nend\n").unwrap();
+        let ctx = egui::Context::default();
+        let mut tab = Tab::open(&ctx, log, &SearchPrefs::default());
+        settle(&mut tab, &ctx);
+        tab.signals.set(nerka_core::SignalDef::parse_spec(r"speed=/speed=(?<speed>\d+)/").unwrap());
+        tab.signals.set(nerka_core::SignalDef::parse_spec(r"gear:enum=/gear=(?<gear>\w)/").unwrap());
+        tab.signals_changed(&ctx);
+        tab.notes = NoteMode::LineBefore;
+        tab.set_bookmark(0, "start", "parked".into());
+        tab.set_bookmark(2, "drive", "moving".into());
+        settle(&mut tab, &ctx);
+        tab.search.set("query", "bookmark");
+        tab.run_search_box(&ctx);
+        settle(&mut tab, &ctx);
+        assert_eq!(tab.search_hits().expect("hits").1.lines, [0, 2]);
+        // The main view's cursor is elsewhere: the menu is of the hit's line.
+        tab.goto_line(3);
+
+        let file = tab.file.clone().unwrap();
+        let t = std::cell::Cell::new(0.0);
+        // A frame of one view: its texts, where they are, and what was copied.
+        let frame = |tab: &mut Tab, hits: bool, events: Vec<egui::Event>| {
+            t.set(t.get() + 0.1);
+            let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 500.0));
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(t.get()), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    if hits {
+                        tab.search_panel(ui, &*file, &SearchHistory::default(), &[]);
+                    } else {
+                        tab.main_panel(ui, &*file, &[]);
+                    }
+                });
+            });
+            out.textures_delta.clear();
+            let text = |c: &egui::epaint::ClippedShape| match &c.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos + t.galley.size() / 2.0)),
+                _ => None,
+            };
+            let copied = out.platform_output.commands.iter().find_map(|c| match c {
+                egui::OutputCommand::CopyText(s) => Some(s.clone()),
+                _ => None,
+            });
+            (out.shapes.iter().filter_map(text).collect::<Vec<_>>(), copied)
+        };
+        let click = |tab: &mut Tab, what: &str, button| {
+            let (texts, _) = frame(tab, true, vec![]);
+            let found = texts.iter().find(|(t, _)| t.contains(what));
+            let pos = found.unwrap_or_else(|| panic!("{what} in {texts:?}")).1;
+            let e = |pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+            for events in [vec![egui::Event::PointerMoved(pos)], vec![e(true)], vec![e(false)], vec![], vec![]] {
+                frame(tab, true, events);
+            }
+        };
+        let (left, right) = (egui::PointerButton::Primary, egui::PointerButton::Secondary);
+        click(&mut tab, "speed=42", right);
+        click(&mut tab, "Show signals", left);
+        click(&mut tab, "@speed  42  (was 41)", left);
+        click(&mut tab, "@gear   D", left);
+        assert_eq!(tab.shown_signals, ["speed", "gear"]);
+        // Closes the menu, then gives the view the focus.
+        click(&mut tab, "speed=40 gear=N", left);
+        click(&mut tab, "speed=40 gear=N", left);
+
+        let values = ["@speed = 40 · @gear = N", "@speed = 42 (was 41) · @gear = D (was N)"];
+        for (hits, want) in [(true, values.to_vec()), (false, vec![values[0], "@speed = 41 (was 40)", values[1]])] {
+            frame(&mut tab, hits, vec![]);
+            let (texts, _) = frame(&mut tab, hits, vec![]);
+            let shown: Vec<&str> = texts.iter().filter_map(|t| t.0.strip_prefix("📈 ")).collect();
+            assert_eq!(shown, want, "hits: {hits}");
+        }
+        click(&mut tab, "speed=40 gear=N", left);
+        tab.hits_view.picked = [0, 2].into();
+        let (_, copied) = frame(&mut tab, true, vec![egui::Event::Copy]);
+        let want = format!(
+            "// start · parked\n// {}\nspeed=40 gear=N\n// drive · moving\n// {}\nspeed=42 gear=D",
+            values[0], values[1]
+        );
+        assert_eq!(copied.as_deref(), Some(want.as_str()));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -4797,6 +5111,12 @@ v=60
         for _ in 0..5 {
             run(&mut app, "with signals and plot, scroll the log", vec![over_log.clone(), wheel(-3.0)]);
         }
+        // Their values above the lines that carry them.
+        app.tabs[0].shown_signals = args.iter().take(6).map(|a| a.name.clone()).collect();
+        for _ in 0..5 {
+            run(&mut app, "with signals shown in the log, scroll it", vec![over_log.clone(), wheel(-3.0)]);
+        }
+        app.tabs[0].shown_signals.clear();
         let over_panel = egui::Event::PointerMoved(egui::pos2(1450.0, 400.0));
         for _ in 0..3 {
             run(&mut app, "pointer over the Signals panel", vec![over_panel.clone()]);
@@ -6548,7 +6868,7 @@ v=60
             let input = egui::RawInput { screen_rect: Some(screen), time: Some(t as f64), ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    tab.search_panel(ui, &*file, &SearchHistory::default());
+                    tab.search_panel(ui, &*file, &SearchHistory::default(), &[]);
                 });
             });
             out.textures_delta.clear();

@@ -415,6 +415,16 @@ pub struct SignalSeries {
     runs: Arc<OnceLock<Runs>>,
 }
 
+/// A value received on a line ([`SignalSeries::received`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Received<'a> {
+    pub value: ValueRef<'a>,
+    /// The state held before it; none before the first event.
+    pub before: Option<ValueRef<'a>>,
+    /// The event changed the state (`@x.changed`; the first one does).
+    pub changed: bool,
+}
+
 /// Where each state of a signal starts in a source, and when, for
 /// `.elapsed` and `.remaining` (owner, 2026-12-11: from the value's last
 /// change, not its last event). A state starts where the value changes,
@@ -620,6 +630,26 @@ impl SignalSeries {
     /// Whether the event on `row` (if any) changed the state.
     pub fn changed(&self, row: LineNo) -> bool {
         self.whole(row).is_some_and(|(ev, local, _)| ev.event(local).is_some_and(|i| ev.changed(i)))
+    }
+
+    /// The value received on `row` of the whole source, if it is an event,
+    /// with the state held before it: what a reader is told of a line. By
+    /// the rules of `@x.changed`: a file, or a lifecycle the signal is
+    /// bound to, starts it again, from its default if it has one.
+    pub fn received(&self, row: LineNo) -> Option<Received<'_>> {
+        let (p, local) = self.locate_part(self.key, row)?;
+        let ev = &*self.parts[p].2;
+        let i = ev.event(local)?;
+        let value = ev.get(i).1;
+        let default = self.default.as_ref().map(SignalValue::as_ref);
+        let (before, changed) = match self.bound(p, local) {
+            Some(first) => {
+                let before = self.state_since(p, local, first, false).map(|x| x.1).or(default);
+                (before, before != Some(value))
+            }
+            None => (i.checked_sub(1).map(|b| ev.get(b).1).or(default), ev.changed(i)),
+        };
+        Some(Received { value, before, changed })
     }
 
     /// Every event, in row order: (row in the source, value).
@@ -2966,6 +2996,79 @@ mod tests {
         let mut sig = sig;
         sig.set(SignalDef::parse_spec(r"nope=/(?<nope>x)/").unwrap());
         assert_eq!(sig.get("c").unwrap().value_error(), None);
+    }
+
+    /// What a line received and what was held before it, a change told as
+    /// `@v.changed` does: over files one after another or sorted by time,
+    /// lifecycles, defaults and a filter's lines.
+    #[test]
+    fn received_values_and_what_was_held() {
+        let text =
+            |t: &str| -> Box<dyn LogSource> { Box::new(crate::TextFile::from_bytes("t", t.as_bytes().to_vec())) };
+        // Each event as `row value<before`, `!` where it changed the state.
+        let all = |sig: &Signals, src: &dyn LogSource| -> Vec<String> {
+            let d = sig.get("v").unwrap();
+            let s = d.series(src, &Progress::new()).unwrap();
+            let changed = Query::compile_in("@v.changed", src.schema(), sig).unwrap();
+            let changed = crate::engine::search::tests::run_on(src, &Filter::Query(changed));
+            (0..src.line_count())
+                .filter_map(|l| {
+                    let r = s.received(l);
+                    assert_eq!(r.map(|r| r.value), s.event(l), "line {l}");
+                    let r = r?;
+                    assert_eq!(r.changed, changed.contains(&l), "line {l}: as @v.changed");
+                    let before = r.before.map_or("-".to_owned(), |b| d.format(b));
+                    Some(format!("{l} {}<{before}{}", d.format(r.value), if r.changed { "!" } else { "" }))
+                })
+                .collect()
+        };
+        let one = signals(&[r"v=/v=(?<v>\d+)/"]);
+        let a = "v=1\nx\nv=1\nv=2\n";
+        assert_eq!(all(&one, &*text(a)), ["0 1<-!", "2 1<1", "3 2<1!"]);
+        // One after another each file starts again, though 2 was held.
+        let two = crate::input::concat::Concat::new(vec![text(a), text("v=2\nv=3\n")]).unwrap();
+        assert_eq!(all(&one, &two), ["0 1<-!", "2 1<1", "3 2<1!", "4 2<-!", "5 3<2!"]);
+        // A lifecycle starts it again where it is bound to one.
+        let boots = text("v=1\nboot\nv=1\nv=1\n");
+        assert_eq!(all(&one, &*boots), ["0 1<-!", "2 1<1", "3 1<1"]);
+        let bound = |spec: &str| {
+            let mut sig = signals(&[spec]);
+            sig.set(SignalDef::parse_spec("lifecycle run: start /boot/").unwrap());
+            sig
+        };
+        assert_eq!(all(&bound(r"v:per(run)=/v=(?<v>\d+)/"), &*boots), ["0 1<-!", "2 1<-!", "3 1<1"]);
+        // From its default, where it has one.
+        let per = bound(r"v:per(run):default(1)=/v=(?<v>\d+)/");
+        assert_eq!(all(&per, &*text("boot\nv=1\nv=2\nboot\nv=2\n")), ["1 1<1", "2 2<1!", "4 2<1!"]);
+        let idle = signals(&[r"v:default(7)=/v=(?<v>\d+)/"]);
+        assert_eq!(all(&idle, &*text(a)), ["0 1<7!", "2 1<1", "3 2<1!"]);
+        // Built-in signals have no events of their own.
+        let time = SignalDef::source_time().series(&*boots, &Progress::new()).unwrap();
+        assert_eq!(time.received(0), None);
+    }
+
+    /// Files sorted by time are one timeline: what was held may come from
+    /// the other file's line.
+    #[test]
+    fn received_values_in_files_sorted_by_time() {
+        let dir = std::env::temp_dir().join(format!("nerka-received-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.log"), dir.join("b.log"));
+        std::fs::write(&a, "2025-10-18 10:00:00 v=1\n2025-10-18 10:00:02 v=2\n").unwrap();
+        std::fs::write(&b, "2025-10-18 10:00:01 v=2\n2025-10-18 10:00:03 v=1\n").unwrap();
+        let options = crate::OpenOptions::default();
+        let src = crate::open_merged_by_time(&[a, b], &options, &Progress::new()).unwrap().0;
+        let d = SignalDef::parse_spec(r"v=/v=(?<v>\d+)/").unwrap();
+        let s = d.series(&*src, &Progress::new()).unwrap();
+        let got: Vec<_> = (0..4)
+            .map(|l| s.received(l).map(|r| (d.format(r.value), r.before.map(|b| d.format(b)), r.changed)).unwrap())
+            .collect();
+        let row = |v: &str, b: Option<&str>, c| (v.to_owned(), b.map(str::to_owned), c);
+        assert_eq!(
+            got,
+            [row("1", None, true), row("2", Some("1"), true), row("2", Some("2"), false), row("1", Some("2"), true)]
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

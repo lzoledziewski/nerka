@@ -24,6 +24,7 @@
 //! search highlighting and copy (copied cells keep their tabs, so they
 //! paste into a spreadsheet as columns).
 
+use crate::signal_rows::{ShowSignals, SignalRows};
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, Key, Rect, Sense, Stroke, StrokeKind, Ui, pos2,
     text::{LayoutJob, TextFormat},
@@ -109,6 +110,9 @@ pub struct ViewState {
     /// The selected text when it lies in one row: its row and text, a new
     /// bookmark's name there (owner, 2026-12-02).
     pub sel_text: Option<(u64, String)>,
+    /// The right-click menu is open: what it lists of the selected row is
+    /// worked out while it is ([`SignalRows::menu`]).
+    pub menu_open: bool,
 }
 
 /// Column layout of a table view. A tab's views share one, so they stay
@@ -163,11 +167,12 @@ impl NoteMode {
     }
 }
 
-/// A row of the view on screen: a note above a line, or a line of a row (a
-/// record of several lines unfolded takes one per line).
+/// A row of the view on screen: a note or signals' values above a line, or
+/// a line of a row (a record of several lines unfolded takes one per line).
 #[derive(Debug, Clone, PartialEq)]
 enum Slot {
     Note(String),
+    Signals,
     Line(usize),
 }
 
@@ -281,6 +286,9 @@ pub struct Highlight<'a> {
     /// The main view with a search: its menu offers **Show in search
     /// results** (owner, 2026-11-25: the way back from a hit's click).
     pub in_hits: bool,
+    /// The signals shown above the lines that carry them, and the menu's
+    /// **Show signals**.
+    pub signals: Option<&'a SignalRows>,
 }
 
 /// A lifecycle's start, as the view marks it.
@@ -329,6 +337,8 @@ pub struct ViewOutput {
     pub moved_to: Option<u64>,
     /// "Show in search results" chosen from the context menu, for this row.
     pub in_hits: Option<u64>,
+    /// A choice in the context menu's **Show signals**.
+    pub show_signals: Option<ShowSignals>,
 }
 
 /// Draw `rows` rows; `line_of_row` maps a view row to a file line.
@@ -398,21 +408,26 @@ pub fn log_view(
         let head = &bytes[..bytes.len().min(MAX_UNFOLD_BYTES)];
         (head.iter().filter(|&&b| b == b'\n').count() + 1).min(MAX_UNFOLD_LINES)
     };
-    // A row's slots: its note (if shown) and its lines.
-    let row_slots = |row: u64, open: &dyn Fn(u64) -> bool| -> (Option<String>, usize) {
-        let note = note_rows.filter(|_| row < rows).and_then(|b| shown_note(b, line_of_row(row)));
-        (note, if row < rows && open(row) { line_count(row) } else { 1 })
+    let signal_rows = hl.signals.filter(|s| !s.rows.is_empty());
+    // A row's slots: what is above it (its note, its signals' values) and
+    // how many lines it has.
+    let row_slots = |row: u64, open: &dyn Fn(u64) -> bool| -> (Vec<Slot>, usize) {
+        if row >= rows {
+            return (Vec::new(), 1);
+        }
+        let line = line_of_row(row);
+        let note = note_rows.and_then(|b| shown_note(b, line)).map(Slot::Note);
+        let signals = signal_rows.filter(|s| s.has(line)).map(|_| Slot::Signals);
+        (note.into_iter().chain(signals).collect(), if open(row) { line_count(row) } else { 1 })
     };
     // `skip`: slots of the top row scrolled past (one is always shown).
     let slots = |top: u64, skip: usize, until: u64, open: &dyn Fn(u64) -> bool| -> Vec<(f32, u64, Slot)> {
         let mut out = Vec::new();
         let (mut y, mut row) = (snap(rows_rect.top()), top);
         'rows: while y < rows_rect.bottom() && row < until {
-            let (note, n) = row_slots(row, open);
-            let has_note = usize::from(note.is_some());
-            let skip = if row == top { skip.min(has_note + n - 1) } else { 0 };
-            let row_slots = note.map(Slot::Note).into_iter().chain((0..n).map(Slot::Line)).skip(skip);
-            for slot in row_slots {
+            let (above, n) = row_slots(row, open);
+            let skip = if row == top { skip.min(above.len() + n - 1) } else { 0 };
+            for slot in above.into_iter().chain((0..n).map(Slot::Line)).skip(skip) {
                 out.push((y, row, slot));
                 y += row_h;
                 if y >= rows_rect.bottom() {
@@ -452,8 +467,8 @@ pub fn log_view(
         let mut left = (((rows_rect.bottom() - snap(rows_rect.top())) / row_h).floor() as usize).max(1);
         let mut end = (0, 0);
         for row in (0..rows).rev() {
-            let (note, n) = row_slots(row, &open);
-            let count = usize::from(note.is_some()) + n;
+            let (above, n) = row_slots(row, &open);
+            let count = above.len() + n;
             if count >= left {
                 end = (row, count - left);
                 break;
@@ -533,8 +548,8 @@ pub fn log_view(
         // A slot at a time: through an unfolded record's lines, not past it.
         let open = is_open(state);
         let count = |row: u64| {
-            let (note, n) = row_slots(row, &open);
-            usize::from(note.is_some()) + n
+            let (above, n) = row_slots(row, &open);
+            above.len() + n
         };
         for _ in 0..(whole.abs() as u64).min(10 * rows_rect.height() as u64) {
             let skip = state.skipped();
@@ -564,7 +579,7 @@ pub fn log_view(
     let cells_now = Cells { widths: &widths_now };
     let hit = |state: &ViewState, p: egui::Pos2| -> TextPos {
         let col = ((p.x - text_x0 + state.x_off) / char_w).round().max(0.0) as usize;
-        let simple = note_rows.is_none() && !state.unfold_all && state.unfolded.is_empty();
+        let simple = note_rows.is_none() && signal_rows.is_none() && !state.unfold_all && state.unfolded.is_empty();
         let (row, k) = if p.y < rows_rect.top() {
             (state.top.saturating_sub(1), 0)
         } else if simple {
@@ -785,7 +800,8 @@ pub fn log_view(
 
     let mut toggle_bookmark = None;
     let mut in_hits = None;
-    response.context_menu(|ui| {
+    let mut show_signals = None;
+    let menu = response.context_menu(|ui| {
         let has_sel = state.selection().is_some();
         let label = match state.picked.len() {
             0 if has_sel => "Copy".to_owned(),
@@ -818,6 +834,17 @@ pub fn log_view(
             in_hits = state.selected;
             ui.close();
         }
+        if let (Some(signals), Some(row)) = (hl.signals, state.selected) {
+            // Several can be ticked: a click in it doesn't close the menu.
+            let stay = egui::PopupCloseBehavior::CloseOnClickOutside;
+            egui::containers::menu::SubMenuButton::new("Show signals")
+                .config(egui::containers::menu::MenuConfig::new().close_behavior(stay))
+                .ui(ui, |ui| match &signals.menu {
+                    Some(m) => show_signals = m.show(ui, line_of_row(row)),
+                    // Listed from the next frame on.
+                    None => drop(ui.weak("…")),
+                });
+        }
         ui.separator();
         if ui
             .add_enabled(state.selected.is_some(), egui::Button::new("Toggle bookmark  (m)"))
@@ -828,11 +855,16 @@ pub fn log_view(
             ui.close();
         }
     });
+    if menu.is_some() && !state.menu_open {
+        ui.ctx().request_repaint();
+    }
+    state.menu_open = menu.is_some();
 
     // Notes go along with copied lines where the view shows them, as
     // `// name · note` (the note alone, without the line's other fields):
     // a line before, or after the text (End of line: two spaces; Column:
     // one more cell). A partial line gets it only at the end it covers.
+    // Signals' values shown above a line go on a line before it likewise.
     let note_after = match hl.notes {
         NoteMode::EndOfLine => Some("  "),
         NoteMode::Column if note_column => Some("\t"),
@@ -842,6 +874,9 @@ pub fn log_view(
         let note = hl.bookmarks.and_then(|b| shown_note(b, line)).filter(|_| hl.notes != NoteMode::Off);
         if let Some(n) = note.as_ref().filter(|_| note_rows.is_some() && from_start) {
             out.push_str(&format!("// {n}\n"));
+        }
+        if let Some(s) = signal_rows.filter(|_| from_start).and_then(|s| s.text(line)) {
+            out.push_str(&format!("// {s}\n"));
         }
         out.push_str(text);
         if let (Some(n), Some(sep), true) = (&note, note_after, to_end) {
@@ -974,6 +1009,10 @@ pub fn log_view(
         LayoutJob::single_section(text, format)
     };
 
+    // Only rows that stay in view under a horizontal scrollbar count for the
+    // width: the cut-off last row would show the bar, which then covers it,
+    // so the bar would go again — and flicker on every repaint.
+    let stays = |y: f32| y < outer.max.y - SCROLLBAR_W;
     let mut max_w = 0.0f32;
     // Painted last, over the table's column lines.
     let mut note_slots = Vec::new();
@@ -988,7 +1027,23 @@ pub fn log_view(
         let line = line_of_row(row);
         let k = match slot {
             Slot::Note(note) => {
-                note_slots.push((y, note, line));
+                // Scrolled sideways with its line, and as wide as it is.
+                let (glyph, color) = hl.bookmarks.map_or(("🔖", BOOKMARK_COLOR), |b| mark_style(b, line));
+                let galley = painter.layout_job(note_job(format!("{glyph} {note}")));
+                if stays(y) {
+                    max_w = max_w.max(galley.size().x);
+                }
+                note_slots.push((pos2(snap(text_x0 - state.x_off), y), galley, color));
+                continue;
+            }
+            // Likewise.
+            Slot::Signals => {
+                let Some(s) = signal_rows else { continue };
+                let galley = painter.layout_job(s.job(line, &font, text_color, dim, vis.warn_fg_color));
+                if stays(y) {
+                    max_w = max_w.max(galley.size().x);
+                }
+                note_slots.push((pos2(snap(text_x0 - state.x_off), y), galley, Color32::TRANSPARENT));
                 continue;
             }
             Slot::Line(k) => k,
@@ -1172,10 +1227,7 @@ pub fn log_view(
             width = at + galley.size().x;
             painter.with_clip_rect(text_clip).galley(pos2(x + at, snap(y + 1.0)), galley, dim);
         }
-        // Only rows that stay in view under a horizontal scrollbar count:
-        // the cut-off last row would show the bar, which then covers it, so
-        // the bar would go again — and flicker on every repaint.
-        if y < outer.max.y - SCROLLBAR_W {
+        if stays(y) {
             max_w = max_w.max(width);
         }
     }
@@ -1220,15 +1272,13 @@ pub fn log_view(
         }
     }
 
-    for (y, note, line) in note_slots {
-        // The note above its line: no number, never scrolled sideways.
-        let (glyph, color) = hl.bookmarks.map_or(("🔖", BOOKMARK_COLOR), |b| mark_style(b, line));
-        let r = Rect::from_min_size(pos2(text_rect.min.x, y), vec2(text_rect.width(), row_h));
+    for (at, galley, color) in note_slots {
+        // The note or signals above their line: no number.
+        let r = Rect::from_min_size(pos2(text_rect.min.x, at.y), vec2(text_rect.width(), row_h));
         painter.rect_filled(r, 0.0, vis.extreme_bg_color);
         painter.rect_filled(r, 0.0, vis.faint_bg_color);
         painter.rect_filled(Rect::from_min_size(r.min, vec2(char_w * 0.6, row_h)), 0.0, color);
-        let galley = painter.layout_job(note_job(format!("{glyph} {note}")));
-        painter.with_clip_rect(text_clip).galley(pos2(snap(text_x0), snap(y + 1.0)), galley, dim);
+        painter.with_clip_rect(text_clip).galley(pos2(at.x, snap(at.y + 1.0)), galley, dim);
     }
 
     // scrollbar paint
@@ -1239,8 +1289,8 @@ pub fn log_view(
         if skip == 0 {
             return row as f64;
         }
-        let (note, n) = row_slots(row, &is_open(state));
-        row as f64 + skip as f64 / (usize::from(note.is_some()) + n) as f64
+        let (above, n) = row_slots(row, &is_open(state));
+        row as f64 + skip as f64 / (above.len() + n) as f64
     };
     let (pos, last) = (at_row((state.top, state.skipped())), at_row(end));
     let thumb_y = bar_rect.top() + if last <= 0.0 { 0.0 } else { track * (pos / last).min(1.0) as f32 };
@@ -1292,7 +1342,7 @@ pub fn log_view(
     }
 
     let moved_to = state.selected.filter(|_| state.selected != selected_before);
-    ViewOutput { clicked, has_focus, copied, toggle_bookmark, detail, moved_to, in_hits }
+    ViewOutput { clicked, has_focus, copied, toggle_bookmark, detail, moved_to, in_hits, show_signals }
 }
 
 /// How a line's characters map to display columns. In plain text a tab is
@@ -1667,6 +1717,7 @@ mod tests {
             notes: NoteMode::Off,
             lifecycles: None,
             in_hits: false,
+            signals: None,
         };
         let mut rect = Rect::NOTHING;
         let mut out = ctx.run_ui(input, |ui| {
@@ -1781,6 +1832,7 @@ mod tests {
             notes: NoteMode::Off,
             lifecycles: None,
             in_hits: false,
+            signals: None,
         };
         let mut t = 0.0;
         let mut step = |events: Vec<egui::Event>, state: &mut ViewState, columns: &mut Columns| {
@@ -1837,6 +1889,7 @@ mod tests {
             notes: NoteMode::Off,
             lifecycles: None,
             in_hits: false,
+            signals: None,
         };
         let mut t = 0.0;
         let mut step = |events: Vec<egui::Event>, state: &mut ViewState, file: &nerka_core::TextFile| {
@@ -1921,6 +1974,7 @@ mod tests {
                 notes: NoteMode::Off,
                 lifecycles: None,
                 in_hits: false,
+                signals: None,
             };
             let mut out = ctx.run_ui(input, |ui| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
@@ -2031,6 +2085,7 @@ mod tests {
                 notes: NoteMode::Off,
                 lifecycles: None,
                 in_hits: false,
+                signals: None,
             };
             let mut out = ctx.run_ui(input, |ui| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
@@ -2094,6 +2149,7 @@ mod tests {
                 notes: NoteMode::Off,
                 lifecycles: None,
                 in_hits: false,
+                signals: None,
             };
             let mut out = ctx.run_ui(input, |ui| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
@@ -2201,6 +2257,7 @@ mod tests {
                 notes,
                 lifecycles: None,
                 in_hits: false,
+                signals: None,
             };
             let mut out = ctx.run_ui(input, |ui| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
@@ -2236,6 +2293,314 @@ mod tests {
         }
         step(click(3.0, row_h), &mut off, NoteMode::Off);
         assert_eq!(off.selected, Some(3));
+    }
+
+    /// A view of 600 x 300 drawn with `marks`' notes shown as `notes`, twice
+    /// (the horizontal scrollbar comes from the frame before) after `events`:
+    /// the texts painted, as (text, left edge, right edge, clip).
+    #[allow(clippy::too_many_arguments)]
+    fn painted(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        s: &mut ViewState,
+        lines: &[LineNo],
+        file: &nerka_core::TextFile,
+        columns: &mut Columns,
+        marks: &Bookmarks,
+        notes: NoteMode,
+    ) -> Vec<(String, f32, f32, Rect)> {
+        let hl = Highlight {
+            highlighter: None,
+            bookmarks: Some(marks),
+            search: None,
+            lines: None,
+            notes,
+            lifecycles: None,
+            in_hits: false,
+            signals: None,
+        };
+        let mut texts = Vec::new();
+        for events in [events, vec![]] {
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 300.0));
+            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                    log_view(ui, "v", s, lines.len() as u64, &|r| lines[r as usize], file, columns, &hl);
+                });
+            });
+            out.textures_delta.clear();
+            texts = out
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Text(t) => {
+                        let (x, w) = (t.pos.x, t.galley.size().x);
+                        Some((t.galley.text().to_owned(), x, x + w, c.clip_rect))
+                    }
+                    _ => None,
+                })
+                .collect();
+        }
+        texts
+    }
+
+    /// The wheel over the view, `notches` to the right.
+    fn wheel_right(notches: f32) -> Vec<egui::Event> {
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(-notches, 0.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        };
+        vec![egui::Event::PointerMoved(pos2(300.0, 100.0)), wheel]
+    }
+
+    /// A bookmark's name and note scroll sideways with their line wherever
+    /// they show, in a text log and a table, in the main view (every line)
+    /// and the search hits (some), and never over the line numbers.
+    #[test]
+    fn notes_scroll_sideways_with_their_line() {
+        let text = format!("short\tb\tc\nlong\tb\tLINE {}\nshort\tb\tc\n", "x".repeat(200));
+        let file = nerka_core::TextFile::from_bytes("t", text.into_bytes());
+        let mut marks = Bookmarks::default();
+        marks.set_note(1, "look here");
+        for table in [false, true] {
+            for lines in [&[0, 1, 2][..], &[1][..]] {
+                for notes in [NoteMode::LineBefore, NoteMode::EndOfLine, NoteMode::Column] {
+                    let at = format!("{notes:?}, table {table}, lines {lines:?}");
+                    let mut columns = Columns::default();
+                    if table {
+                        columns.names = vec!["a".into(), "b".into(), "rest".into()];
+                        columns.widths = vec![6, 3, 0];
+                        columns.note_column(notes == NoteMode::Column);
+                    }
+                    let ctx = egui::Context::default();
+                    let mut s = ViewState::default();
+                    let mut draw = |events| painted(&ctx, events, &mut s, lines, &file, &mut columns, &marks, notes);
+                    let left = |texts: &[(String, f32, f32, Rect)], what: &str| {
+                        let t = texts.iter().find(|(t, ..)| t.contains(what)).unwrap_or_else(|| panic!("{what}: {at}"));
+                        (t.1, t.3.left())
+                    };
+                    let before = draw(vec![]);
+                    let after = draw(wheel_right(2.0));
+                    let (line, clip) = left(&after, "LINE");
+                    let moved = left(&before, "LINE").0 - line;
+                    assert!(moved > 50.0, "{at}: the line moved {moved}");
+                    let (note, note_clip) = left(&after, "look here");
+                    assert_eq!(left(&before, "look here").0 - note, moved, "{at}");
+                    assert!(clip > 0.0 && note_clip == clip, "{at}: clipped at {note_clip}, the line at {clip}");
+                }
+            }
+        }
+    }
+
+    /// A note longer than every line in view scrolls to its end; one out of
+    /// view doesn't count, like a line.
+    #[test]
+    fn a_long_note_can_be_scrolled_to_its_end() {
+        let text: String = (0..100).map(|i| format!("line {i}\n")).collect();
+        let file = nerka_core::TextFile::from_bytes("t", text.into_bytes());
+        let lines: Vec<LineNo> = (0..100).collect();
+        let mut marks = Bookmarks::default();
+        marks.set_note(2, format!("look {} END", "y".repeat(200)));
+        for notes in [NoteMode::LineBefore, NoteMode::EndOfLine, NoteMode::Column] {
+            let ctx = egui::Context::default();
+            let (mut s, mut columns) = (ViewState::default(), Columns::default());
+            let mut draw =
+                |events, s: &mut ViewState| painted(&ctx, events, s, &lines, &file, &mut columns, &marks, notes);
+            let right = |texts: &[(String, f32, f32, Rect)]| {
+                let t = texts.iter().find(|(t, ..)| t.contains("END")).expect("the note");
+                (t.2, t.3.right())
+            };
+            let (end, edge) = right(&draw(vec![], &mut s));
+            assert!(end > edge, "{notes:?}: {end} fits in {edge}");
+            let (end, edge) = right(&draw(wheel_right(100.0), &mut s));
+            assert!(end <= edge && end > edge - 60.0, "{notes:?}: ends at {end}, the view at {edge}");
+            // A click on the note, scrolled, still picks its line.
+            let click = |pressed| egui::Event::PointerButton {
+                pos: pos2(300.0, 2.5 * view_row_h(&ctx)),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let at = egui::Event::PointerMoved(pos2(300.0, 2.5 * view_row_h(&ctx)));
+            draw(vec![at, click(true), click(false)], &mut s);
+            assert_eq!(s.selected, Some(2), "{notes:?}");
+            assert!(s.x_off > 0.0, "{notes:?}: the click scrolled back");
+            // Scrolled past it: only short lines left.
+            s.top = 50;
+            draw(vec![], &mut s);
+            assert_eq!(s.x_off, 0.0, "{notes:?}");
+        }
+    }
+
+    /// The height of a view's row.
+    fn view_row_h(ctx: &egui::Context) -> f32 {
+        (ctx.fonts_mut(|f| f.row_height(&FontId::monospace(13.0))) + 2.0).round()
+    }
+
+    /// Signals shown above the lines of a text log, as [`SignalRows`].
+    fn signals_of(file: &nerka_core::TextFile, specs: &[&str]) -> SignalRows {
+        let rows = specs
+            .iter()
+            .map(|s| {
+                let d = nerka_core::SignalDef::parse_spec(s).unwrap();
+                let series = d.series(file, &nerka_core::Progress::new()).unwrap();
+                (std::sync::Arc::new(d), std::sync::Arc::new(series))
+            })
+            .collect();
+        SignalRows { rows, menu: None }
+    }
+
+    /// Frames of a view of `lines` with `signals` shown and `marks`' notes
+    /// on the line before, one per item of `frames`: the texts painted in
+    /// the last one (text, left edge, clip's left edge) and what was copied.
+    fn signal_frames(
+        ctx: &egui::Context,
+        s: &mut ViewState,
+        file: &nerka_core::TextFile,
+        lines: &[LineNo],
+        (signals, marks): (&SignalRows, &Bookmarks),
+        frames: Vec<Vec<egui::Event>>,
+    ) -> (Vec<(String, f32, f32)>, Vec<String>) {
+        let (mut texts, mut copied) = (Vec::new(), Vec::new());
+        let hl = Highlight {
+            highlighter: None,
+            bookmarks: Some(marks),
+            search: None,
+            lines: None,
+            notes: NoteMode::LineBefore,
+            lifecycles: None,
+            in_hits: false,
+            signals: Some(signals),
+        };
+        for events in frames {
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 300.0));
+            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                    let rows = lines.len() as u64;
+                    log_view(ui, "v", s, rows, &|r| lines[r as usize], file, &mut Columns::default(), &hl);
+                });
+            });
+            out.textures_delta.clear();
+            texts = out
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos.x, c.clip_rect.left())),
+                    _ => None,
+                })
+                .collect();
+            copied.extend(out.platform_output.commands.into_iter().filter_map(|c| match c {
+                egui::OutputCommand::CopyText(s) => Some(s),
+                _ => None,
+            }));
+        }
+        (texts, copied)
+    }
+
+    /// A click on the view's slot `k`.
+    fn slot_click(k: f32) -> Vec<egui::Event> {
+        let row_h = {
+            let ctx = egui::Context::default();
+            ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+            view_row_h(&ctx)
+        };
+        let pos = pos2(300.0, (k + 0.5) * row_h);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        vec![egui::Event::PointerMoved(pos), button(true), button(false)]
+    }
+
+    const SPEED: &str = r"speed=/speed=(?<speed>\d+)/";
+    const GEAR: &str = r"gear:enum=/gear=(?<gear>\w)/";
+
+    /// Each line that carries a signal shown has its values on a row above
+    /// it, with what a change changed: in the whole log, also where the
+    /// filter hides the line that held it. A click there picks its line.
+    #[test]
+    fn signals_show_above_the_lines_that_carry_them() {
+        let text = "speed=40 gear=N\nspeed=41\nnothing\nspeed=41 gear=N\nspeed=42 gear=D\n";
+        let file = nerka_core::TextFile::from_bytes("t", text.into());
+        let (signals, marks) = (signals_of(&file, &[SPEED, GEAR]), Bookmarks::default());
+        let rows = |lines: &[LineNo], signals: &SignalRows| -> Vec<String> {
+            let (ctx, mut s) = (egui::Context::default(), ViewState::default());
+            let (texts, _) = signal_frames(&ctx, &mut s, &file, lines, (signals, &marks), vec![vec![], vec![]]);
+            texts.into_iter().map(|t| t.0).filter(|t| t.starts_with('📈')).collect()
+        };
+        assert_eq!(
+            rows(&[0, 1, 2, 3, 4], &signals),
+            [
+                "📈 @speed = 40 · @gear = N",
+                "📈 @speed = 41 (was 40)",
+                "📈 @speed = 41 · @gear = N",
+                "📈 @speed = 42 (was 41) · @gear = D (was N)",
+            ]
+        );
+        // Line 2 hidden: line 4 carries the 41 it set, no change there.
+        assert_eq!(rows(&[0, 2, 3], &signals), ["📈 @speed = 40 · @gear = N", "📈 @speed = 41 · @gear = N"]);
+        // As picked: only those, in that order; none picked, no rows.
+        assert_eq!(rows(&[4], &signals_of(&file, &[GEAR, SPEED])), ["📈 @gear = D (was N) · @speed = 42 (was 41)"]);
+        assert!(rows(&[0, 1, 2, 3, 4], &SignalRows::default()).is_empty());
+
+        // Slots: speed, line 0, speed, line 1, line 2 (none), speed, line 3…
+        for (slot, line) in [(0.0, 0), (1.0, 0), (2.0, 1), (4.0, 2), (5.0, 3), (6.0, 3)] {
+            let (ctx, mut s) = (egui::Context::default(), ViewState::default());
+            let frames = vec![vec![], slot_click(slot), vec![]];
+            signal_frames(&ctx, &mut s, &file, &[0, 1, 2, 3, 4], (&signals, &marks), frames);
+            assert_eq!(s.selected, Some(line), "slot {slot}");
+        }
+    }
+
+    /// Copied lines take their signals' values as the view shows them, on a
+    /// `//` line before, after a bookmark's note there.
+    #[test]
+    fn copied_lines_take_their_signals() {
+        let file = nerka_core::TextFile::from_bytes("t", b"speed=40\nnothing\nspeed=42 gear=D\n".to_vec());
+        let signals = signals_of(&file, &[SPEED, GEAR]);
+        let mut marks = Bookmarks::default();
+        marks.set_note(2, "look here");
+        let copied = |sel: Option<(TextPos, TextPos)>, picked: &[LineNo], signals: &SignalRows| {
+            let ctx = egui::Context::default();
+            let mut s = ViewState::default();
+            // A click gives the view the focus.
+            signal_frames(&ctx, &mut s, &file, &[0, 1, 2], (signals, &marks), vec![vec![], slot_click(1.0)]);
+            (s.sel, s.picked) = (sel, picked.iter().copied().collect());
+            let frames = vec![vec![egui::Event::Copy]];
+            signal_frames(&ctx, &mut s, &file, &[0, 1, 2], (signals, &marks), frames).1
+        };
+        let last = "// B1 · look here\n// @speed = 42 (was 40) · @gear = D\nspeed=42 gear=D";
+        assert_eq!(copied(None, &[0, 1, 2], &signals), [format!("// @speed = 40\nspeed=40\nnothing\n{last}")]);
+        assert_eq!(copied(None, &[2], &signals), [last]);
+        assert_eq!(copied(None, &[0, 1], &SignalRows::default()), ["speed=40\nnothing"], "none shown");
+        let at = |row, col| TextPos { row, col };
+        // A selection: from its first whole line on.
+        assert_eq!(copied(Some((at(0, 6), at(2, 99))), &[], &signals), [format!("40\nnothing\n{last}")]);
+    }
+
+    /// The values scroll sideways with their line, up to their end.
+    #[test]
+    fn signals_scroll_sideways_with_their_line() {
+        let long = "x".repeat(300);
+        let file = nerka_core::TextFile::from_bytes("t", format!("speed=40 {long}\n").into_bytes());
+        let (signals, marks) = (signals_of(&file, &[SPEED]), Bookmarks::default());
+        let (ctx, mut s) = (egui::Context::default(), ViewState::default());
+        let mut left = |frames| {
+            let (texts, _) = signal_frames(&ctx, &mut s, &file, &[0], (&signals, &marks), frames);
+            let at = |what: &str| texts.iter().find(|t| t.0.contains(what)).map(|t| (t.1, t.2)).expect("painted");
+            (at("@speed"), at("xxx"))
+        };
+        let (signal, line) = left(vec![vec![], vec![]]);
+        let (signal_after, line_after) = left(vec![vec![], wheel_right(2.0), vec![]]);
+        assert!(line.0 - line_after.0 > 50.0);
+        assert_eq!(signal.0 - signal_after.0, line.0 - line_after.0);
+        assert_eq!(signal_after.1, line_after.1, "never over the line numbers");
     }
 
     /// Copied lines take their bookmark's note as the view shows it, as a
@@ -2277,6 +2642,7 @@ mod tests {
                     notes,
                     lifecycles: None,
                     in_hits: false,
+                    signals: None,
                 };
                 let mut out = ctx.run_ui(input, |ui| {
                     egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
@@ -2314,6 +2680,7 @@ mod tests {
             notes: NoteMode::Off,
             lifecycles: None,
             in_hits: false,
+            signals: None,
         };
         let mut t = 0.0;
         let mut step = |events: Vec<egui::Event>, state: &mut ViewState| {
@@ -2395,6 +2762,7 @@ mod tests {
             notes: NoteMode::Off,
             lifecycles: None,
             in_hits: false,
+            signals: None,
         };
         let mut t = 0.0;
         // Wherever the long line is, one of these rows is the cut-off last one.
@@ -2436,6 +2804,7 @@ mod tests {
             notes: NoteMode::Off,
             lifecycles: None,
             in_hits: false,
+            signals: None,
         };
         let mut s = ViewState::default();
         let mut win = None;
@@ -2496,6 +2865,7 @@ mod tests {
             notes: NoteMode::Off,
             lifecycles: None,
             in_hits: false,
+            signals: None,
         };
         let mut t = 0.0;
         let mut step = |events: Vec<egui::Event>, state: &mut ViewState| {

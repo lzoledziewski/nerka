@@ -49,6 +49,11 @@ words.
   start · 361.40 s to its end`, [How long a state
   lasts](signals.md#how-long-a-state-lasts)). Long lines also scroll
   sideways (Shift+wheel, ← / →).
+- **Signals' values:** right-click a line → **Show signals** and tick some (or
+  the **log** boxes in the 📈 Signals panel):
+  lines that carry them show the values on a row above, in the main view
+  and the search results, copied along with the line ([In the
+  log](signals.md#in-the-log)).
 - **Records** (the tab's menu → **Records…**, [Multi-line
   records](formats.md#multi-line-records)): a record of several lines is
   one row, folded (`▸ +38 lines`, → or a click unfolds it). The gutter
@@ -142,7 +147,7 @@ chosen, or the [pattern configuration](cli.md#the-pattern-configuration)
 or the signals changed. How lines become patterns, and what a result can
 and can't tell: [How patterns work](patterns.md).
 
-![the Patterns window on a demo drive: 9,844 lines as 16 patterns, each with its share, its count, its context (ECU, application, context) and its template, slots as <*> and states with their values ({D|P|N}); the rare ones last: a panic, a service not responding, a shutdown](img/patterns.png)
+![the Patterns window on a demo drive: 9,844 lines as 16 patterns, each with its share, its count, its context (ECU, application, context) and its template, slots as <*> and states with their values (D, P, N); the rare ones last: a panic, a service not responding, a shutdown](img/patterns.png)
 
 - **Lines:** all lines, the filter result, one lifecycle (`@ecu1` and its
   number: every line during it, or with *its lines only* its own lines),
